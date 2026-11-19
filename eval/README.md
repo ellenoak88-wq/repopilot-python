@@ -101,3 +101,13 @@ JSON 的 `results` 中，`metrics` 是最终排序，`beforeRerank` 是重排前
 | 在 50 内重排 | 8 | 21.15% / 21.15% | 19 | 12 |
 
 与 150 内重排相比，50 内重排保留了全部 8 组 Top 5 证据，前 50 多保留 LF-010 的第 1 组、LF-032 和 LF-033 各两组，没有丢失证据。`evidenceChangesVsFullRerank` 可查看逐组变化。该结果仅来自开发集，未修改线上默认检索。
+
+## 公开外部基准：RepoQA（检索适配）
+
+[EvalPlus RepoQA](https://evalplus.github.io/repoqa.html) 的 Searching Needle Function 提供英文描述、目标函数和固定版本的仓库源码。下载 [2024-06-23 官方数据包](https://github.com/evalplus/repoqa_release/releases/download/2024-06-23/repoqa-2024-06-23.json.gz) 到 `data/benchmarks/repoqa/repoqa-2024-06-23.json.gz`，或用 `--dataset` 指定其位置；脚本检查 SHA-256 并在映射前后核对目标字节区间与行号。
+
+在项目根目录运行 `python -m eval.run_repoqa --language go`，或 `docker compose run --rm --no-deps app python -m eval.run_repoqa --language go`。需要现有的本地多语言 MiniLM 或允许首次下载。默认产物为 `data/evaluations/repoqa-go-2024-06-23.json`。本次取全部 Go 仓库，未按命中情况筛题。每仓单独索引发布包中的源码（保留原始注释），不索引描述与标注，不运行第三方代码、不使用 LLM 作答。每题仅以发布的描述检索，两路各最多 150，向量:BM25 = 2:1，同批比较不重排、前 150 内重排、前 50 内重排，Top 5 和 Top 50 均截自同一排序。正确文件中完整覆盖目标函数行区间才记为命中；每题一个目标，因此联合证据覆盖率等于问题命中率，单片段覆盖率另计。
+
+该协议衡量仓库检索能力；RepoQA 原版是给模型有长度限制的代码上下文，要求输出目标函数。此处不是官方榜单分数，也不能替代真实中文多文件问题的评测。
+
+可加 `--bm25` 单独复测应用的关键词基线；报告文件名带 `-bm25`。可加 `--repo owner/name` 快速复测指定仓库，报告文件名区分单仓与完整子集。Go 子集共有 10 个仓库、100 题、1,545 个源码文件、15,413 个片段。BM25 全量：Top 5 联合 / 单片段 48/48 题；Top 50 为 78/77 题（分母均为 100）。
