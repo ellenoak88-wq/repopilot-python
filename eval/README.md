@@ -89,3 +89,15 @@ LoopForge 开发集（26 道可回答题，42 组证据）：
 | 加权融合并保留两路前排 | 21.15% / 21.15% | 6/26 | 10/26 | 19 → 15 |
 
 JSON 的 `results` 中，`metrics` 是最终排序，`beforeRerank` 是重排前汇总。`cases` 包含逐题前 50 条路径、行号和每组证据的首次命中名次；`evidenceChangesVsCurrent` 列出相对当前方案新增或丢失的证据组（组号从 1 开始）。`candidates` 记录每题实际两路深度和去重大小。
+
+## 固定融合前 50 条，再在窗口内重排
+
+运行 `python -m eval.compare_fusion --rerank-window`，或在构建镜像后执行 `docker compose run --rm --no-deps app python -m eval.compare_fusion --rerank-window`。独立报告：`data/evaluations/loopforge-dev-rerank-window.json`。同一题共用两路各 150 个候选，统一按向量:BM25 = 2:1 融合。仅改变重排器可见的片段数，程序逐题校验窗口内重排前后的前 50 个片段集合。
+
+| 重排范围 | Top 5 命中组 / 42 | Top 5 合并 / 单片段覆盖率（按题平均） | Top 50 命中组 / 42 | Top 50 命中题 / 26 |
+| --- | ---: | ---: | ---: | ---: |
+| 不重排 | 7 | 17.31% / 17.31% | 19 | 12 |
+| 在 150 内重排 | 8 | 21.15% / 21.15% | 14 | 9 |
+| 在 50 内重排 | 8 | 21.15% / 21.15% | 19 | 12 |
+
+与 150 内重排相比，50 内重排保留了全部 8 组 Top 5 证据，前 50 多保留 LF-010 的第 1 组、LF-032 和 LF-033 各两组，没有丢失证据。`evidenceChangesVsFullRerank` 可查看逐组变化。该结果仅来自开发集，未修改线上默认检索。

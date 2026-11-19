@@ -1,4 +1,4 @@
-from eval.compare_fusion import HEAD, POOL, candidate_pools
+from eval.compare_fusion import HEAD, POOL, candidate_pools, window_rankings
 from repopilot.hybrid import chunk_key, fuse
 
 
@@ -18,3 +18,17 @@ def test_reserved_heads_survive_competition_and_overlap():
     assert [c['score'] for c in pools['reserved']] == sorted((c['score'] for c in pools['reserved']), reverse=True)
     small = candidate_pools(lexical[:3], lexical[1:5])
     assert len(small['reserved']) == 5
+
+
+def test_window_boundary_excludes_51_but_can_promote_50():
+    chunks = [dict(path=f'file_{i}.go', start=1, end=1, score=1, text='') for i in range(1, 53)]
+    chunks[49]['path'] = 'near.go'
+    chunks[50]['path'] = 'far.go'
+    result = window_rankings('`near.go` `far.go`', chunks)
+    keys = lambda cs: [chunk_key(c) for c in cs]
+    assert keys(result['unranked']) == keys(chunks[:50])
+    assert chunks[49]['path'] in [c['path'] for c in result['rerank50'][:5]]
+    assert keys(result['rerank50']) != keys(chunks[:50])
+    assert sorted(keys(result['rerank50'])) == sorted(keys(chunks[:50]))
+    assert chunk_key(chunks[50]) in keys(result['rerank150'][:5])
+    assert window_rankings('', []) == {'unranked': [], 'rerank150': [], 'rerank50': []}
