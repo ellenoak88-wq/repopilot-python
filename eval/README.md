@@ -229,3 +229,29 @@ JSON 的 `results` 中，`metrics` 是最终排序，`beforeRerank` 是重排前
 
 这三个需要解释机制的运行都主动搜索并在相应结论处引用了定义。其中两个通过普通 BM25 找到，一个通过调用点追踪找到。四次运行只涉及一道开发题及其变体；此前实验中还观察到同一模型跳过补搜。JSON 中的 `citedDefinitionIds` 只检查引用编号，人工核对还需要检查该编号所修饰的语句及其源码。
 
+
+## 排序、补搜与引用指标
+
+检索评测沿用同一份最多 50 个片段的排名，在第 5、50 位分别截断。运行 `python -m eval.run_loopforge --mode compare --split dev --output data/evaluations/loopforge-dev-retrieval-metrics.json`。应用内的检索评测也会把以下字段写入下载报告。保留集仍只输出汇总。
+
+- `union_complete_at_k` 统计前 k 条合起来找齐全部必需证据的题目比例。
+- `union_reciprocal_rank_at_k` 使用首次凑齐任一黄金证据组的位置 r，每题记 1/r，未命中记 0，再对题目取平均。原有 `reciprocal_rank` 继续使用单片段前五的定义。
+- `precision_at_k` 统计能够独立覆盖任一完整标注区间的结果槽位占 k 的比例。一个槽位只计一次，不足 k 条的空槽计 0。黄金标注以外的有用背景不会计入。
+- `evidenceCounts`、`evidenceCountsAt50` 给出联合覆盖和单片段覆盖的证据组数量。分母是证据组总数；`metrics` 中的召回率按题等权平均。
+
+运行 `python -m eval.definition_followup --extra-dev --output data/evaluations/loopforge-dev-chat-metrics.json` 可开启六个独立的真实模型会话。四个场景来自 LF-014，另两个是常规入口的 LF-001 和 LF-008。去掉 `--extra-dev` 可重跑原四场景。复跑需要同一仓库快照、冻结候选、向量缓存和项目已配置的模型接口。
+
+聊天报告的 `metrics` 为每个指标并列写出分子、分母和数值，分母为零时数值为 null。每个场景的 `evidenceMetrics` 列出初始可见、最终可见、被引用的必需证据组下标。只问加锁与释放的对照题只要求调用点。用来源正文复原标注行并校验 SHA-256，允许同一路径的相邻片段拼合，等价证据满足任一处即可。
+
+- `evidenceFetchWhenMissing`、`evidenceFetchWhenSufficient` 分别在首轮缺证据和首轮已齐两类场景中，统计发起过成功搜索或读文件的次数占比（按场景计一次）。
+- `missingGroupsRecovered` 衡量原本缺失的组有多少在随后可见；`recoveredGroupsCited` 衡量新增可见的组有多少进入答案引用。两者均按证据组计数。
+- `citedGoldCoverage` 衡量所有必需组中有多少由答案引用的来源覆盖；`completeCitedTurns` 衡量引用集覆盖全部必需组的场景比例。逐项结论与引用的语义是否相符需对照原答复核。
+- `searchesPerTurn`、`evidenceCallsPerTurn` 分别统计每个会话平均完成的搜索次数、搜索加读文件次数。同一轮并行发起的多个工具调用分别计数。目录枚举不返回源码，不计入取证调用。
+
+
+公开 RepoQA Go 的函数补全对照使用 `python -m eval.serena_completion --python work/serena-env/Scripts/python.exe --output data/evaluations/repoqa-go-serena-metrics.json`。需要文中所述 Go 工具链和原始 50 条排名。脚本重新运行 Serena 提取声明边界，同一题两组保持片段数量和位置一致，再以官方完整函数行区间评分。输出含每个截断位置的 `unionMRR`、`precision`、`completeQuestions`，以及每题实际增加的行数。
+
+本轮 LoopForge 开发集有 26 道可回答题、42 个必需证据组。首轮返回 50 条后截取前五，BM25 和混合检索分别找全 3、5 道，前五十找全 4、12 道。真实聊天的六个场景中，模型在首轮缺证的五次中有四次继续查找，补回七个缺失组中的五个，五个均被引用。其中 LF-008 引用了端口上限的校验和 65536 的测试；LF-001 搜索六次，答出了包名，但引用的是 Makefile 的构建目标，未覆盖启动目标。LF-014 的一次回答引用到了正确的锁定义，却把注册延迟解锁和实际解锁的先后说得不准确。自动指标衡量引用覆盖，仍需人工核对这些具体结论。
+
+模型端短暂连接失败时，可加 `--resume` 并使用相同的输出路径继续，已写入报告的场景会跳过。成本指标按成功完成的会话内工具轨迹统计。
+

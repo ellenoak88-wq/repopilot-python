@@ -11,6 +11,8 @@
 !eval/loopforge.dev-baseline.json
 !eval/loopforge.jsonl
 !eval/loopforge.snapshot.json
+!eval/chat_metrics.py
+!eval/definition_followup.py
 !eval/holdout_soft.py
 !eval/gap_funnel.py
 !eval/routed_gap.py
