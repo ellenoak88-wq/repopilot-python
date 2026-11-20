@@ -49,6 +49,8 @@ async def ask_agent(*, repo, files, chunks, question, history=None, config=None,
                 details.append("扩展检索词：" + " ".join(rewrite["terms"]))
             if "candidateCount" in result:
                 details.append(f"本地重排：{result['candidateCount']} 个候选 → {len(result['items'])} 个片段")
+            if result.get("serenaAddedLines"):
+                details.append(f"Serena 补全已定位的 Go 函数：增加 {result['serenaAddedLines']} 行")
             if result.get("warning"):
                 details.append(result["warning"])
             record(label, "；".join(details))

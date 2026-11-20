@@ -10,6 +10,7 @@ from pathlib import Path
 from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 
+from .completion import complete, load_index
 from .agent import ask_agent
 from .checklist import ChecklistConflict, ChecklistService
 from .discovery import DiscoveryService, DiscoveryUnavailable
@@ -220,11 +221,19 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
         config = select_model(body.get("model"), body.get("effort"))
         indexed_chunks = store.chunks(repo["id"])
 
+        indexed_files = store.files(repo["id"])
+        source_text = {f["path"]: f["content"] for f in indexed_files}
+        symbols = load_index(os.getenv("DATA_DIR", str(ROOT / "data")), repo.get("indexVersion"))
+
         async def retrieve(query, limit):
             previous = recent[-1]["question"] if recent and query == question else ""
-            return await hybrid.retrieve(repo, indexed_chunks, query, limit, mode=retrieval_mode,
-                                         previous_question=previous)
-        kwargs = dict(repo=repo, files=store.files(repo["id"]), chunks=indexed_chunks, question=question, retriever=retrieve,
+            result = await hybrid.retrieve(repo, indexed_chunks, query, limit, mode=retrieval_mode,
+                                           previous_question=previous)
+            if symbols:
+                items, added = complete(result["items"], source_text, symbols)
+                result = {**result, "items": items, "serenaAddedLines": added}
+            return result
+        kwargs = dict(repo=repo, files=indexed_files, chunks=indexed_chunks, question=question, retriever=retrieve,
                       history=recent, summary=summary, memories=memories, config=config)
         if hints := auto_wiki.hints(repo, question):
             kwargs["wiki_hints"] = hints

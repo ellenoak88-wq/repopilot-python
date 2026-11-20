@@ -91,3 +91,14 @@ Go、Python、JS/TS 等代码按类型、函数、方法或测试用例切片。
 文件数和文本总量共同限制导入，按 README、入口、源码与文档优先级选择文件，继续过滤敏感文件、依赖目录和二进制文件。界面显示实际配置；部分索引提示区分数量限制、字节预算、下载失败与目录树不完整。修改 `.env` 后执行 `docker compose up -d --no-build --force-recreate` 应用配置。
 
 新限制对之后的导入生效，不自动重建已有仓库。可以通过项目页“同步仓库”按新上限扩容，会话与原有清单均保留；变化后的清单和向量索引会提示过期。向量建立仍为显式操作，默认不对新增导入自动运行。
+
+## 聊天中补全已定位的 Go 函数
+
+聊天按原方式检索。当排名前五的某个代码片段只覆盖 Go 函数或方法的一部分时，RepoPilot 可按 Serena 的声明边界补齐源码。保留原行区间与顺序，单条最多新增 24 行，一次检索最多新增 40 行；超过预算或 9,000 字符引用上限则跳过。聊天轨迹显示实际新增行数。
+
+符号索引绑定已经导入的仓库快照。主服务（包括 Docker）只读数据目录中的索引，无需安装 Serena 和 Go。新仓库或同步到新快照后，在可运行 Go、gopls v0.20.0 和独立 serena-agent==2.1.0 的主机上生成一次；未建立匹配索引时仍可正常聊天。若容器更改了数据挂载目录，请将同一目录传给 --data-dir。项目当前 Windows 环境示例：
+
+```powershell
+$env:PATH = "$(Resolve-Path work/serena-go);$(Resolve-Path work/serena-go/go/bin);$env:PATH"
+.\.venv\Scripts\python.exe -m repopilot.serena_index Tencent/LoopForge --python work/serena-env/Scripts/python.exe --data-dir data
+```
