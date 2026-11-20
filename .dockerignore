@@ -13,6 +13,7 @@
 !eval/loopforge.snapshot.json
 !eval/compare_fusion.py
 !eval/fixed_rerank.py
+!eval/serena_completion.py
 !eval/compare_serena.py
 !eval/serena_symbols.py
 !eval/run_repoqa.py

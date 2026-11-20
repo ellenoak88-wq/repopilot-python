@@ -140,3 +140,9 @@ JSON 的 `results` 中，`metrics` 是最终排序，`beforeRerank` 是重排前
 | 原混合 + Serena | 59 / 58 | 86 / 86 | 53 | 212.73 |
 
 每列命中以 100 题为分母。合并通道相对原混合的 Top 5 新增 / 丢失各 5 题，Top 50 各 4 题。实验未观察到固定插入策略的净召回提升，不启用为应用默认。
+
+## 定位后补全函数
+
+与符号混排实验独立。命令：`python -m eval.serena_completion --python work/serena-env/Scripts/python.exe`，Go 和 gopls 需在 PATH。复用历史混合不重排候选，只对前 5 个结果调用与聊天相同的函数补全代码。每个槽位保留原路径、原区间和排名，最多为一个相交但未完整覆盖的函数补齐两端；按重叠行数优先选择。每题报告保留原始及补全后的范围、增加行数、证据变化。Top 50 中后 45 条保持原样。报告在 `data/evaluations/repoqa-go-serena-completion.json`。
+
+完整 Go 子集 100 题：Top 5 合并命中 59→60，单片段 58→60；Top 50 合并 86→86，单片段 84→86。28 题触发补全，每题平均新增 4.39 行，实测最多 32 行。Top 5 新增 lazydocker 的 TestSplitLines（第 5 条向前补 5 行），无原命中丢失。
