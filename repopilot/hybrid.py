@@ -13,7 +13,7 @@ from typing import NotRequired, TypedDict
 
 from .chunking import CHUNKER_VERSION, search_text
 from .completion import load_index
-from .serena_search import search_symbols, symbol_documents
+from .serena_search import explicit_names, named_definitions, search_symbols, symbol_documents
 from .query_rewrite import rewrite_query
 from .rerank import rerank
 from .routing import file_kind, literal_search, plan_route
@@ -85,8 +85,8 @@ def dense_scores(vectors, query, owners, allowed):
 
 
 class HybridRetrieval:
-    def __init__(self, store, embedder, *, serena_dir=None, source_backend="serena"):
-        if source_backend not in ("grep", "serena"):
+    def __init__(self, store, embedder, *, serena_dir=None, source_backend="auto"):
+        if source_backend not in ("auto", "grep", "serena"):
             raise ValueError("Unknown routed source backend")
         self.source_backend = source_backend
         self._symbol_cache = None
@@ -236,10 +236,18 @@ class HybridRetrieval:
         priority = plan_route(intent_query).priority if intent_query and not route.literals else route.priority
         ordinary = [c for c in scoped if kinds[c["path"]] in {"other", "config"}]
         source_paths = {p for p, kind in kinds.items() if kind == "source"}
-        docs, indexed_paths = self._source_symbols(repo, source_paths)
-        symbols, matched_name = search_symbols(docs, rewrite.lexical, route.literals, pool_size) if docs else ([], False)
-        if matched_name and priority == "grep":
-            priority = "serena"
+        symbols, indexed_paths = [], set()
+        names = explicit_names(query) if self.source_backend == "auto" else set()
+        if self.source_backend == "serena":
+            docs, indexed_paths = self._source_symbols(repo, source_paths)
+            symbols, matched_name = search_symbols(docs, rewrite.lexical, route.literals, pool_size) if docs else ([], False)
+            if matched_name and priority == "grep":
+                priority = "serena"
+        elif names:
+            docs, _ = self._source_symbols(repo, source_paths)
+            symbols = named_definitions(docs, names, pool_size)
+            if symbols:
+                priority = "serena"
         grep_scope = [c for c in scoped if c["path"] not in indexed_paths and
                       (kinds[c["path"]] == "source" or (route.literals and kinds[c["path"]] != "readme"))]
         lexical = search(ordinary, rewrite.lexical, pool_size)
@@ -251,7 +259,7 @@ class HybridRetrieval:
             active.append("bm25")
         if grep_scope and route.grep_terms:
             active.append("grep")
-        if docs:
+        if indexed_paths or symbols:
             active.append("serena")
         actual, warning = "local", ""
         if dense_paths:
@@ -271,7 +279,11 @@ class HybridRetrieval:
                 warning += "本次无法召回 README.md。"
 
         candidates = fuse(lexical, semantic, pool_size, grep=exact, serena=symbols, priority=priority)
-        return RetrievalResult(items=rerank((intent_query + "\n" + rewrite.semantic).strip(), candidates, limit), requested=mode, actual=actual,
+        ranked = rerank((intent_query + "\n" + rewrite.semantic).strip(), candidates, pool_size)
+        if names and symbols:
+            # Keep matched definitions ahead of surrounding references after the generic reranker.
+            ranked.sort(key=lambda item: "serena" not in item["channels"])
+        return RetrievalResult(items=ranked[:limit], requested=mode, actual=actual,
                     warning=warning, candidateCount=len(candidates), activeChannels=active,
                     priority=priority, rewrite=dict(terms=list(rewrite.terms), contextual=rewrite.contextual))
 
