@@ -51,6 +51,28 @@ async def named_probes(engines, repo, chunks):
     return rows
 
 
+def compare_saved_reranking(current, baseline_path):
+    """Pair current results with the saved pre-removal report on the same snapshot."""
+    if not baseline_path.is_file():
+        return None
+    baseline = json.loads(baseline_path.read_bytes())
+    for key in ("snapshot", "datasetSha256", "embedding", "serenaSha256", "split"):
+        if baseline.get(key) != current[key]:
+            return None
+    if "rankingStrategy" in baseline or baseline.get("candidate") != current["candidate"]:
+        return None
+    name = current["candidate"]
+    comparison = {}
+    for metric, limit, k in (("chatTop5", 5, 5), ("top5Of50", 50, 5), ("top50", 50, 50)):
+        before = baseline["casesByRequestedLimit"][str(limit)][name]
+        after = current["casesByRequestedLimit"][str(limit)][name]
+        if [r["id"] for r in before] != [r["id"] for r in after]:
+            return None
+        comparison[metric] = dict(before=baseline["results"][metric][name],
+                                  after=current["results"][metric][name], paired=deltas(before, after, k))
+    return dict(baselineFile=baseline_path.name, results=comparison)
+
+
 async def run(db_path, output, candidate):
     snapshot, dataset, digest = read_dataset()
     cases = [c for c in dataset if c["split"] == "dev" and c["answerable"]]
@@ -108,7 +130,11 @@ async def run(db_path, output, candidate):
     report = dict(candidate=candidate, namedProbes=probes, snapshot=snapshot, datasetSha256=digest, split="dev", questions=len(cases),
                   sourceFiles=len(source_paths), indexedSourceFiles=len(indexed), functions=len(docs),
                   serenaSha256=hashlib.sha256(symbol_file.read_bytes()).hexdigest(), embedding=embedder.identity,
-                  priorIdenticalGrepRankings=same_prior, modelCalls=0, results=results, casesByRequestedLimit=rows)
+                  priorIdenticalGrepRankings=same_prior, modelCalls=0, results=results)
+    report["rankingStrategy"] = "rrf"
+    report["casesByRequestedLimit"] = {str(limit): arms for limit, arms in rows.items()}
+    baseline_path = data / "evaluations" / f"loopforge-dev-routed-{candidate}.json"
+    report["rerankingComparison"] = compare_saved_reranking(report, baseline_path)
     write_report(output, report)
     print(json.dumps(results), flush=True)
 
@@ -119,5 +145,5 @@ if __name__ == "__main__":
     parser.add_argument("--candidate", choices=("serena", "auto"), default="serena")
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
-    output = args.output or Path(f"data/evaluations/loopforge-dev-routed-{args.candidate}.json")
+    output = args.output or Path(f"data/evaluations/loopforge-dev-routed-{args.candidate}-rrf.json")
     asyncio.run(run(args.db, output, args.candidate))

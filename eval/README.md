@@ -278,7 +278,7 @@ JSON 的 `results` 中，`metrics` 是最终排序，`beforeRerank` 是重排前
 
 ## LoopForge 分组路由内替换源码检索
 
-在项目根目录运行 `python -m eval.routed_serena`，逐题报告写入 `data/evaluations/loopforge-dev-routed-serena.json`。需要固定快照的本地语料、就绪的向量索引和对应版本的 Serena 符号索引。脚本在数据库副本上运行，模型调用数为零。两组使用相同的问题、改写、向量索引和重排器。对照组在源码中用 grep，实验组在有索引的 Go 文件中改为按声明精确匹配和函数级 BM25，其余源码继续使用 grep。
+在保留本地重排的版本（提交 `6db6125`）运行 `python -m eval.routed_serena`，逐题报告写入 `data/evaluations/loopforge-dev-routed-serena.json`。需要固定快照的本地语料、就绪的向量索引和对应版本的 Serena 符号索引。脚本在数据库副本上运行，模型调用数为零。两组使用相同的问题、改写、向量索引和重排器。对照组在源码中用 grep，实验组在有索引的 Go 文件中改为按声明精确匹配和函数级 BM25，其余源码继续使用 grep。
 
 在 LoopForge 开发集的 26 道可答题、42 组黄金证据上，Serena 覆盖 2,167 个源码文件中的 1,352 个，包含 9,047 个 Go 函数或方法。直接请求 5 条时融合与重排的候选上限为 30，请求 50 条时为 150。两种深度分别调用生产检索函数。下表按返回的行区间计分，均在定位后补全、Agent 补搜和答案生成之前。
 
@@ -292,7 +292,7 @@ JSON 的 `results` 中，`metrics` 是最终排序，`beforeRerank` 是重排前
 
 ## 行为描述与函数名分开路由
 
-运行 `python -m eval.routed_serena --candidate auto`。报告保存在 `data/evaluations/loopforge-dev-routed-auto.json`。脚本对同一批题分别运行原有 grep 和当前默认路由。使用 `--candidate serena` 可重现上一轮在已索引源码上一律使用 Serena 的对照。
+在保留本地重排的版本（提交 `6db6125`）运行 `python -m eval.routed_serena --candidate auto`。报告保存在 `data/evaluations/loopforge-dev-routed-auto.json`。脚本对同一批题分别运行原有 grep 和当前默认路由。使用 `--candidate serena` 可重现上一轮在已索引源码上一律使用 Serena 的对照。
 
 26 道 LoopForge 开发题均未明确点名当前索引中的函数。两种请求深度的返回路径、行区间和排名逐题与 grep 相同。以下指标只计首轮返回的行区间，未调用 LLM。
 
@@ -305,3 +305,15 @@ JSON 的 `results` 中，`metrics` 是最终排序，`beforeRerank` 是重排前
 相较上一轮已索引源码统一走 Serena 的策略，LF-010 和 LF-011 恢复 3 组证据，前五十联合覆盖从 17/42 恢复到 20/42。两次大候选池前五的差异来自 LF-004 中同一配置片段的位置，当前排第 6，上一轮排第 5。
 
 另用三个明确给出函数名的诊断问题查询 `runCLI`、`lockInvocationWorkspace` 和 `readOutputFiles`。新策略均启用 Serena 优先，返回的第一条都覆盖完整声明范围。grep 对照也全部排第一。诊断只验证通道选择和定义排序，单列在报告的 `namedProbes` 中。
+
+## 融合后直接取前几条
+
+在项目根目录运行 `python -m eval.routed_serena --candidate auto`。新报告写入 `data/evaluations/loopforge-dev-routed-auto-rrf.json`，旧版结果保存在 `loopforge-dev-routed-auto.json`。本次比较使用相同的仓库快照、黄金集、向量模型和 Serena 索引，按题号配对。每种请求深度各自比较同一候选预算。报告的 `rerankingComparison` 包含旧版与新版的汇总以及同题新增、丢失的证据组数。
+
+| 首轮请求与计分范围 | 联合覆盖（原 → 新） | 单片段覆盖（原 → 新） | 至少一组（原 → 新） | 整题找齐（原 → 新） |
+|---|---:|---:|---:|---:|
+| 请求 5 条 | 7/42 → 7/42 | 7/42 → 7/42 | 5/26 → 5/26 | 5/26 → 5/26 |
+| 请求 50 条取前 5 | 6/42 → 6/42 | 6/42 → 6/42 | 5/26 → 5/26 | 5/26 → 5/26 |
+| 请求 50 条取前 50 | 20/42 → 20/42 | 20/42 → 20/42 | 13/26 → 13/26 | 12/26 → 12/26 |
+
+以上为 26 道可答开发题、42 组黄金证据的首轮检索结果。Agent 补搜和答案生成单独评测。
