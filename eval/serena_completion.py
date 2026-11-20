@@ -6,13 +6,22 @@ import json
 from pathlib import Path
 from statistics import mean
 from eval.compare_fusion import compare_groups, summary
-from eval.run_loopforge import score, write_report
+from eval.run_loopforge import CUTOFFS, score, write_report
 from eval.run_repoqa import reference, RELEASE, SHA256
 from repopilot.completion import complete, group_symbols, EXTRA_PER_SEARCH, EXTRA_PER_HIT
 from repopilot.serena_index import extract
 
 
-def run(python):
+def ranking_summary(rows):
+    result = summary(rows)
+    for k in CUTOFFS:
+        result[str(k)].update(precision=mean(r[f"precision_at_{k}"] for r in rows),
+                              unionMRR=mean(r[f"union_reciprocal_rank_at_{k}"] for r in rows),
+                              completeQuestions=sum(r[f"union_complete_at_{k}"] for r in rows))
+    return result
+
+
+def run(python, output=None):
     folder=Path('data/evaluations')
     raw=Path(f'data/benchmarks/repoqa/repoqa-{RELEASE}.json.gz').read_bytes()
     baseline=(folder/f'repoqa-go-{RELEASE}.json').read_bytes()
@@ -42,13 +51,15 @@ def run(python):
         print(rid,len(rows),flush=True)
     assert len({r['id'] for r in rows})==len(rows)==100
     report=dict(scored=100,datasetSha256=SHA256,baselineSha256=hashlib.sha256(baseline).hexdigest(),
-                limits=dict(perHit=EXTRA_PER_HIT,perSearch=EXTRA_PER_SEARCH,slots=5),baseline=summary(original),
-                completed=summary(rows),changes=compare_groups(rows,original),cost=dict(averageAddedLines=mean(d['addedLines'] for d in details),
+                limits=dict(perHit=EXTRA_PER_HIT,perSearch=EXTRA_PER_SEARCH,slots=5),baseline=ranking_summary(original),
+                completed=ranking_summary(rows),changes=compare_groups(rows,original),cost=dict(averageAddedLines=mean(d['addedLines'] for d in details),
                 maxAddedLines=max(d['addedLines'] for d in details),questionsExpanded=sum(bool(d['addedLines']) for d in details)),
                 details=details,cases=rows)
-    write_report(folder/'repoqa-go-serena-completion.json',report)
+    write_report(output or folder/'repoqa-go-serena-completion.json',report)
     print(report['completed'],report['cost'],report['changes'])
 if __name__=='__main__':
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--python',required=True)
-    run(p.parse_args().python)
+    p.add_argument('--output', type=Path)
+    args = p.parse_args()
+    run(args.python, args.output)

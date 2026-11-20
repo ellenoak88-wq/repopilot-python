@@ -51,6 +51,14 @@ def test_hits_at_5_6_50_and_51_are_scored_from_one_ranking():
     assert row["ranks"] == row["union_ranks"] == [5, None, None, None]
     assert row["ranks_at_50"] == [5, None, 50, None]
     assert row["union_ranks_at_50"] == [5, 6, 50, None]
+    assert row["precision_at_5"] == 1 / 5 and row["precision_at_50"] == 2 / 50
+    assert row["union_reciprocal_rank_at_5"] == row["union_reciprocal_rank_at_50"] == 1 / 5
+    assert not row["union_complete_at_50"]
+    split = runner.score({"id": "split", "evidence_groups": [case["evidence_groups"][1]]}, items[:6])
+    assert split["union_complete_at_50"] and not split["union_complete_at_5"]
+    assert split["union_reciprocal_rank_at_50"] == 1 / 6 and split["precision_at_50"] == 0
+    one = runner.score({"id": "short", "evidence_groups": [case["evidence_groups"][0]]}, [items[4]])
+    assert one["precision_at_5"] == 1 / 5 and one["union_complete_at_5"]
     assert row["union_recall_at_50"] == .75 and row["single_chunk_recall_at_50"] == .5
     assert row["results_at_50"] == items[:50] and row["results"] == items[:5]
     only_b = runner.score({"id": "b", "evidence_groups": [case["evidence_groups"][2]]}, items)

@@ -77,12 +77,20 @@ def score(case, items):
                                  if any(covers_reference(items[:k], ref) for ref in group["any_of"])), None))
     results = [{key: item[key] for key in ("path", "start", "end")} for item in items]
     row = dict(id=case["id"], ranks_at_50=ranks, union_ranks_at_50=union_ranks, results_at_50=results)
+    # A relevant slot independently contains a complete acceptable reference for at least one group.
+    refs = [ref for group in case["evidence_groups"] for ref in group["any_of"]]
+    relevant = [any(item["path"] == ref["path"] and item["start"] <= ref["start"]
+                    and item["end"] >= ref["end"] for ref in refs) for item in items]
     for k in CUTOFFS:
+        first = min((r for r in union_ranks if r is not None and r <= k), default=None)
+        row[f"union_reciprocal_rank_at_{k}"] = 1 / first if first else 0
+        row[f"precision_at_{k}"] = sum(relevant[:k]) / k
         single_hits = [rank for rank in ranks if rank is not None and rank <= k]
         union_hits = sum(rank is not None and rank <= k for rank in union_ranks)
         row[f"single_chunk_recall_at_{k}"] = len(single_hits) / len(ranks)
         row[f"union_recall_at_{k}"] = union_hits / len(ranks)
         row[f"hit_rate_at_{k}"] = bool(union_hits)
+        row[f"union_complete_at_{k}"] = union_hits == len(ranks)
     # Preserve the original per-case fields and their Top-5 meaning.
     row.update(ranks=[r if r is not None and r <= 5 else None for r in ranks],
                union_ranks=[r if r is not None and r <= 5 else None for r in union_ranks],
@@ -148,7 +156,7 @@ async def evaluate(store, retriever, snapshot, cases, mode, split):
         rows.append(score(case, result["items"]))
         print(f"{mode} · 已评估 {number}/{len(scored)} 题", flush=True)
     names = [f"{metric}_at_{k}" for k in CUTOFFS
-             for metric in ("hit_rate", "union_recall", "single_chunk_recall")]
+             for metric in ("hit_rate", "union_recall", "single_chunk_recall", "union_complete", "union_reciprocal_rank", "precision")]
     metrics = {name: mean(row[name] for row in rows) for name in [*names, "recall", "complete", "reciprocal_rank"]}
     report = dict(snapshot=snapshot, split=split, mode=mode, k=5, cutoffs=list(CUTOFFS), scored=len(rows),
                   excludedCount=len(selected)-len(rows), metrics=metrics, evidenceCounts=evidence_counts(rows, 5),
