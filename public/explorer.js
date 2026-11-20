@@ -98,7 +98,7 @@ export function createExplorer(openFile) {
         const code = node('code'); code.append(highlighted(line.text, data.query)); row.append(number, code); preview.append(row);
       }
       card.append(open, preview);
-      if (result.channels) card.append(node('small', 'retrieval-channels', result.channels.map(c => c === 'bm25' ? '关键词命中' : '语义召回').join(' + ')));
+      if (result.channels) card.append(node('small', 'retrieval-channels', result.channels.map(c => ({ bm25: 'BM25', vector: '语义召回', grep: '字面匹配' }[c] || c)).join(' + ')));
       return card;
     }));
     const scope = data.partial ? '当前为部分索引，仅搜索已收录文件。' : '仅搜索当前仓库的已索引文件。';
@@ -106,8 +106,9 @@ export function createExplorer(openFile) {
       ? `「${data.query}」找到 ${data.total} 个片段，涉及 ${data.fileCount} 个文件。${data.truncated ? `显示前 ${data.results.length} 条，可添加路径筛选缩小范围。` : ''}${scope}`
       : `未找到「${data.query}」。可缩短关键词、调整路径，或切换到“相关片段”。${scope}`;
     if (data.retrieval) {
-      const { actual, warning, candidateCount } = data.retrieval;
-      const method = actual === 'hybrid' ? 'BM25 + 向量融合' : 'BM25';
+      const { activeChannels, warning, candidateCount } = data.retrieval;
+      const names = { bm25: 'BM25', vector: '向量', grep: '字面匹配' };
+      const method = activeChannels.map(channel => names[channel]).join(' + ') || '无可用通道';
       $('code-search-status').textContent += ` ${method}召回，本地重排了 ${candidateCount} 个候选片段。${warning || ''}`;
     }
   }
