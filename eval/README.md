@@ -190,3 +190,10 @@ JSON 的 `results` 中，`metrics` 是最终排序，`beforeRerank` 是重排前
 用同一快照分别运行改动前和改动后的 `python -m eval.run_loopforge --mode hybrid --split dev --output <报告路径>`，可比较首轮前 5、前 50 的联合与单片段覆盖率。当前版本从原有向量索引中筛出允许参与的文件，无需重建索引。
 
 `python -m eval.routed_gap` 重放开发集既有的补搜决定、原始用户问题、查询词和补搜前五条，仅更换前八候选的生成方式。它按黄金行范围计算新增的完整证据组，报告写入 `data/evaluations/loopforge-dev-routed-gap-candidates.json`。此报告测量候选召回。模型选入率需要对新候选另行运行选择步骤。
+
+
+## 首轮检索器对完整 Agentic Search 的影响
+
+运行 `python -m eval.paired_initial`。输入为同一快照的开发集报告 `loopforge-dev-rerank-window.json`（原向量 2:1 融合的 unranked 前五十）和 `loopforge-dev-query-routing.json`（按问题路由的前五十）。26 道可回答题，两组交错重跑；后续使用相同 gpt-5.4-mini、低推理强度、提示、停止规则和搜索预算。先读十条、可补搜八条，再审核前五条并最多使用一次八条的软优先补搜，每个片段展示最多 900 字符。模型只收到问题与候选观察。逐题结果缓存于 data/evaluations/paired-initial-cache，完整报告为 data/evaluations/loopforge-dev-initial-agentic-soft.json。
+
+本次在前五整题找全数与证据组数两项都提高时保留新首轮。加权 / 路由分别为 12/26 与 18/26 题、23/42 与 33/42 组；前五单片段命中组数相同于各自的联合组数。路由逐题新增 8 题、丢 2 题。前五十整题分别为 19/26 与 21/26。记录的模型调用 121 与 112 次（只统计成功完成的轨迹；有一条路由轨迹重试）。这一次是开发集检索证据评测；线上聊天还有独立的工具编排和答案生成。

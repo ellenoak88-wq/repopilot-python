@@ -60,7 +60,12 @@ def merge(base,extra,keep,chosen):
     return list(p.uniq(protected+added+base[:5]+extra+base[5:]))[:50]
 
 
-async def trial(question,base,chunks,client,cfg):
+def hard_search(chunks, query, kind):
+    corpus = [c for c in chunks if eligible(c["path"], kind)] if kind != "any" else chunks
+    return search(corpus, query, 8)
+
+
+async def trial(question,base,chunks,client,cfg,*,search_candidates=hard_search):
     usage=[]; start=time.perf_counter()
     plan=await p.call(client,cfg,PLAN,question,p.views(base[:5]),usage)
     final=base; extra=[]; chosen=[]; keep=[]; query=''; gap=''; kind='any'
@@ -69,8 +74,7 @@ async def trial(question,base,chunks,client,cfg):
         keep=ids(plan.get('keep',[]),5,5);kind=plan.get('kind','any')
         if not 0<len(query)<=300 or not 0<len(gap)<=300 or kind not in ('any','tests','docs','config','code'):
             raise ValueError('Invalid gap plan')
-        corpus=[c for c in chunks if eligible(c['path'],kind)] if kind!='any' else chunks
-        extra=await asyncio.to_thread(search,corpus,query,8)
+        extra=await asyncio.to_thread(search_candidates,chunks,query,kind)
         if extra:
             response=await p.call(client,cfg,PICK,question+'\nMissing fact: '+gap,p.views(extra),usage)
             chosen=ids(response.get('ids'),len(extra),2)
