@@ -192,7 +192,7 @@ async def run(args):
     with tempfile.TemporaryDirectory() as tmp:
         store = Store(Path(tmp) / "corpus.db")
         try:
-            retriever = HybridRetrieval(store, make_embedder(src.parent))
+            retriever = HybridRetrieval(store, make_embedder(src.parent), serena_dir=src.parent)
             with closing(sqlite3.connect((Path(tmp) / "corpus.db").as_uri(), uri=True)) as dest:
                 copy_corpus(dest, src, snapshot["repo"], "hybrid" in modes)
             validate(store.db, snapshot, cases)

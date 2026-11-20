@@ -15,6 +15,7 @@
 !eval/definition_followup.py
 !eval/holdout_soft.py
 !eval/gap_funnel.py
+!eval/routed_serena.py
 !eval/routed_gap.py
 !eval/model_pair.py
 !eval/paired_initial.py
