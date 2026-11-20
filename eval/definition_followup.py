@@ -1,4 +1,6 @@
 """Live LF-014 citation audit. Run from the project root: python -m eval.definition_followup."""
+from typing import Any
+
 import argparse
 import asyncio
 from contextlib import closing
@@ -42,7 +44,7 @@ async def run(output, extra_dev=False, resume=False):
         for cid in ("LF-001", "LF-008"):
             extra = cases_by_id[cid]
             plan.append((f"live-{cid}", extra["question"], extra))
-    report = dict(model="gpt-5.4-mini", case=case["id"], split=case["split"], datasetSha256=digest,
+    report: dict[str, Any] = dict(model="gpt-5.4-mini", case=case["id"], split=case["split"], datasetSha256=digest,
                   snapshot=snapshot, frozenSource=fingerprint, plannedRuns=len(plan), runs=[])
     if resume and output.is_file():
         previous = json.loads(output.read_bytes())
@@ -90,6 +92,8 @@ async def run(output, extra_dev=False, resume=False):
                         if attempt or not any(marker in error for marker in ("无法连接模型服务", "(429)", "(502)", "(503)", "(504)")):
                             raise RuntimeError(f"{scenario}: {response.status_code} {error}")
                         await asyncio.sleep(2)
+                    else:
+                        raise RuntimeError(f"{scenario}: no successful chat response")
                     turn = response.json()
                     sources = turn["sources"]
                     initial_ids = [s["id"] for s in sources if chunk_key(s) in initial_keys]

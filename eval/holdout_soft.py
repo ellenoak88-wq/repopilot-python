@@ -87,6 +87,8 @@ async def run():
                 copy_corpus(db, Path("data/repopilot.db").resolve(), snap["repo"], True)
             validate(store.db, snap, split)
             repo = store.get(snap["repo"])
+            if repo is None:
+                raise ValueError("Repository missing from evaluation snapshot")
             chunks = store.chunks(repo["id"])
             index = {chunk_key(c): c for c in chunks}
             if engine.status(repo, chunks)["state"] != "ready":

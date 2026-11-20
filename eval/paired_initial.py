@@ -152,7 +152,10 @@ async def run():
         raise RuntimeError(f"{len(errors)} unfinished trajectories") from errors[0]
     rows = {arm: [] for arm in ARMS}
     counts = {arm: Counter() for arm in ARMS}
-    for arm, row, usage in outcomes:
+    for outcome in outcomes:
+        if isinstance(outcome, BaseException):
+            raise outcome
+        arm, row, usage = outcome
         rows[arm].append(row)
         counts[arm].update(usage)
     results = {

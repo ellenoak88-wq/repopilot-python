@@ -1,4 +1,6 @@
 """Validate the pinned LoopForge gold set or evaluate the production retriever."""
+from typing import Any
+
 import argparse
 import asyncio
 import hashlib
@@ -76,7 +78,7 @@ def score(case, items):
         union_ranks.append(next((k for k in range(1, len(items) + 1)
                                  if any(covers_reference(items[:k], ref) for ref in group["any_of"])), None))
     results = [{key: item[key] for key in ("path", "start", "end")} for item in items]
-    row = dict(id=case["id"], ranks_at_50=ranks, union_ranks_at_50=union_ranks, results_at_50=results)
+    row: dict[str, Any] = dict(id=case["id"], ranks_at_50=ranks, union_ranks_at_50=union_ranks, results_at_50=results)
     # A relevant slot independently contains a complete acceptable reference for at least one group.
     refs = [ref for group in case["evidence_groups"] for ref in group["any_of"]]
     relevant = [any(item["path"] == ref["path"] and item["start"] <= ref["start"]

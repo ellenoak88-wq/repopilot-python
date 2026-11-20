@@ -9,6 +9,8 @@ from pathlib import Path
 import re
 import sqlite3
 
+from typing import TypedDict, Any
+
 from dotenv import load_dotenv
 import httpx
 
@@ -79,7 +81,24 @@ async def run(args):
     print(json.dumps({side: v["metrics"] for side, v in report["results"].items()}), flush=True)
 
 
-def summarize_outcomes(jobs, outcomes, configs, cases, frozen, snapshot, digest, source_hash, cache):
+class ComparisonReport(TypedDict):
+    snapshot: dict
+    split: str
+    datasetSha256: str
+    initialSha256: str
+    cacheKey: str
+    protocol: str
+    reasoning: str
+    maxOutputTokens: int
+    scored: int
+    invalidOutputPolicy: str
+    matchedQuestions: int
+    initial: dict
+    results: dict[str, dict[str, Any]]
+    paired: dict[str, dict]
+
+
+def summarize_outcomes(jobs, outcomes, configs, cases, frozen, snapshot, digest, source_hash, cache) -> ComparisonReport:
     rows = {side: [] for side in configs}
     usage = {side: Counter() for side in configs}
     failures = {side: {} for side in configs}
@@ -105,7 +124,7 @@ def summarize_outcomes(jobs, outcomes, configs, cases, frozen, snapshot, digest,
         results[side] = dict(model=cfg["model"], metrics=aggregate(rows[side]), invalidSelections=failures[side],
                              validTrajectories=len(cases)-len(failures[side]), matchedOnly=aggregate(completed) if completed else None,
                              usage=dict(usage[side]), cases=rows[side])
-    return dict(snapshot=snapshot, split="dev", datasetSha256=digest, initialSha256=source_hash, cacheKey=cache.name,
+    return ComparisonReport(snapshot=snapshot, split="dev", datasetSha256=digest, initialSha256=source_hash, cacheKey=cache.name,
                 protocol=paired_initial.PROTOCOL, reasoning="low", maxOutputTokens=400, scored=len(cases),
                 invalidOutputPolicy="Use frozen initial ranking for scoring only; exclude invalid pairs from matchedOnly.",
                 matchedQuestions=len(cases)-len(missing), initial=aggregate([score(c, frozen[c["id"]]) for c in cases]),

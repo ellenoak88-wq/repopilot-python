@@ -10,6 +10,8 @@ import time
 import httpx
 from dotenv import load_dotenv
 
+from typing import TypedDict, Any
+
 from eval import agentic_search as p
 from eval.compare_fusion import compare_groups
 from eval.loopforge_agentic import paired_metrics
@@ -65,7 +67,21 @@ def hard_search(chunks, query, kind):
     return search(corpus, query, 8)
 
 
-async def trial(question,base,chunks,client,cfg,*,search_candidates=hard_search):
+class GapTrial(TypedDict):
+    ranking: list[dict]
+    query: str
+    kind: str
+    gap: str
+    keep: list[int]
+    chosen: list[int]
+    extra: list[dict]
+    calls: int
+    inputTokens: int
+    outputTokens: int
+    elapsed: float
+
+
+async def trial(question,base,chunks,client,cfg,*,search_candidates=hard_search) -> GapTrial:
     usage=[]; start=time.perf_counter()
     plan=await p.call(client,cfg,PLAN,question,p.views(base[:5]),usage)
     final=base; extra=[]; chosen=[]; keep=[]; query=''; gap=''; kind='any'
@@ -81,7 +97,7 @@ async def trial(question,base,chunks,client,cfg,*,search_candidates=hard_search)
             final=merge(base,extra,keep,chosen)
     elif plan.get('action')!='stop':
         raise ValueError('Invalid action')
-    return dict(ranking=coords(final),query=query,kind=kind,gap=gap,keep=keep,chosen=chosen,extra=coords(extra),
+    return GapTrial(ranking=coords(final),query=query,kind=kind,gap=gap,keep=keep,chosen=chosen,extra=coords(extra),
                 calls=len(usage),inputTokens=sum(v.get('input_tokens',0) for v in usage),
                 outputTokens=sum(v.get('output_tokens',0) for v in usage),elapsed=time.perf_counter()-start)
 
@@ -119,7 +135,8 @@ async def run():
             if len(ranking)!=50 or len(set(map(chunk_key,ranking)))!=50 or any(chunk_key(c) not in index for c in ranking): raise ValueError('Bad ranking')
             if score(case,base)!=prior:raise ValueError('Baseline drift')
             print(cid,flush=True)
-            return score(case,ranking),dict(id=cid,**{k:v for k,v in t.items() if k!='ranking'})
+            observation: dict[str, Any] = dict(id=cid, **{k:v for k,v in t.items() if k!='ranking'})
+            return score(case,ranking), observation
         pairs=await asyncio.gather(*(one(c) for c in cases))
     rows=[x for x,_ in pairs];details=[x for _,x in pairs];orig=[baseline[c['id']] for c in cases]
     def metrics(rs):

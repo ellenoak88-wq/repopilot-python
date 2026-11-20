@@ -52,6 +52,8 @@ async def run():
                 )
             validate(store.db, snapshot, list(cases.values()))
             repo = store.get(snapshot["repo"])
+            if repo is None:
+                raise ValueError("Repository missing from evaluation snapshot")
             chunks = store.chunks(repo["id"])
             if engine.status(repo, chunks)["state"] != "ready":
                 raise ValueError("Vector index is not ready")
@@ -65,6 +67,8 @@ async def run():
                 )
                 if response["warning"]:
                     raise ValueError(response["warning"])
+                if "priority" not in response:
+                    raise ValueError("Routed retrieval did not return a priority")
                 groups = case["evidence_groups"]
                 before = covered(groups, base[cid])
                 gained = covered(groups, base[cid] + response["items"]) - before

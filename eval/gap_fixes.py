@@ -1,4 +1,6 @@
 """Frozen 2x2 ablation: assertion-gated stopping and soft file-type preference."""
+from typing import Any
+
 import asyncio
 from contextlib import closing
 import hashlib
@@ -81,7 +83,8 @@ async def run():
     async with httpx.AsyncClient(timeout=90) as client:
         async def onecase(case):
             cid=case['id'];q=case['question']; base=[index[chunk_key(c)] for c in bas[cid]['results_at_50']]
-            o=old[cid]; local=[]; plans={};guard=None
+            o=old[cid]; local=[]; plans={}
+            guard: dict[str, Any] | None = None
             # Only amend an existing stop, never grant a third search.
             if needs_test(q) and not o['query']:
                 initial=p.views(base[:5]); audit=await ask(client,cfg,PROOF,q,initial,local)
@@ -91,7 +94,7 @@ async def run():
             memo={};scores={};trace={}
             for name in ARMS:
                 strict=name in ('guard','both') and guard is not None
-                plan=guard if strict else o
+                plan=guard if guard is not None and strict else o
                 query,kind=plan['query'],plan['kind']
                 soft=name in ('soft','both') and bool(query)
                 key=(strict,soft)
@@ -124,7 +127,8 @@ async def run():
             if scores['control']!=controls[cid]:raise ValueError('control drift')
             usage.extend(local)
             print(cid,flush=True)
-            return scores,dict(id=cid,usage=local,testIntent=needs_test(q),arms=trace)
+            record: dict[str, Any] = dict(id=cid,usage=local,testIntent=needs_test(q),arms=trace)
+            return scores,record
         sem=asyncio.Semaphore(2)
         async def bounded(c):
             async with sem:

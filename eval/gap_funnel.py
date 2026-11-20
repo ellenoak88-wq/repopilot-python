@@ -41,7 +41,7 @@ def stages(groups, before, extra, chosen, final):
 
 
 def summarize(rows):
-    result = {"searches": len(rows)}
+    result: dict[str, int | dict[str, int]] = {"searches": len(rows)}
     for field in (
         "missingBefore",
         "availableFromEight",

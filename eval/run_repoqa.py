@@ -1,4 +1,6 @@
 """Offline retrieval adaptation of RepoQA SNF, not the official generation benchmark."""
+from typing import Any
+
 import argparse
 import asyncio
 import gzip
@@ -79,7 +81,7 @@ async def run(args):
                 store.close()
     results = {k: dict(metrics=summary(v), changesVsUnranked=compare_groups(v,rows.get('unranked',v)), cases=v)
                for k,v in rows.items()}
-    report = dict(dataset='RepoQA Searching Needle Function', release=RELEASE, source=URL, sha256=SHA256,
+    report: dict[str, Any] = dict(dataset='RepoQA Searching Needle Function', release=RELEASE, source=URL, sha256=SHA256,
                   language=args.language, questionCount=len(rows[names[0]]), repositories=manifests,
                   protocol='source files in release; full target function span; retrieval only; original descriptions',
                   chunker=CHUNKER_VERSION, embedding=models.identity, perChannel=POOL, weights={'vector':2,'bm25':1},

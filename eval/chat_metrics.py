@@ -1,4 +1,6 @@
 """Score evidence that the chat model could actually read and cite."""
+from typing import TypedDict
+
 import hashlib
 import re
 
@@ -36,14 +38,32 @@ def score_turn(row, groups):
                 searchCalls=sum(a["label"] == "补充检索" for a in row["actions"]))
 
 
-def ratio(n, d):
-    return dict(numerator=n, denominator=d, value=n / d if d else None)
+class Ratio(TypedDict):
+    numerator: int
+    denominator: int
+    value: float | None
 
 
-def summarize(rows):
+class ChatMetrics(TypedDict):
+    turns: int
+    evidenceFetchWhenMissing: Ratio
+    evidenceFetchWhenSufficient: Ratio
+    missingGroupsRecovered: Ratio
+    recoveredGroupsCited: Ratio
+    citedGoldCoverage: Ratio
+    completeCitedTurns: Ratio
+    searchesPerTurn: Ratio
+    evidenceCallsPerTurn: Ratio
+
+
+def ratio(n: int, d: int) -> Ratio:
+    return Ratio(numerator=n, denominator=d, value=n / d if d else None)
+
+
+def summarize(rows) -> ChatMetrics:
     need = [r for r in rows if r["missingInitially"]]
     enough = [r for r in rows if not r["missingInitially"]]
-    return dict(
+    return ChatMetrics(
         turns=len(rows),
         evidenceFetchWhenMissing=ratio(sum(r["evidenceCalls"] > 0 for r in need), len(need)),
         evidenceFetchWhenSufficient=ratio(sum(r["evidenceCalls"] > 0 for r in enough), len(enough)),

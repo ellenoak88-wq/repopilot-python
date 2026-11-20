@@ -62,7 +62,10 @@ class Encoder:
             enc = self.tok.encode_batch(pairs)
             attrs = {'input_ids': 'ids', 'attention_mask': 'attention_mask', 'token_type_ids': 'type_ids'}
             batch = {k: np.asarray([getattr(e, attrs[k]) for e in enc], dtype=np.int64) for k in self.inputs}
-            values = self.model.run(None, batch)[0].reshape(-1)
+            output = self.model.run(None, batch)[0]
+            if not isinstance(output, np.ndarray):
+                raise ValueError("Expected a dense array of reranker scores")
+            values = output.reshape(-1)
             require(len(values) == len(pairs) and np.isfinite(values).all(), 'Invalid CE scores')
             scores.extend(values)
         return sorted(range(len(pool)), key=lambda i: -scores[i])
@@ -107,18 +110,21 @@ def run(stage):
     source_path = DEV if stage == 'dev' else GO
     source = json.loads(source_path.read_bytes())
     require(source.get('chunkerVersion', source.get('chunker')) == CHUNKER_VERSION, 'Chunker changed')
+    winner = None
     if stage == 'dev':
         names = ORDER
     else:
         lock = json.loads(LOCK.read_bytes())
         require(lock['codeSha256'] == code_hash and lock['candidateReportSha256'] == digest(DEV), 'Stale dev selection')
-        names = list(dict.fromkeys(['unranked', 'rules', lock['winner']]))
+        winner = lock['winner']
+        names = list(dict.fromkeys(['unranked', 'rules', winner]))
     inputs = {r['id']:r for r in source['results']['unranked']['cases']}
     controls = {r['id']:r for r in source['results']['rerank50']['cases']}
     rows = {name:[] for name in names}
     ce = Encoder() if {'blend','ce'}.intersection(names) else None
     times = []
     old_files = None
+    cache = {}
     seen = set()
     for case, query, files in tasks(stage, source):
         cid = case['id']
@@ -152,8 +158,10 @@ def run(stage):
         if len(seen)%10 == 0:
             print(f'{stage}: {len(seen)} scored',flush=True)
     require(seen==set(inputs)==set(controls) and len(seen)==(26 if stage=='dev' else 100), 'Incomplete stage')
-    results = {name:dict(metrics=summary(rs),changesVsUnranked=compare_groups(rs,rows['unranked']),cases=rs) for name,rs in rows.items()}
-    winner = max(names,key=lambda n:(results[n]['metrics']['5']['unionRecallMacro'],results[n]['metrics']['5']['singleRecallMacro'])) if stage=='dev' else lock['winner']
+    metrics = {name: summary(rs) for name, rs in rows.items()}
+    results = {name:dict(metrics=metrics[name],changesVsUnranked=compare_groups(rs,rows['unranked']),cases=rs) for name,rs in rows.items()}
+    if stage == 'dev':
+        winner = max(names, key=lambda n: (metrics[n]['5']['unionRecallMacro'], metrics[n]['5']['singleRecallMacro']))
     report=dict(stage=stage,winner=winner,selectionPolicy=POLICY,questionCount=len(seen), candidateReportSha256=digest(source_path),
                 codeSha256=code_hash,model=MODEL,revision=REV,maxTokens=256,batchSize=8,blend='equal RRF, k=60',
                 ceMedianSeconds=median(times) if times else None,results=results)
