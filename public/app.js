@@ -53,7 +53,6 @@ async function refreshRepos() {
   const [repos, sections] = await Promise.all([api('/api/repos'),api('/api/sections')]);
   if(active) {const updated=repos.find(r=>r.id===active.id);if(updated)active={...active,sectionId:updated.sectionId,pinned:updated.pinned};}
   discovery.setImported(repos); sectionsUI.setData(sections,repos,active);
-  $('repo-count').textContent = repos.length;
   sidebarUI.render(sections,repos,active);
 }
 async function sidebarMutation(path,body,success,after) {
@@ -63,7 +62,7 @@ async function sidebarMutation(path,body,success,after) {
   finally{setBusy(false);}
 }
 function moveRepo(repo,sectionId){
-  return sidebarMutation('/api/sections/assign',{repo:repo.id,sectionId,expectedSectionId:repo.sectionId},'项目已移动，分区共享范围已更新。');
+  return sidebarMutation('/api/sections/assign',{repo:repo.id,sectionId,expectedSectionId:repo.sectionId},'项目已移动。');
 }
 function repoAction(action,repo){
   if(busy)return;
@@ -237,7 +236,7 @@ async function sessionAction(action,session) {
 $('regenerate-button').onclick=()=>{const latest=history.at(-1);if(latest)submitQuestion(latest.question,latest.id);};
 function showView(view) {
   ['welcome', 'project', 'discover'].forEach(id => $(id).classList.toggle('hidden', id !== view));
-  $('new-repo').classList.toggle('active', ['welcome','project'].includes(view));
+  $('new-repo').classList.toggle('active', view === 'welcome');
   $('discover-nav').classList.toggle('active', view === 'discover');
 }
 $('new-repo').onclick = () => { if (busy) return; showView('welcome'); $('breadcrumb').textContent = '仓库探索'; $('repo-url').focus(); };

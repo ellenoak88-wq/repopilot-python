@@ -1,4 +1,20 @@
 const make=(tag,text,cls)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n;};
+const iconPaths = {
+  folder: 'M3 7V5a1 1 0 0 1 1-1h5l2 3h9a1 1 0 0 1 1 1v2M3 7v11a1 1 0 0 0 1 1h14l3-9H7l-3 9',
+  closedFolder: 'M3 18V5a1 1 0 0 1 1-1h5l2 3h9a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z',
+  pin: 'm8 4 9 0-2 4v4l3 3H7l3-3V8zM12.5 15v5',
+  menu: 'M5 12h.1m6.9 0h.1m6.9 0h.1',
+};
+function icon(name) {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  const path = document.createElementNS(svg.namespaceURI, 'path');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('aria-hidden', 'true');
+  path.setAttribute('d', iconPaths[name]);
+  svg.append(path);
+  return svg;
+}
+
 export function createSidebar({root,onOpen,onRepoAction,onSectionAction,onMove}) {
   let busy=false,opened=null,dragging=null,serial=0;
   const expanded=new Map();
@@ -11,7 +27,7 @@ export function createSidebar({root,onOpen,onRepoAction,onSectionAction,onMove})
     popup.style.top=`${Math.max(8,Math.min(rect.bottom+4,innerHeight-popup.offsetHeight-8))}px`;
   }
   function trigger(label,actions){
-    const button=make('button','⋯','sidebar-menu-trigger');button.type='button';button.setAttribute('aria-label',label);button.title=label;
+    const button=make('button',undefined,'sidebar-menu-trigger');button.append(icon('menu'));button.type='button';button.setAttribute('aria-label',label);button.title=label;
     button.setAttribute('aria-haspopup','menu');button.setAttribute('aria-expanded','false');button.setAttribute('aria-controls',popup.id);
     button.onclick=e=>{
       e.stopPropagation();if(busy)return;const same=opened===button;close();if(same)return;
@@ -40,7 +56,15 @@ export function createSidebar({root,onOpen,onRepoAction,onSectionAction,onMove})
         const heading=make('div',undefined,'repo-group-heading'),items=make('div',undefined,'repo-group-items');items.id=`repo-group-items-${++serial}`;
         const members=repos.filter(r=>r.sectionId===section.id).sort((a,b)=>Number(b.pinned)-Number(a.pinned));
         const toggle=make('button',undefined,'repo-group-toggle');toggle.type='button';toggle.setAttribute('aria-controls',items.id);
-        function setOpen(value){expanded.set(section.id,value);toggle.setAttribute('aria-expanded',String(value));toggle.textContent=`${value?'▾':'▸'} ${section.name} · ${members.length}`;items.hidden=!value;}
+        const folder = icon('folder');
+        toggle.append(folder, make('span', section.name, 'sidebar-label'));
+        toggle.title = section.name;
+        function setOpen(value) {
+          expanded.set(section.id, value);
+          toggle.setAttribute('aria-expanded', String(value));
+          folder.firstChild.setAttribute('d', value ? iconPaths.folder : iconPaths.closedFolder);
+          items.hidden = !value;
+        }
         setOpen(expanded.get(section.id)??true);toggle.onclick=()=>{if(!busy)setOpen(items.hidden);};
         const sectionActions=section.id?[
           {label:'重命名分区',run:()=>onSectionAction('rename',section)},
@@ -50,7 +74,15 @@ export function createSidebar({root,onOpen,onRepoAction,onSectionAction,onMove})
         heading.append(toggle,trigger(`分区菜单：${section.name}`,sectionActions));group.append(heading,items);
         for(const repo of members){
           const row=make('div',undefined,`repo-row${active?.id===repo.id?' selected':''}`);row.dataset.repo=repo.id;
-          const button=make('button',`${repo.pinned?'📌':'⑂'}  ${repo.id}`,'repo-item');button.type='button';button.title=`${repo.id} · 可拖入分区`;button.setAttribute('aria-label',`打开项目：${repo.id}`);button.draggable=!busy;
+          const button = make('button', undefined, 'repo-item');
+          button.type = 'button';
+          button.append(make('span', repo.id, 'sidebar-label'));
+          if (repo.pinned) button.append(icon('pin'));
+          button.title = repo.id;
+          button.setAttribute('aria-label', `打开项目：${repo.id}`);
+          if (repo.pinned) button.setAttribute('aria-description', '已置顶');
+          if (active?.id === repo.id) button.setAttribute('aria-current', 'true');
+          button.draggable = !busy;
           button.onclick=()=>{if(!busy&&!dragging)onOpen(repo.id);};
           button.ondragstart=e=>{if(busy){e.preventDefault();return;}close();dragging={...repo};row.classList.add('dragging');e.dataTransfer.effectAllowed='move';e.dataTransfer.setData('application/x-repopilot-repo',repo.id);e.dataTransfer.setData('text/plain',repo.id);};
           button.ondragend=clearDrag;
@@ -60,7 +92,6 @@ export function createSidebar({root,onOpen,onRepoAction,onSectionAction,onMove})
             {label:'删除本地项目',danger:true,run:()=>onRepoAction('delete',repo)}
           ]));items.append(row);
         }
-        if(!members.length)items.append(make('p','拖动项目到这里','repo-drop-hint'));
         group.ondragover=e=>{if(busy||!dragging)return;e.preventDefault();e.stopPropagation();e.dataTransfer.dropEffect=dragging.sectionId===section.id?'none':'move';
           root.querySelectorAll('.drop-target').forEach(n=>n.classList.remove('drop-target'));if(dragging.sectionId!==section.id)group.classList.add('drop-target');if(items.hidden)setOpen(true);};
         group.ondragleave=e=>{if(!group.contains(e.relatedTarget))group.classList.remove('drop-target');};

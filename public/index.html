@@ -3,13 +3,13 @@
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>RepoPilot Python · 开源项目上手助手</title><meta name="description" content="从陌生仓库到第一次贡献，让每个回答都有源码依据。"><link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Crect width='40' height='40' rx='10' fill='%23087c68'/%3E%3Ctext x='8' y='30' fill='white' font-size='30'%3E⌘%3C/text%3E%3C/svg%3E"><link rel="stylesheet" href="/style.css"></head>
 <body>
   <aside class="sidebar">
-    <a class="brand" href="/" aria-label="RepoPilot 首页"><span class="logo">⌘</span>RepoPilot<span class="badge">PY</span></a>
-    <div class="workspace-label">WORKSPACE <span>本地工作区</span></div>
-    <button id="new-repo" class="nav active">▧ <span>仓库探索</span><span class="nav-arrow">↗</span></button>
-    <button id="discover-nav" class="nav">✧ <span>发现项目</span><span class="nav-arrow">↗</span></button>
-    <div class="section-tools"><span>项目分区 · <span id="repo-count">0</span> 个项目</span><button id="manage-sections" class="secondary" type="button">管理分区</button></div>
+    <a class="brand" href="/" aria-label="RepoPilot 首页">RepoPilot</a>
+    <nav class="sidebar-nav" aria-label="工作区导航">
+      <button id="new-repo" class="nav active" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13 5H6a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-7M11 14l-1 3 3-1 8-8-2-2z"/></svg>仓库探索</button>
+      <button id="discover-nav" class="nav" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m16 8-2.5 5.5L8 16l2.5-5.5z"/></svg>发现项目</button>
+    </nav>
+    <div class="section-tools"><h2>项目</h2><button id="manage-sections" type="button">管理分区</button></div>
     <div id="repo-list" class="repo-list" aria-label="项目分区列表"></div>
-    <div class="sidebar-bottom"><span class="status-dot"></span> 本地存储 · 只读探索<p>理解代码，从找到依据开始。</p></div>
   </aside>
   <main>
     <header><div><span class="muted">工作区</span><span class="slash">/</span><span id="breadcrumb">仓库探索</span></div><span id="model-status" class="pill">正在连接…</span></header>
