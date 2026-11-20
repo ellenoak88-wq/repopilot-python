@@ -11,6 +11,7 @@
 !eval/loopforge.dev-baseline.json
 !eval/loopforge.jsonl
 !eval/loopforge.snapshot.json
+!eval/agentic_search.py
 !eval/compare_fusion.py
 !eval/fixed_rerank.py
 !eval/serena_completion.py
