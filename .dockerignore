@@ -12,6 +12,7 @@
 !eval/loopforge.jsonl
 !eval/loopforge.snapshot.json
 !eval/holdout_soft.py
+!eval/gap_funnel.py
 !eval/gap_fixes.py
 !eval/gap_search.py
 !eval/loopforge_agentic.py
