@@ -17,7 +17,7 @@ function button(text, action, className = 'secondary') {
 export function createWiki({api, openFile}) {
   const dialog = element('dialog', undefined, 'wiki-dialog');
   dialog.setAttribute('aria-labelledby', 'wiki-heading');
-  dialog.innerHTML = `<div class="learning-heading"><h2 id="wiki-heading"></h2><button type="button" class="secondary">关闭</button></div>
+  dialog.innerHTML = `<div class="dialog-heading"><h2 id="wiki-heading"></h2><button type="button" class="secondary">关闭</button></div>
     <p class="muted" data-repo></p><div data-body></div><p role="status"></p>`;
   document.body.append(dialog);
   const heading = dialog.querySelector('h2'), body = dialog.querySelector('[data-body]');
@@ -78,12 +78,6 @@ export function createWiki({api, openFile}) {
       }
       article.append(evidence);
     }
-    for (const memory of entry.memoriesUsed || []) {
-      const note = element('details', undefined, 'source');
-      note.append(element('summary', '[' + memory.citation + '] ' + memory.title + ' · 学习经验快照'),
-                  element('pre', [memory.applicability, memory.content].filter(Boolean).join('\n')));
-      article.append(note);
-    }
     return article;
   }
 
@@ -132,7 +126,7 @@ export function createWiki({api, openFile}) {
               await library();
             });
           });
-          const actions = element('div', undefined, 'learning-heading');
+          const actions = element('div', undefined, 'dialog-heading');
           actions.append(button('返回专题列表', () => run(library)), remove);
           show(item.title, actions,
                ...item.entries.map(entry => section(entry, item.currentIndexVersion)));

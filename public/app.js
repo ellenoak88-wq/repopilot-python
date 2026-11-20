@@ -1,7 +1,6 @@
 import { createSidebar } from './sidebar.js';
 import { createSessionList } from './session-list.js';
 import { createSections } from './sections.js';
-import { createLearning } from './learning.js';
 import { createWiki } from './wiki.js';
 import { createRetrieval } from './retrieval.js';
 import { createReader } from './reader.js';
@@ -20,7 +19,6 @@ const explorer = createExplorer(openFile);
 const checklist = createChecklist(openFile);
 const retrieval = createRetrieval({setBusy, toast});
 const discovery = createDiscovery(url => importRepository(url, true));
-const learning = createLearning({api, toast});
 const openWiki = createWiki({api, openFile});
 $('wiki-open').onclick = () => { if (active && !busy) openWiki(active); };
 const sectionsUI = createSections({api,toast,onChange:refreshRepos});
@@ -36,13 +34,11 @@ function setBusy(value) {
   busy = value;
   if (value) setModelMenu(false);
   discovery.setBusy(value);
-  learning.setBusy(value);
   sectionsUI.setBusy(value);
   sidebarUI.setBusy(value);
-  $('use-learning').disabled=value;
   retrieval.setBusy(value);
   for (const node of document.querySelectorAll('button, #repo-url, #model-choice, #custom-model, #effort-choice')) {
-    if (node.closest('.code-reader, #sources, .repository-browser, #checklist-panel, #discover, #retrieval-panel, #learning, .learning-dialog, .sections-dialog, #repo-list, .sidebar-menu') || node.matches('.citation, .file-item')) continue;
+    if (node.closest('.code-reader, #sources, .repository-browser, #checklist-panel, #discover, #retrieval-panel, .sections-dialog, #repo-list, .sidebar-menu') || node.matches('.citation, .file-item')) continue;
     node.disabled = value;
   }
   $('send-button').classList.toggle('hidden', !!chatController);
@@ -56,7 +52,7 @@ function setBusy(value) {
 async function refreshRepos() {
   const [repos, sections] = await Promise.all([api('/api/repos'),api('/api/sections')]);
   if(active) {const updated=repos.find(r=>r.id===active.id);if(updated)active={...active,sectionId:updated.sectionId,pinned:updated.pinned};}
-  discovery.setImported(repos); learning.setRepositories(repos); learning.setSections(sections); sectionsUI.setData(sections,repos,active);
+  discovery.setImported(repos); sectionsUI.setData(sections,repos,active);
   $('repo-count').textContent = repos.length;
   sidebarUI.render(sections,repos,active);
 }
@@ -73,8 +69,8 @@ function repoAction(action,repo){
   if(busy)return;
   if(action==='move'){sectionsUI.open(repo.id);return;}
   if(action==='pin'){sidebarMutation('/api/repos/pin',{repo:repo.id,pinned:!repo.pinned},repo.pinned?'已取消项目置顶。':'项目已在分区内置顶。');return;}
-  if(action==='delete'&&confirm(`删除本地项目「${repo.id}」？将删除本地源码索引、该项目的全部会话、Wiki 专题、上手清单和向量索引。已保存的学习档案会保留并标为来源过期，GitHub 仓库不受影响。`)){
-    sidebarMutation('/api/repos/delete',{repo:repo.id,indexVersion:repo.indexVersion},'本地项目已删除，学习档案已保留。',()=>{
+  if(action==='delete'&&confirm(`删除本地项目「${repo.id}」？将删除本地源码索引、该项目的全部会话、Wiki 专题、上手清单和向量索引。GitHub 仓库不受影响。`)){
+    sidebarMutation('/api/repos/delete',{repo:repo.id,indexVersion:repo.indexVersion},'本地项目已删除。',()=>{
       if(active?.id===repo.id){++repoOpenVersion;++sessionSearchVersion;active=null;currentSession=null;sessions=[];history=[];files=[];$('question').value='';showView('welcome');$('breadcrumb').textContent='仓库探索';}
     });
   }
@@ -83,7 +79,7 @@ function sectionAction(action,section){
   if(busy)return;
   if(action==='create'||action==='manage'){sectionsUI.open();return;}
   if(action==='rename'){const name=prompt('分区名称（最多 60 字）',section.name);if(name!==null)sidebarMutation('/api/sections/rename',{id:section.id,revision:section.revision,name},'分区已重命名。');}
-  if(action==='delete'&&confirm(`删除分区「${section.name}」？仅可删除没有项目和共享档案的空分区。`))sidebarMutation('/api/sections/delete',{id:section.id,revision:section.revision},'空分区已删除。');
+  if(action==='delete'&&confirm(`删除分区「${section.name}」？仅可删除没有项目的空分区。`))sidebarMutation('/api/sections/delete',{id:section.id,revision:section.revision},'空分区已删除。');
 }
 function historical(item) { return !!item?.indexVersion && item.indexVersion !== active?.indexVersion; }
 function appendSnapshot(parent, source) {
@@ -173,7 +169,7 @@ function addMessage(item) {
   assistant.append(trace);
   if (item.sessionSummary?.topics.length) {
     const { topics, olderTurns } = item.sessionSummary;
-    const details = el('details', 'learning-memory session-summary');
+    const details = el('details', 'session-summary');
     details.append(el('summary', '', `会话自动摘要 · ${topics.length} 个话题`));
     const description = item.mode === 'agent' ? '本次问答参考的历史摘录' : '当前会话的历史摘录';
     details.append(el('p', 'muted', `${description}，从较早的 ${olderTurns} 轮中选取。`));
@@ -182,12 +178,6 @@ function addMessage(item) {
     }
     assistant.append(details);
   }
-  for (const memory of item.memoriesUsed || []) {
-    const details=el('details','learning-memory');details.append(el('summary','',`[${memory.citation}] 学习经验 · ${memory.title} · 修订 ${memory.revision}`));
-    details.append(el('p','muted',`${memory.repo || '通用经验'} · ${memory.scope==='global'?'跨仓库通用':memory.scope==='section'?`分区共享 · ${memory.sectionName||'分区'}`:'项目专属'} · 保存的是本次引用快照`),el('p','',`适用条件：${memory.applicability}`),el('pre','',memory.content));
-    const edit=el('button','secondary','查看档案当前版本');edit.type='button';edit.onclick=()=>learning.open(memory.id);details.append(edit);assistant.append(details);
-  }
-  if(item.id) { const save=el('button','secondary save-learning','存为学习档案');save.type='button';save.onclick=()=>learning.saveChat(active.id,item.id);assistant.append(save); }
   $('messages').append(user, assistant);
   return { assistant, content, label, steps, trace };
 }
@@ -234,7 +224,7 @@ $('new-session').onclick=async()=>{
 async function sessionAction(action,session) {
   if(busy||!active)return;
   const repo=active.id, body={repo,sessionId:session.id};
-  if(action==='delete'&&!confirm(`删除「${session.title}」及其全部对话？此操作无法撤销，已保存的学习档案会保留。`))return;
+  if(action==='delete'&&!confirm(`删除「${session.title}」及其全部对话？此操作无法撤销。`))return;
   if(action==='rename'){const title=prompt('会话名称（最多 80 字）',session.title);if(title===null)return;body.title=title;}
   if(action==='pin')body.pinned=!session.pinned;
   setBusy(true); ++sessionSearchVersion;
@@ -246,13 +236,11 @@ async function sessionAction(action,session) {
 }
 $('regenerate-button').onclick=()=>{const latest=history.at(-1);if(latest)submitQuestion(latest.question,latest.id);};
 function showView(view) {
-  ['welcome', 'project', 'discover', 'learning'].forEach(id => $(id).classList.toggle('hidden', id !== view));
+  ['welcome', 'project', 'discover'].forEach(id => $(id).classList.toggle('hidden', id !== view));
   $('new-repo').classList.toggle('active', ['welcome','project'].includes(view));
   $('discover-nav').classList.toggle('active', view === 'discover');
-  $('learning-nav').classList.toggle('active', view === 'learning');
 }
 $('new-repo').onclick = () => { if (busy) return; showView('welcome'); $('breadcrumb').textContent = '仓库探索'; $('repo-url').focus(); };
-$('learning-nav').onclick=()=>{if(busy)return;showView('learning');$('breadcrumb').textContent='学习档案';learning.show();};
 $('discover-nav').onclick = () => { if (busy) return; showView('discover'); $('breadcrumb').textContent = '发现项目'; discovery.show(); };
 $('demo-button').onclick = async () => {
   if (busy) return; setBusy(true);
@@ -286,7 +274,7 @@ async function submitQuestion(question, regenerateId) {
   let completed = false; let frame;
   const paint = () => { frame = null; renderAnswer(view.content, item); $('messages').scrollTop = $('messages').scrollHeight; };
   try {
-    const response = await fetch('/api/chat/stream', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ repo: active.id, sessionId:currentSession.id, regenerateId, question, model: item.model, effort: item.effort, retrieval: $('retrieval-mode').value, useLearning:$('use-learning').checked }), signal: chatController.signal });
+    const response = await fetch('/api/chat/stream', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ repo: active.id, sessionId:currentSession.id, regenerateId, question, model: item.model, effort: item.effort, retrieval: $('retrieval-mode').value }), signal: chatController.signal });
     if (!response.ok) { const error = await response.json(); throw Error(error.error || '请求失败'); }
     for await (const message of readSSE(response.body)) {
       const event = JSON.parse(message.data);
