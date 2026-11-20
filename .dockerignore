@@ -12,6 +12,7 @@
 !eval/loopforge.jsonl
 !eval/loopforge.snapshot.json
 !eval/compare_fusion.py
+!eval/fixed_rerank.py
 !eval/run_repoqa.py
 !eval/run_loopforge.py
 !eval/README.md
