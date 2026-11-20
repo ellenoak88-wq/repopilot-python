@@ -23,7 +23,9 @@ def extract(root):
             for sym in server.request_document_symbols(path).iter_symbols():
                 if int(sym['kind']) not in (6,12):  # LSP Method, Function
                     continue
-                span = sym['range']
+                span = sym.get('range')
+                if span is None:
+                    continue  # Only full declaration ranges can extend source citations.
                 start, end = span['start'], span['end']
                 symbols.append(dict(path=path, name=sym['name'], start=start['line']+1,
                                     end=end['line']+int(end['character']>0)))
