@@ -1,6 +1,8 @@
 """Second-stage scoring over a bounded pool of repository search results."""
 import re
 
+from .routing import CONFIG_INTENT, file_kind
+
 
 IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_./-]*")
 IMPLEMENTATION = re.compile(r"实现|定义|校验|保存|写入|调用|调用链|源码|implement|defin(?:e|ition)", re.I)
@@ -24,6 +26,7 @@ def rerank(query, candidates, limit):
         definition = re.compile(
             r"\b(?:def|class|function|fn|func|struct|interface|type|const|let)\s+("
             + "|".join(map(re.escape, symbols)) + r")\b", re.I)
+    wants_config = bool(CONFIG_INTENT.search(query))
     ranked = []
     for rank, chunk in enumerate(candidates, 1):
         path = chunk["path"].lower()
@@ -37,8 +40,10 @@ def rerank(query, candidates, limit):
             score += 1.0
         if definition and not wants_docs and not wants_tests and not is_doc and definition.search(body):
             score += 0.8
-        if wants_code and not is_doc and (not is_test or wants_tests):
+        if wants_code and file_kind(path) == "source" and (not is_test or wants_tests):
             score += 0.28
+        if wants_config and file_kind(path) == "config":
+            score += 0.3
         if (wants_docs and is_doc) or (wants_tests and is_test):
             score += 0.3
         ranked.append({**chunk, "retrievalScore": chunk["score"], "retrievalRank": rank, "score": score})

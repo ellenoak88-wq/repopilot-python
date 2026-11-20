@@ -67,7 +67,7 @@ async def test_semantic_recall_persistence_and_bm25_opt_out(state):
     store, repo, embedder, service = state
     chunks = store.chunks(repo['id'])
     absent = await service.retrieve(repo, chunks, '怎样让服务可用')
-    assert absent['actual'] == 'bm25' and absent['warning'] and not embedder.query_calls
+    assert absent['actual'] == 'local' and absent['warning'] and not embedder.query_calls
     await service.build(repo)
     result = await service.retrieve(repo, chunks, '怎样让服务可用')
     assert result['actual'] == 'hybrid' and result['items'][0]['path'] == 'README.md'
@@ -94,7 +94,7 @@ async def test_stale_content_model_and_repository_isolation(state):
     changed = store.save_repository(META, [*FILES, {'path':'new.py','content':'new'}])
     assert service.status(changed)['state'] == 'stale'
     result = await service.retrieve(changed, store.chunks(repo['id']), 'Launch')
-    assert result['actual'] == 'bm25' and '过期' in result['warning']
+    assert result['actual'] == 'local' and '过期' in result['warning']
 
 
 async def test_path_scoping_failure_and_query_dimension(state):
@@ -104,11 +104,11 @@ async def test_path_scoping_failure_and_query_dimension(state):
     result = await service.retrieve(repo, chunks, 'subtotal', path_filter='src/')
     assert all(c['path'].startswith('src/') for c in result['items'])
     embedder.fail = True
-    assert (await service.retrieve(repo, chunks, 'Launch'))['actual'] == 'bm25'
+    assert (await service.retrieve(repo, chunks, 'Launch'))['actual'] == 'local'
     async def invalid(_): return [1, 2, 3]
     embedder.query = invalid
     result = await service.retrieve(repo, chunks, 'Launch')
-    assert result['warning'] and result['items'][0]['path'] == 'README.md'
+    assert 'README.md' in result['warning'] and result['items'] == []
 
 
 async def test_cancelled_build_never_commits_partial_index(state):
@@ -123,6 +123,30 @@ async def test_cancelled_build_never_commits_partial_index(state):
     task.cancel()
     with pytest.raises(asyncio.CancelledError): await task
     assert service.status(repo)['state'] == 'missing'
+
+
+
+async def test_auto_channels_exclusive_before_truncation(state):
+    store, _, embedder, service = state
+    files = [
+        {"path":"docs/ReAdMe.Md", "content":"Launch loadConfig"},
+        {"path":"src/main.py", "content":"Launch loadConfig"},
+        {"path":"app.yaml", "content":"Launch loadConfig"},
+    ]
+    repo = store.save_repository(META, files)
+    chunks = store.chunks(repo["id"])
+    await service.build(repo)
+    result = await service.retrieve(repo, chunks, "loadConfig", limit=5)
+    channels = {c["path"]:set(c["channels"]) for c in result["items"]}
+    assert result["priority"] == "grep"
+    assert channels == {"docs/ReAdMe.Md":{"vector"}, "src/main.py":{"grep"}, "app.yaml":{"vector","bm25","grep"}}
+    calls = embedder.query_calls
+    scoped = await service.retrieve(repo, chunks, "loadConfig", path_filter="src")
+    assert scoped["activeChannels"] == ["grep"] and embedder.query_calls == calls
+    none = await service.retrieve(repo, chunks, "nothingMatches", path_filter="src")
+    assert none["items"] == [] and embedder.query_calls == calls
+    result = await service.retrieve(repo, chunks, "what is the project purpose", limit=1)
+    assert result["priority"] == "vector" and result["items"][0]["channels"] == ["vector"]
 
 
 async def test_concurrent_build_and_incomplete_vectors(state):

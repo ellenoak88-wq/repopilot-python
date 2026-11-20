@@ -41,7 +41,17 @@ async def ask_agent(*, repo, files, chunks, question, history=None, config=None,
     async def retrieve(query, label):
         if retriever:
             result = await retriever(query, 5)
-            details = [f"{'BM25 + 向量 · RRF' if result['actual'] == 'hybrid' else 'BM25'} 检索得到 {len(result['items'])} 个片段"]
+            labels = {"grep": "字面匹配", "vector": "向量", "bm25": "BM25"}
+            active = result.get("activeChannels")
+            if active is None:
+                method = "BM25 + 向量 · RRF" if result["actual"] == "hybrid" else "BM25"
+            else:
+                method = " + ".join(labels[c] for c in active) or "无可用通道"
+                if len(active) > 1:
+                    method += " · RRF"
+                if result["priority"] in active:
+                    method += f"（优先{labels[result['priority']]}）"
+            details = [f"{method} 检索得到 {len(result['items'])} 个片段"]
             rewrite = result.get("rewrite", {})
             if rewrite.get("contextual"):
                 details.append("改写追问时参考了本会话上一问")

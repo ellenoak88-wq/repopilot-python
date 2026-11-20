@@ -54,7 +54,7 @@ def search_files(files, query, *, mode="literal", path_filter="", limit=20, cand
             # Overlapping chunks of one file should not dominate the results.
             if any(h["path"] == chunk["path"] and max(h["start"], chunk["start"]) <= min(h["end"], chunk["end"]) for h in hits):
                 continue
-            hits.append({k: chunk[k] for k in ("path", "start", "end", "score", "channels", "bm25Rank", "vectorRank") if k in chunk})
+            hits.append({k: chunk[k] for k in ("path", "start", "end", "score", "channels", "bm25Rank", "vectorRank", "grepRank") if k in chunk})
     results = []
     for hit in hits[:limit]:
         lines = lines_by_path[hit["path"]]

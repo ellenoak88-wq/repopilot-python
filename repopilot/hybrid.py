@@ -12,6 +12,7 @@ from pathlib import Path
 from .chunking import CHUNKER_VERSION, search_text
 from .query_rewrite import rewrite_query
 from .rerank import rerank
+from .routing import file_kind, literal_search, plan_route
 from .retrieval import search
 from .store import now
 
@@ -38,9 +39,9 @@ def normalize(vector, dimension=None):
     return [v / norm for v in vector]
 
 
-def fuse(lexical, semantic, limit, k=60):
+def fuse(lexical, semantic, limit, k=60, *, grep=(), priority=None):
     merged = {}
-    for label, ranked in (("bm25", lexical), ("vector", semantic)):
+    for label, ranked in (("bm25", lexical), ("vector", semantic), ("grep", grep)):
         seen = set()
         for rank, chunk in enumerate(ranked, 1):
             key = chunk_key(chunk)
@@ -48,7 +49,8 @@ def fuse(lexical, semantic, limit, k=60):
                 continue
             seen.add(key)
             item = merged.setdefault(key, {**chunk, "score": 0, "channels": [], "bm25Rank": None, "vectorRank": None})
-            item["score"] += 1 / (k + rank)
+            weight = 3 if label == priority else 1
+            item["score"] += weight / (k + rank)
             item["channels"].append(label)
             item[label + "Rank"] = rank
     return sorted(merged.values(), key=lambda c: (-c["score"], c["path"], c["start"]))[:limit]
@@ -56,11 +58,14 @@ def fuse(lexical, semantic, limit, k=60):
 
 def dense_scores(vectors, query, owners, allowed):
     import numpy as np
-    scores = np.asarray(vectors, dtype=np.float32) @ np.asarray(query, dtype=np.float32)
+    indices = [i for i, owner in enumerate(owners) if owner in allowed]
+    if not indices:
+        return []
+    scores = np.asarray([vectors[i] for i in indices], dtype=np.float32) @ np.asarray(query, dtype=np.float32)
     best = {}
-    for owner, score in zip(owners, scores):
-        if owner in allowed:
-            best[owner] = max(best.get(owner, -1), float(score))
+    for i, score in zip(indices, scores):
+        owner = owners[i]
+        best[owner] = max(best.get(owner, -1), float(score))
     return sorted(((i, s) for i, s in best.items() if s > 0), key=lambda pair: (-pair[1], pair[0]))
 
 
@@ -164,7 +169,7 @@ class HybridRetrieval:
                 raise ValueError("实际向量窗口数量与预检不符。")
         return dimension
 
-    async def retrieve(self, repo, chunks, query, limit=6, mode="hybrid", path_filter="", previous_question=""):
+    async def retrieve(self, repo, chunks, query, limit=6, mode="hybrid", path_filter="", previous_question="", intent_query=""):
         if mode not in ("hybrid", "bm25"):
             raise ValueError("检索方式必须为 hybrid 或 bm25。")
         scoped = [c for c in chunks if path_filter.lower() in c["path"].lower()]
@@ -174,29 +179,47 @@ class HybridRetrieval:
 
         rewrite = rewrite_query(query, previous_question)
         pool_size = max(30, limit * 3)
-        lexical = search(scoped, rewrite.lexical, pool_size)
-        candidates = [{**c, "channels": ["bm25"]} for c in lexical]
-        actual, warning = "bm25", ""
-        if scoped:
+        kinds = {c["path"]: file_kind(c["path"]) for c in scoped}
+        route = plan_route(rewrite.semantic, rewrite.terms)
+        priority = plan_route(intent_query).priority if intent_query and not route.literals else route.priority
+        ordinary = [c for c in scoped if kinds[c["path"]] in {"other", "config"}]
+        grep_scope = [c for c in scoped if kinds[c["path"]] == "source"
+                      or (route.literals and kinds[c["path"]] != "readme")]
+        lexical = search(ordinary, rewrite.lexical, pool_size)
+        exact = literal_search(grep_scope, route.grep_terms, pool_size)
+        dense_paths = {path for path, kind in kinds.items() if kind != "source"}
+        semantic = []
+        active = []
+        if ordinary:
+            active.append("bm25")
+        if grep_scope and route.grep_terms:
+            active.append("grep")
+        actual, warning = "local", ""
+        if dense_paths:
             state = self.status(repo, chunks)["state"]
             if state == "ready":
                 try:
-                    semantic = await self._vector_candidates(repo, chunks, rewrite.semantic, pool_size, path_filter)
+                    semantic = await self._vector_candidates(repo, chunks, rewrite.semantic, pool_size,
+                                                             path_filter, eligible_paths=dense_paths)
                 except Exception:
-                    # Cancellation is BaseException and deliberately propagates.
-                    warning = "本地向量检索暂不可用，已使用 BM25；可重试或重建向量索引。"
+                    warning = "本地向量检索暂不可用。"
                 else:
-                    candidates = fuse(lexical, semantic, pool_size)
+                    active.append("vector")
                     actual = "hybrid"
             else:
-                warning = "向量索引尚未建立，已使用 BM25。" if state == "missing" else "向量索引已过期，已使用 BM25；请重建索引。"
-        return dict(items=rerank(rewrite.semantic, candidates, limit), requested=mode, actual=actual,
-                    warning=warning, candidateCount=len(candidates),
-                    rewrite=dict(terms=list(rewrite.terms), contextual=rewrite.contextual))
+                warning = "向量索引尚未建立。" if state == "missing" else "向量索引已过期。"
+            if warning and "readme" in kinds.values():
+                warning += "本次无法召回 README.md。"
 
-    async def _vector_candidates(self, repo, chunks, query, limit, path_filter):
+        candidates = fuse(lexical, semantic, pool_size, grep=exact, priority=priority)
+        return dict(items=rerank((intent_query + "\n" + rewrite.semantic).strip(), candidates, limit), requested=mode, actual=actual,
+                    warning=warning, candidateCount=len(candidates), activeChannels=active,
+                    priority=priority, rewrite=dict(terms=list(rewrite.terms), contextual=rewrite.contextual))
+
+    async def _vector_candidates(self, repo, chunks, query, limit, path_filter, *, eligible_paths=None):
         vector = await self.embedder.query(query)
-        allowed = {i for i, chunk in enumerate(chunks) if path_filter.lower() in chunk["path"].lower()}
+        allowed = {i for i, chunk in enumerate(chunks) if path_filter.lower() in chunk["path"].lower()
+                   and (eligible_paths is None or chunk["path"] in eligible_paths)}
 
         def read(db):
             import numpy as np
@@ -209,11 +232,16 @@ class HybridRetrieval:
             if "generation" not in index:
                 return dense_scores(index["vectors"], q, index["owners"], allowed)
             best = np.zeros(len(chunks), dtype=np.float32)
+            allowed_mask = np.zeros(len(chunks), dtype=bool)
+            allowed_mask[list(allowed)] = True
             q = np.asarray(q, dtype=np.float32)
             for owners, block in db.execute("SELECT owners,vectors FROM vector_batches WHERE repo=? AND generation=? ORDER BY seq",
                                             (repo["id"], index["generation"])):
                 matrix = np.frombuffer(block, dtype="<f4").reshape(-1, len(q))
-                np.maximum.at(best, np.frombuffer(owners, dtype="<i4"), np.einsum("ij,j->i", matrix, q))
+                owner_ids = np.frombuffer(owners, dtype="<i4")
+                mask = allowed_mask[owner_ids]
+                if mask.any():
+                    np.maximum.at(best, owner_ids[mask], np.einsum("ij,j->i", matrix[mask], q))
             return sorted(((i, float(best[i])) for i in allowed if best[i] > 0), key=lambda pair: (-pair[1], pair[0]))
 
         def read_snapshot():
