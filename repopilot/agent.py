@@ -6,18 +6,19 @@ from urllib.parse import quote
 
 import httpx
 
+from .gap_retrieval import KINDS
 from .models import DEEPSEEK_FLASH, select_model, uses_responses
 from .retrieval import search
 from .stream import consume_provider_stream
 
 TOOLS = [
-    {"type": "function", "function": {"name": "search_code", "description": "Search indexed code and documentation. Use English queries for English code.", "parameters": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"], "additionalProperties": False}}},
+    {"type": "function", "function": {"name": "search_code", "description": "Search indexed code and documentation. Use English queries for English code.", "parameters": {"type": "object", "properties": {"query": {"type": "string"}, "kind": {"type": "string", "enum": list(KINDS), "description": "Preferred source type for the missing evidence; default any."}}, "required": ["query"], "additionalProperties": False}}},
     {"type": "function", "function": {"name": "read_file", "description": "Read up to 100 lines of an indexed file and return a citable source.", "parameters": {"type": "object", "properties": {"path": {"type": "string"}, "start": {"type": "integer"}}, "required": ["path", "start"], "additionalProperties": False}}},
     {"type": "function", "function": {"name": "list_files", "description": "List indexed paths to locate entry points and tests.", "parameters": {"type": "object", "properties": {}, "additionalProperties": False}}},
 ]
 
 
-async def ask_agent(*, repo, files, chunks, question, history=None, config=None, on_event=None, transport=None, retriever=None, memories=None, summary=None, wiki_hints=None):
+async def ask_agent(*, repo, files, chunks, question, history=None, config=None, on_event=None, transport=None, retriever=None, gap_retriever=None, memories=None, summary=None, wiki_hints=None):
     config = config or select_model()
     if not config["key"]:
         raise ValueError("请先为所选模型配置 API Key，再发送问题。")
@@ -38,7 +39,14 @@ async def ask_agent(*, repo, files, chunks, question, history=None, config=None,
         emit({"type": "source", "source": source})
         return source
 
-    async def retrieve(query, label):
+    async def retrieve(query, label, kind=None):
+        if kind is not None and gap_retriever:
+            result = await gap_retriever(query, kind)
+            detail = f"全库 BM25 补搜，文件类型软优先（{kind}），返回 {len(result['items'])} 个片段"
+            if result.get("serenaAddedLines"):
+                detail += f"，Serena 补全 {result['serenaAddedLines']} 行"
+            record(label, detail)
+            return [cite(c) for c in result["items"]]
         if retriever:
             result = await retriever(query, 5)
             labels = {"grep": "字面匹配", "vector": "向量", "bm25": "BM25"}
@@ -191,7 +199,10 @@ async def ask_agent(*, repo, files, chunks, question, history=None, config=None,
                         query = args.get("query")
                         if not isinstance(query, str) or len(query) > 2000:
                             raise ValueError("Invalid query")
-                        output = await retrieve(query, "补充检索")
+                        kind = args.get("kind", "any")
+                        if kind not in KINDS:
+                            raise ValueError("Invalid preferred file type")
+                        output = await retrieve(query, "补充检索", kind)
                     elif name == "list_files":
                         output = [f["path"] for f in files]
                         record("查看目录", f"{len(files)} 个已索引文件")

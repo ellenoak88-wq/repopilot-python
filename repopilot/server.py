@@ -17,6 +17,7 @@ from .discovery import DiscoveryService, DiscoveryUnavailable
 from .embeddings import make_embedder
 from .evaluation import Evaluation
 from .hybrid import HybridRetrieval
+from .gap_retrieval import soft_search
 from .learning import LearningService, LearningConflict, memory_refs
 from .conversation import HISTORY_LIMIT, RECENT_TURNS, summarize
 from .sections import SectionConflict
@@ -206,7 +207,7 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
         if body.get("mode", "agent") != "agent":
             raise ApiError(400, "当前仅支持模型问答，请更新客户端后重试。")
         retrieval_mode = body.get("retrieval", "hybrid")
-        if retrieval_mode not in ("hybrid", "bm25"):
+        if retrieval_mode not in ("weighted", "hybrid", "bm25"):
             raise ApiError(400, "检索方式无效。")
         if "useLearning" in body and type(body["useLearning"]) is not bool:
             raise ApiError(400, "学习档案开关必须为布尔值。")
@@ -229,12 +230,21 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
             previous = recent[-1]["question"] if recent and query == question else ""
             result = await hybrid.retrieve(repo, indexed_chunks, query, limit, mode=retrieval_mode,
                                            previous_question=previous, intent_query=question if query != question else "")
+            return complete_sources(result)
+
+        def complete_sources(result):
             if symbols:
                 items, added = complete(result["items"], source_text, symbols)
                 result = {**result, "items": items, "serenaAddedLines": added}
             return result
+        async def gap_retrieve(query, kind):
+            items = await asyncio.to_thread(soft_search, indexed_chunks, query, kind)
+            return complete_sources(dict(items=items, actual="soft", warning=""))
+
         kwargs = dict(repo=repo, files=indexed_files, chunks=indexed_chunks, question=question, retriever=retrieve,
                       history=recent, summary=summary, memories=memories, config=config)
+        if retrieval_mode != "bm25":
+            kwargs["gap_retriever"] = gap_retrieve
         if hints := auto_wiki.hints(repo, question):
             kwargs["wiki_hints"] = hints
         state["busy"] = True

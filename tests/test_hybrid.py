@@ -237,3 +237,15 @@ async def test_legacy_json_index_query_and_upgrade(state):
     assert (await service.retrieve(repo,chunks,"怎样让服务可用"))["actual"] == "hybrid"
     assert (await service.build(repo,force=True))["vectorCount"] == 2
     assert "generation" in json.loads(store.db.execute("SELECT payload FROM vector_indexes").fetchone()[0])
+
+async def test_weighted_mode_uses_both_channels_across_file_types(state):
+    store, repo, _, service = state
+    chunks = store.chunks(repo["id"])
+    fallback = await service.retrieve(repo, chunks, "subtotal", mode="weighted")
+    assert fallback["warning"] and fallback["actual"] == "bm25"
+    await service.build(repo)
+    result = await service.retrieve(repo, chunks, "subtotal", mode="weighted")
+    by_path = {item["path"]: item["channels"] for item in result["items"]}
+    assert result["actual"] == "weighted"
+    assert by_path["README.md"] == ["vector"]
+    assert by_path["src/calc.py"] == ["bm25"]

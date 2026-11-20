@@ -39,7 +39,7 @@ def normalize(vector, dimension=None):
     return [v / norm for v in vector]
 
 
-def fuse(lexical, semantic, limit, k=60, *, grep=(), priority=None):
+def fuse(lexical, semantic, limit, k=60, *, grep=(), priority=None, priority_weight=3):
     merged = {}
     for label, ranked in (("bm25", lexical), ("vector", semantic), ("grep", grep)):
         seen = set()
@@ -49,7 +49,7 @@ def fuse(lexical, semantic, limit, k=60, *, grep=(), priority=None):
                 continue
             seen.add(key)
             item = merged.setdefault(key, {**chunk, "score": 0, "channels": [], "bm25Rank": None, "vectorRank": None})
-            weight = 3 if label == priority else 1
+            weight = priority_weight if label == priority else 1
             item["score"] += weight / (k + rank)
             item["channels"].append(label)
             item[label + "Rank"] = rank
@@ -170,14 +170,32 @@ class HybridRetrieval:
         return dimension
 
     async def retrieve(self, repo, chunks, query, limit=6, mode="hybrid", path_filter="", previous_question="", intent_query=""):
-        if mode not in ("hybrid", "bm25"):
-            raise ValueError("检索方式必须为 hybrid 或 bm25。")
+        if mode not in ("weighted", "hybrid", "bm25"):
+            raise ValueError("不支持的检索方式。")
         scoped = [c for c in chunks if path_filter.lower() in c["path"].lower()]
         if mode == "bm25":
             items = [{**c, "channels": ["bm25"]} for c in search(scoped, query, limit)]
             return dict(items=items, requested=mode, actual=mode, warning="")
 
         rewrite = rewrite_query(query, previous_question)
+        if mode == "weighted":
+            # Same two 150-deep lists and 2:1 vector weighting as the initial Agentic baseline.
+            lexical = search(scoped, rewrite.lexical, 150)
+            dense, warning = [], ""
+            channels = ["bm25"]
+            if scoped and self.status(repo, chunks)["state"] == "ready":
+                try:
+                    dense = await self._vector_candidates(repo, chunks, rewrite.semantic, 150, path_filter)
+                except Exception:
+                    warning = "向量检索暂不可用，本次使用 BM25。"
+                else:
+                    channels.append("vector")
+            elif scoped:
+                warning = "向量索引尚未就绪，本次使用 BM25。"
+            items = fuse(lexical, dense, limit, priority="vector", priority_weight=2)
+            return dict(items=items, requested=mode, actual="weighted" if "vector" in channels else "bm25",
+                        activeChannels=channels, priority="vector", warning=warning,
+                        rewrite=dict(terms=list(rewrite.terms), contextual=rewrite.contextual))
         pool_size = max(30, limit * 3)
         kinds = {c["path"]: file_kind(c["path"]) for c in scoped}
         route = plan_route(rewrite.semantic, rewrite.terms)
