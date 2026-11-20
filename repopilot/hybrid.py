@@ -15,7 +15,6 @@ from .chunking import CHUNKER_VERSION, search_text
 from .completion import load_index
 from .serena_search import explicit_names, named_definitions, search_symbols, symbol_documents
 from .query_rewrite import rewrite_query
-from .rerank import rerank
 from .routing import file_kind, literal_search, plan_route
 from .retrieval import search
 from .store import now
@@ -54,7 +53,7 @@ def normalize(vector, dimension=None):
     return [v / norm for v in vector]
 
 
-def fuse(lexical, semantic, limit, k=60, *, grep=(), serena=(), priority=None, priority_weight=3):
+def fuse(lexical, semantic, limit, k=60, *, grep=(), serena=(), priority=None, priority_weight=3, definitions_first=False):
     merged = {}
     for label, ranked in (("bm25", lexical), ("vector", semantic), ("grep", grep), ("serena", serena)):
         seen = set()
@@ -68,7 +67,12 @@ def fuse(lexical, semantic, limit, k=60, *, grep=(), serena=(), priority=None, p
             item["score"] += weight / (k + rank)
             item["channels"].append(label)
             item[label + "Rank"] = rank
-    return sorted(merged.values(), key=lambda c: (-c["score"], c["path"], c["start"]))[:limit]
+    # Only exact declarations from the named-function route get reserved precedence.
+    def fusion_order(item):
+        return (definitions_first and "serena" not in item["channels"],
+                -item["score"], item["path"], item["start"])
+
+    return sorted(merged.values(), key=fusion_order)[:limit]
 
 
 def dense_scores(vectors, query, owners, allowed):
@@ -278,12 +282,9 @@ class HybridRetrieval:
             if warning and "readme" in kinds.values():
                 warning += "本次无法召回 README.md。"
 
-        candidates = fuse(lexical, semantic, pool_size, grep=exact, serena=symbols, priority=priority)
-        ranked = rerank((intent_query + "\n" + rewrite.semantic).strip(), candidates, pool_size)
-        if names and symbols:
-            # Keep matched definitions ahead of surrounding references after the generic reranker.
-            ranked.sort(key=lambda item: "serena" not in item["channels"])
-        return RetrievalResult(items=ranked[:limit], requested=mode, actual=actual,
+        candidates = fuse(lexical, semantic, pool_size, grep=exact, serena=symbols, priority=priority,
+                          definitions_first=bool(names and symbols))
+        return RetrievalResult(items=candidates[:limit], requested=mode, actual=actual,
                     warning=warning, candidateCount=len(candidates), activeChannels=active,
                     priority=priority, rewrite=dict(terms=list(rewrite.terms), contextual=rewrite.contextual))
 

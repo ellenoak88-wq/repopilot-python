@@ -1,4 +1,5 @@
 import json
+from contextlib import closing
 from pathlib import Path
 
 from repopilot.embeddings import LocalEmbedder
@@ -41,3 +42,18 @@ async def test_demo_fallback_finds_validation_and_storage_and_honors_path(tmp_pa
         assert empty["items"] == [] and empty.get("candidateCount") == 0
     finally:
         store.close()
+
+async def test_online_route_returns_fused_order_even_when_offline_reranker_disagrees(tmp_path):
+    files = [
+        dict(path="a.go", content="package app\nfunc caller() { startTask() }"),
+        dict(path="z.go", content="package app\nfunc startTask() {}"),
+    ]
+    with closing(Store(":memory:")) as store:
+        repo = store.save_repository(dict(id="test/order", sha="one", demo=True), files)
+        engine = HybridRetrieval(store, LocalEmbedder(tmp_path))
+        query = "startTask 在哪里定义？"
+        chunks = store.chunks(repo["id"])
+        items = (await engine.retrieve(repo, chunks, query, limit=2))["items"]
+        assert [item["path"] for item in items] == ["a.go", "z.go"]
+        assert rerank(query, items, 1)[0]["path"] == "z.go"
+        assert (await engine.retrieve(repo, chunks, query, limit=1))["items"] == items[:1]

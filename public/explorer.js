@@ -109,7 +109,7 @@ export function createExplorer(openFile) {
       const { activeChannels, warning, candidateCount } = data.retrieval;
       const names = { bm25: 'BM25', vector: '向量', grep: '字面匹配', serena: 'Serena 符号' };
       const method = activeChannels.map(channel => names[channel]).join(' + ') || '无可用通道';
-      $('code-search-status').textContent += ` ${method}召回，本地重排了 ${candidateCount} 个候选片段。${warning || ''}`;
+      $('code-search-status').textContent += ` ${method}召回，融合后得到 ${candidateCount} 个候选片段。${warning || ''}`;
     }
   }
 
