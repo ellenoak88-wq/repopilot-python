@@ -12,6 +12,8 @@ from pathlib import Path
 from typing import NotRequired, TypedDict
 
 from .chunking import CHUNKER_VERSION, search_text
+from .completion import load_index
+from .serena_search import search_symbols, symbol_documents
 from .query_rewrite import rewrite_query
 from .rerank import rerank
 from .routing import file_kind, literal_search, plan_route
@@ -52,9 +54,9 @@ def normalize(vector, dimension=None):
     return [v / norm for v in vector]
 
 
-def fuse(lexical, semantic, limit, k=60, *, grep=(), priority=None, priority_weight=3):
+def fuse(lexical, semantic, limit, k=60, *, grep=(), serena=(), priority=None, priority_weight=3):
     merged = {}
-    for label, ranked in (("bm25", lexical), ("vector", semantic), ("grep", grep)):
+    for label, ranked in (("bm25", lexical), ("vector", semantic), ("grep", grep), ("serena", serena)):
         seen = set()
         for rank, chunk in enumerate(ranked, 1):
             key = chunk_key(chunk)
@@ -83,13 +85,18 @@ def dense_scores(vectors, query, owners, allowed):
 
 
 class HybridRetrieval:
-    def __init__(self, store, embedder):
+    def __init__(self, store, embedder, *, serena_dir=None, source_backend="serena"):
+        if source_backend not in ("grep", "serena"):
+            raise ValueError("Unknown routed source backend")
+        self.source_backend = source_backend
+        self._symbol_cache = None
         self.store, self.embedder = store, embedder
         self.build_lock = asyncio.Lock()
         self.max_vectors = int(os.getenv("REPO_MAX_VECTOR_WINDOWS", MAX_VECTORS))
         if self.max_vectors < 1:
             raise ValueError("REPO_MAX_VECTOR_WINDOWS 必须为正整数。")
         self.db_file = store.db.execute("PRAGMA database_list").fetchone()[2]
+        self.serena_dir = Path(serena_dir) if serena_dir is not None else (Path(self.db_file).parent if self.db_file else None)
         with store.db:
             store.db.execute("""CREATE TABLE IF NOT EXISTS vector_batches (
                 repo TEXT NOT NULL, generation TEXT NOT NULL, seq INTEGER NOT NULL,
@@ -182,6 +189,20 @@ class HybridRetrieval:
                 raise ValueError("实际向量窗口数量与预检不符。")
         return dimension
 
+    def _source_symbols(self, repo, source_paths):
+        if self.source_backend == "grep" or self.serena_dir is None or not source_paths:
+            return [], set()
+        version = repo.get("indexVersion")
+        groups = load_index(self.serena_dir, version)
+        if not groups:
+            return [], set()
+        cached = self._symbol_cache
+        if cached is None or cached[0] != version or cached[1] is not groups:
+            docs = symbol_documents(self.store.files(repo["id"]), groups)
+            cached = self._symbol_cache = (version, groups, docs)
+        scoped = [doc for doc in cached[2] if doc["path"] in source_paths]
+        return scoped, {doc["path"] for doc in scoped}
+
     async def retrieve(self, repo, chunks, query, limit=6, mode="hybrid", path_filter="", previous_question="", intent_query="") -> RetrievalResult:
         if mode not in ("weighted", "hybrid", "bm25"):
             raise ValueError("不支持的检索方式。")
@@ -214,8 +235,13 @@ class HybridRetrieval:
         route = plan_route(rewrite.semantic, rewrite.terms)
         priority = plan_route(intent_query).priority if intent_query and not route.literals else route.priority
         ordinary = [c for c in scoped if kinds[c["path"]] in {"other", "config"}]
-        grep_scope = [c for c in scoped if kinds[c["path"]] == "source"
-                      or (route.literals and kinds[c["path"]] != "readme")]
+        source_paths = {p for p, kind in kinds.items() if kind == "source"}
+        docs, indexed_paths = self._source_symbols(repo, source_paths)
+        symbols, matched_name = search_symbols(docs, rewrite.lexical, route.literals, pool_size) if docs else ([], False)
+        if matched_name and priority == "grep":
+            priority = "serena"
+        grep_scope = [c for c in scoped if c["path"] not in indexed_paths and
+                      (kinds[c["path"]] == "source" or (route.literals and kinds[c["path"]] != "readme"))]
         lexical = search(ordinary, rewrite.lexical, pool_size)
         exact = literal_search(grep_scope, route.grep_terms, pool_size)
         dense_paths = {path for path, kind in kinds.items() if kind != "source"}
@@ -225,6 +251,8 @@ class HybridRetrieval:
             active.append("bm25")
         if grep_scope and route.grep_terms:
             active.append("grep")
+        if docs:
+            active.append("serena")
         actual, warning = "local", ""
         if dense_paths:
             state = self.status(repo, chunks)["state"]
@@ -242,7 +270,7 @@ class HybridRetrieval:
             if warning and "readme" in kinds.values():
                 warning += "本次无法召回 README.md。"
 
-        candidates = fuse(lexical, semantic, pool_size, grep=exact, priority=priority)
+        candidates = fuse(lexical, semantic, pool_size, grep=exact, serena=symbols, priority=priority)
         return RetrievalResult(items=rerank((intent_query + "\n" + rewrite.semantic).strip(), candidates, limit), requested=mode, actual=actual,
                     warning=warning, candidateCount=len(candidates), activeChannels=active,
                     priority=priority, rewrite=dict(terms=list(rewrite.terms), contextual=rewrite.contextual))

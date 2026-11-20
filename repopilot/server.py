@@ -109,7 +109,8 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
     auto_wiki = AutoWiki(store, author=wiki_author)
     sections = learning.sections
     discovery = DiscoveryService(store, transport=discovery_transport)
-    hybrid = HybridRetrieval(store, embedder or make_embedder(os.getenv("DATA_DIR", str(ROOT / "data"))))
+    data_dir = os.getenv("DATA_DIR", str(ROOT / "data"))
+    hybrid = HybridRetrieval(store, embedder or make_embedder(data_dir), serena_dir=data_dir)
     jobs, tasks = {}, set()
     evaluation = Evaluation(store)
     state = {"busy": False}
@@ -227,7 +228,7 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
 
         indexed_files = store.files(repo["id"])
         source_text = {f["path"]: f["content"] for f in indexed_files}
-        symbols = load_index(os.getenv("DATA_DIR", str(ROOT / "data")), repo.get("indexVersion"))
+        symbols = load_index(data_dir, repo.get("indexVersion"))
 
         async def retrieve(query, limit):
             previous = recent[-1]["question"] if recent and query == question else ""

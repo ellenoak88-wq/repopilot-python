@@ -61,7 +61,7 @@ async def ask_agent(*, repo, files, chunks, question, history=None, config=None,
             return found
         if retriever:
             result = await retriever(query, 5)
-            labels = {"grep": "字面匹配", "vector": "向量", "bm25": "BM25"}
+            labels = {"serena": "Serena 符号", "grep": "字面匹配", "vector": "向量", "bm25": "BM25"}
             active = result.get("activeChannels")
             if active is None:
                 method = "BM25 + 向量 · RRF" if result["actual"] == "hybrid" else "BM25"
