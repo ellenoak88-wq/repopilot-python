@@ -1,8 +1,15 @@
 """Lazy CPU embeddings; inference stays off the ASGI event loop."""
+from __future__ import annotations
+
 import asyncio
 import os
 import threading
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from fastembed import TextEmbedding
+    from tokenizers import Tokenizer
 
 MODEL = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
 HF_REPO = "Qdrant/paraphrase-multilingual-MiniLM-L12-v2-onnx-Q"
@@ -37,9 +44,16 @@ class LocalEmbedder:
                                        providers=["CPUExecutionProvider"], specific_model_path=directory, local_files_only=True)
         return self.model
 
+    @staticmethod
+    def _tokenizer(model: TextEmbedding) -> Tokenizer:
+        tokenizer = getattr(model.model, "tokenizer", None)
+        if tokenizer is None:
+            raise ValueError("本地向量模型未加载分词器。")
+        return tokenizer
+
     def _counts(self, texts):
         with self.lock:
-            tokenizer = self._load().model.tokenizer
+            tokenizer = self._tokenizer(self._load())
             return [1 + len(tokenizer.encode(text).overflowing) for text in texts]
 
     async def window_counts(self, texts):
@@ -51,7 +65,7 @@ class LocalEmbedder:
             # FastEmbed 0.9.1 exposes the underlying Hugging Face tokenizer here.
             # Overflow encodings retain the tail of long chunks instead of silently
             # embedding only the first context window. Results still cite original lines.
-            tokenizer = model.model.tokenizer
+            tokenizer = self._tokenizer(model)
             windows, owners = [], []
             for owner, text in enumerate(texts):
                 encoded = tokenizer.encode(text)
@@ -79,7 +93,7 @@ class LocalEmbedder:
 
     def _query(self, text):
         with self.lock:
-            return next(self._load(allow_download=False).query_embed(text)).tolist()
+            return next(iter(self._load(allow_download=False).query_embed(text))).tolist()
 
     async def query(self, text):
         return await asyncio.to_thread(self._query, text)

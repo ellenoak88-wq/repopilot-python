@@ -24,7 +24,8 @@ def test_sync_preserves_chats_sessions_and_checklist_and_versions():
     second = store.save_repository({**META, 'sha':'second'}, [dict(path='README.md', content='# Install\nNew command')])
     assert store.history(META['id'], sid) == [chat]
     assert chat['indexVersion'] == first['indexVersion'] != second['indexVersion']
-    assert store.get_session(META['id'],sid)['title'] == '学习经历'
+    session = store.get_session(META['id'],sid)
+    assert session is not None and session['title'] == '学习经历'
     assert store.db.execute('SELECT * FROM checklists').fetchall() == before
     assert checklists.view(second)['stale'] is True
     assert second['lastSync']['removed'] == 1
@@ -88,10 +89,13 @@ async def test_sync_job_atomic_preserves_case_identity(fails):
             job=(await client.get('/api/jobs/'+response.json()['id'])).json()
             if job['state'] != 'running': break
             await asyncio.sleep(.01)
+        else:
+            pytest.fail('Sync job did not finish')
         assert job['state'] == ('error' if fails else 'done')
     assert store.history(META['id']) == [old]
     assert len(store.list()) == 1
-    assert store.get(META['id'])['sha'] == ('first' if fails else 'new')
+    repo = store.get(META['id'])
+    assert repo is not None and repo['sha'] == ('first' if fails else 'new')
     if fails: assert store.get(META['id']) == first
     store.close()
 

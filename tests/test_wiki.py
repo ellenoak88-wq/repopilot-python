@@ -16,10 +16,10 @@ async def test_wiki_lifecycle(tmp_path):
                          store.create_session(repo)["id"])
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=create_app(store=store, port=3211)),
                                  base_url="http://127.0.0.1:3211") as client:
-        async def draft(chat):
+        async def get_draft(chat) -> dict:
             return (await client.post("/api/wiki/draft", json={"repo": repo, "chatId": chat["id"]})).json()
 
-        a, b = await draft(one), await draft(two)
+        a, b = await get_draft(one), await get_draft(two)
         assert (await client.get("/api/wiki", params={"repo": repo})).json() == []
         create = {"repo": repo, "chatId": one["id"], "originKey": a["originKey"], "title": "请求流程"}
         created = await client.post("/api/wiki/create", json=create)

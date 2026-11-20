@@ -21,12 +21,15 @@ def test_pin_order_search_and_unpin_preserve_messages():
     chat=store.add_chat('a/b',dict(question='pytest',answer='原回答'),old['id'])
     store.db.execute('UPDATE sessions SET updated_at=? WHERE id=?',('2100-01-01',new['id']));store.db.commit()
     assert store.sessions('a/b')[0]['id']==new['id']
-    before=store.get_session('a/b',old['id'])['updated_at']
+    session = store.get_session('a/b',old['id'])
+    assert session is not None
+    before = session['updated_at']
     store.pin_session('a/b',old['id'],True)
     assert store.sessions('a/b')[0]['id']==old['id']
     assert store.default_session('a/b')['id']==old['id']
     assert store.sessions('a/b','pytest')[0]['pinned']==1
-    assert store.get_session('a/b',old['id'])['updated_at']==before
+    session = store.get_session('a/b',old['id'])
+    assert session is not None and session['updated_at']==before
     assert store.history('a/b',old['id'])==[chat]
     store.pin_session('a/b',old['id'],False)
     assert store.sessions('a/b')[0]['id']==new['id']
@@ -59,8 +62,12 @@ def test_existing_session_migration_and_pin_persistence(tmp_path):
     db.executescript('CREATE TABLE sessions(id TEXT PRIMARY KEY,repo TEXT,title TEXT,created_at TEXT,updated_at TEXT); CREATE TABLE repositories(id TEXT PRIMARY KEY,metadata TEXT);')
     db.execute('INSERT INTO sessions VALUES (?,?,?,?,?)',('old','a/b','原会话','t1','t2'))
     db.execute('INSERT INTO repositories VALUES (?,?)',('a/b',json.dumps(dict(id='a/b',sha='one'))));db.commit();db.close()
-    store=Store(path);assert store.get_session('a/b','old')['pinned']==0
+    store=Store(path)
+    session = store.get_session('a/b','old')
+    assert session is not None and session['pinned']==0
     store.pin_session('a/b','old',True);store.close()
-    store=Store(path);assert store.get_session('a/b','old')['pinned']==1
-    assert store.get_session('a/b','old')['title']=='原会话'
+    store=Store(path)
+    session = store.get_session('a/b','old')
+    assert session is not None and session['pinned']==1
+    assert session['title']=='原会话'
     store.create_session('a/b');store.close()

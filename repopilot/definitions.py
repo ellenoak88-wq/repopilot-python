@@ -47,13 +47,15 @@ def _tree(content, ext, symbol, visible):
         if node.type != "identifier" or node.text != encoded:
             continue
         parent = node.parent
+        if parent is None:
+            return None
         if parent.type == "call_expression" and parent.child_by_field_name("function") == node:
             called |= visible(node.start_point.row + 1, node.start_point.column, symbol)
         elif parent.type in ("function_declaration", "generator_function_declaration") and parent.child_by_field_name("name") == node:
             owner = parent.parent
-            if owner.type == "export_statement":
+            if owner is not None and owner.type == "export_statement":
                 owner = owner.parent
-            if owner.type not in ("program", "source_file"):
+            if owner is None or owner.type not in ("program", "source_file"):
                 return None
             matches.append((parent.start_point.row + 1, parent.end_point.row + 1))
         else:

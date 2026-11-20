@@ -74,6 +74,8 @@ async def test_import_job_and_busy_lock(store):
             if job["state"] == "done":
                 break
             await asyncio.sleep(.01)
+        else:
+            raise AssertionError("Import job did not finish")
         assert job["repo"]["id"] == REPO
 
 

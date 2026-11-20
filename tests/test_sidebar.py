@@ -17,10 +17,13 @@ def setup(path=':memory:'):
 
 def test_repository_pin_independent_of_sessions_and_survives_sync_and_restart(tmp_path):
     path=tmp_path/'data.db';store,_,sections=setup(path)
-    repo=store.get('test/a');session=store.default_session(repo['id'])
+    repo=store.get('test/a')
+    assert repo is not None
+    session=store.default_session(repo['id'])
     sections.pin_repository(repo,True)
     assert sections.repositories()[0]['id']=='test/a'
-    assert not store.get_session(repo['id'],session['id'])['pinned']
+    saved_session = store.get_session(repo['id'],session['id'])
+    assert saved_session is not None and not saved_session['pinned']
     store.save_repository(repo,store.files(repo['id']));store.close()
     store=Store(path);sections=LearningService(store).sections
     assert sections.annotate(store.get(repo['id']))['pinned']
@@ -31,6 +34,7 @@ def test_repository_pin_independent_of_sessions_and_survives_sync_and_restart(tm
 
 def test_delete_repository_keeps_learning_and_other_projects_and_rejects_old_version():
     store,learning,sections=setup();repo=store.get('test/a')
+    assert repo is not None
     section=sections.create('学习')
     sections.assign(dict(repo=repo['id'],sectionId=section['id'],expectedSectionId=None))
     chat=store.add_chat(repo['id'],dict(question='pytest',answer='原文',sources=[]))
@@ -63,7 +67,9 @@ async def test_sidebar_api_validation_and_cleanup():
         # Companion rows are removed atomically with the local repository.
         store.db.execute('INSERT INTO checklists VALUES (?,?)',('test/a','{}'))
         store.db.execute('INSERT INTO vector_indexes VALUES (?,?,?,?,?,?,?)',('test/a','sig','model',1,1,'now','{}'));store.db.commit()
-        assert (await c.post('/api/repos/delete',json=dict(repo='test/a',indexVersion=store.get('test/a')['indexVersion']))).status_code==200
+        repo = store.get('test/a')
+        assert repo is not None
+        assert (await c.post('/api/repos/delete',json=dict(repo='test/a',indexVersion=repo['indexVersion']))).status_code==200
         for table in ('files','sessions','chats','repo_preferences','repo_sections','checklists','vector_indexes'):
             assert not store.db.execute(f'SELECT * FROM {table} WHERE repo=?',('test/a',)).fetchall()
         assert (await c.get('/api/repo',params={'id':'test/a'})).status_code==404

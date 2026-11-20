@@ -6,6 +6,8 @@ import os
 import uuid
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
+from collections.abc import AsyncGenerator, Callable
+from typing import Any
 
 from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
@@ -74,7 +76,8 @@ async def disconnected(receive):
 
 class CancellableStream(StreamingResponse):
     """Cancel provider even when it is waiting for its first token (ASGI 2.3/2.4)."""
-    def __init__(self, content, release):
+    def __init__(self, content: AsyncGenerator[str, None], release: Callable[[], None]):
+        self.events = content
         super().__init__(content, media_type="text/event-stream", headers={"X-Accel-Buffering": "no"})
         self.release = release
 
@@ -91,7 +94,7 @@ class CancellableStream(StreamingResponse):
             sender.cancel()
             watcher.cancel()
             await asyncio.gather(sender, watcher, return_exceptions=True)
-            await self.body_iterator.aclose()
+            await self.events.aclose()
             self.release()
 
 
@@ -241,7 +244,7 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
             items = await asyncio.to_thread(soft_search, indexed_chunks, query, kind)
             return complete_sources(dict(items=items, actual="soft", warning=""))
 
-        kwargs = dict(repo=repo, files=indexed_files, chunks=indexed_chunks, question=question, retriever=retrieve,
+        kwargs: dict[str, Any] = dict(repo=repo, files=indexed_files, chunks=indexed_chunks, question=question, retriever=retrieve,
                       history=recent, summary=summary, memories=memories, config=config)
         if retrieval_mode != "bm25":
             kwargs["gap_retriever"] = gap_retrieve
@@ -312,112 +315,175 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
 
         return CancellableStream(events(), release)
 
+    async def handle_get(request: Request, path: str):
+        q = request.query_params
+        if path in ASSETS:
+            name = ASSETS[path]
+            media = "text/javascript" if name.endswith(".js") else "text/css" if name.endswith(".css") else "text/html"
+            return FileResponse(ROOT / "public" / name, media_type=media)
+        if path == "/api/health":
+            return {"status": "ok"}
+        if path == "/api/status":
+            cfg = model_config()
+            options = MODEL_OPTIONS[:]
+            if not any(m["id"] == cfg["model"] for m in options):
+                options.append({"id": cfg["model"], "label": cfg["model"] + " · 服务端配置", "efforts": []})
+            return {"modelConfigured": bool(cfg["key"] or cfg["deepseek_key"]), "model": cfg["model"], "models": options, "backend": "python", "importLimits": import_limits()}
+        if path == "/api/models":
+            return {"models": await discover_models()}
+        if path == "/api/discover":
+            if q.get("refresh", "0") not in ("0", "1"):
+                raise ApiError(400, "刷新参数无效。")
+            return await discovery.get(source=q.get("source", "trending"), language=q.get("language", ""),
+                                       since=q.get("since", "daily"), topic=q.get("topic", ""), refresh=q.get("refresh") == "1")
+        if path == "/api/wiki/auto":
+            repo = get_repo(q.get("repo"))
+            auto_wiki.request(repo)
+            return auto_wiki.view(repo)
+        if path == "/api/wiki":
+            return wiki.pages(get_repo(q.get("repo"))["id"])
+        if path == "/api/wiki/detail":
+            return wiki.detail(get_repo(q.get("repo")), q.get("id"))
+        if path == "/api/learning/export":
+            return Response(learning.export(), media_type="text/markdown; charset=utf-8",
+                            headers={"Content-Disposition": 'attachment; filename="learning-history.md"'})
+        if path == "/api/learning/detail":
+            return learning.get(q.get("id"))
+        if path == "/api/learning":
+            try:
+                offset, limit = int(q.get("offset", "0")), int(q.get("limit", "50"))
+            except ValueError as exc:
+                raise ApiError(400, "分页参数无效。") from exc
+            return learning.list(query=q.get("q", ""), repo=q.get("repo", ""), status=q.get("status", ""),
+                                 scope=q.get("scope", ""), kind=q.get("kind", ""), section_id=q.get("sectionId", ""), offset=offset, limit=limit)
+        if path == "/api/sections":
+            return sections.list()
+        if path == "/api/repos":
+            return sections.repositories()
+        if path == "/api/retrieval/status":
+            repo = get_repo(q.get("repo"))
+            return {**hybrid.status(repo), "evaluation": evaluation.status(repo)}
+        if path in ("/api/evaluation/status", "/api/evaluation/report"):
+            repo = get_repo(q.get("repo"))
+            if not evaluation.supports(repo):
+                raise ApiError(404, "此项目没有配置评测数据集。")
+            if path.endswith("/status"):
+                return evaluation.status(repo)
+            report = evaluation.report(q.get("split", "dev"))
+            if not evaluation.has_report(q.get("split", "dev")):
+                raise ApiError(404, "还没有已完成的报告。")
+            return FileResponse(report, media_type="application/json", filename=report.name)
+        if path == "/api/checklist":
+            return checklists.view(get_repo(q.get("repo")))
+        if path == "/api/search":
+            repo = get_repo(q.get("repo"))
+            try:
+                limit = int(q.get("limit", "20"))
+            except ValueError as e:
+                raise ApiError(400, "结果数量需为 1–50。") from e
+            mode = q.get("mode", "literal")
+            query, path_filter = validate_search(q.get("q", ""), mode, q.get("path", ""), limit)
+            indexed_files = store.files(repo["id"])
+            retrieved = None
+            if mode == "hybrid":
+                retrieved = await hybrid.retrieve(repo, store.chunks(repo["id"]), query, 150, path_filter=path_filter)
+            result = search_files(indexed_files, query, mode=mode, path_filter=path_filter, limit=limit,
+                                  candidates=retrieved["items"] if retrieved else None)
+            if retrieved:
+                result["retrieval"] = {k: v for k, v in retrieved.items() if k in (
+                    "requested", "actual", "warning", "rewrite", "candidateCount", "activeChannels", "priority"
+                )}
+                result["candidateLimit"] = 150
+            return {**result, "repo": repo["id"], "sha": repo["sha"], "partial": repo.get("partial", False)}
+        if path == "/api/file":
+            repo = get_repo(q.get("repo"))
+            file = store.file(repo["id"], q.get("path", ""))
+            if not file:
+                raise ApiError(404, "该文件不在当前仓库索引中。")
+            return {**file, "sha": repo["sha"], "indexVersion": repo["indexVersion"],
+                    "demo": repo.get("demo", False), "lines": len(file["content"].split("\n"))}
+        if path.startswith("/api/jobs/"):
+            job = jobs.get(path.rsplit("/", 1)[-1])
+            if not job:
+                raise ApiError(404, "任务不存在。")
+            return job
+        if path == "/api/repo":
+            repo = get_repo(q.get("id"))
+            session = store.get_session(repo["id"], q["session"]) if "session" in q else store.default_session(repo["id"])
+            if not session:
+                raise ApiError(404, "会话不存在或不属于当前仓库。")
+            auto_wiki.request(repo)
+            return {"repo": repo, "session": session, "sessions": store.sessions(repo["id"]),
+                    "files": [{"path": f["path"], "lines": len(f["content"].split("\n"))} for f in store.files(repo["id"])],
+                    "history": store.history(repo["id"], session["id"])}
+        if path == "/api/sessions":
+            repo = get_repo(q.get("repo"))
+            return store.sessions(repo["id"], q.get("q", "")[:200])
+        raise ApiError(404, "接口不存在。")
+
+    def update_project_data(path, body):
+        if path == "/api/wiki/draft":
+            return wiki.draft(get_repo(body.get("repo")), body.get("chatId"))
+        if path == "/api/wiki/delete":
+            return wiki.delete(get_repo(body.get("repo"))["id"], body.get("pageId"), body.get("revision"))
+        if path in ("/api/wiki/create", "/api/wiki/merge"):
+            idle()
+            merge = path.endswith("/merge")
+            saved = wiki.save(get_repo(body.get("repo")), body, merge=merge)
+            return JSONResponse(saved, status_code=200 if merge else 201)
+        if path in ("/api/repos/pin", "/api/repos/delete"):
+            idle()
+            repo = get_repo(body.get("repo"))
+            if path.endswith("/pin"):
+                return sections.pin_repository(repo, body.get("pinned"))
+            result = sections.delete_repository(repo, body.get("indexVersion"))
+            auto_wiki.forget(repo["id"])
+            return result
+        if path in ("/api/sections/create", "/api/sections/rename", "/api/sections/delete", "/api/sections/assign"):
+            idle()
+            if path.endswith("/create"):
+                return JSONResponse(sections.create(body.get("name")), status_code=201)
+            if path.endswith("/rename"):
+                return sections.rename(body)
+            if path.endswith("/delete"):
+                return sections.delete(body)
+            return sections.assign(body)
+        if path in ("/api/learning/create", "/api/learning/update", "/api/learning/delete", "/api/learning/from-chat"):
+            idle()
+            if path.endswith("/from-chat"):
+                return learning.from_chat(get_repo(body.get("repo")), body.get("chatId"))
+            if path.endswith("/create"):
+                return JSONResponse(learning.create(body), status_code=201)
+            if path.endswith("/delete"):
+                return learning.delete(body)
+            return learning.update(body)
+        raise ApiError(404, "接口不存在。")
+
+    def update_session(path, body):
+        idle()
+        repo = get_repo(body.get("repo"))
+        action = path.rsplit("/", 1)[-1]
+        sid, title = body.get("sessionId"), body.get("title")
+        if action != "create" and (not isinstance(sid, str) or not store.get_session(repo["id"], sid)):
+            raise ApiError(404, "会话不存在。")
+        if action in ("create", "rename") and (not isinstance(title, str) or not 1 <= len(title.strip()) <= 80):
+            raise ApiError(400, "会话名称需为 1–80 字。")
+        if action == "create":
+            return JSONResponse(store.create_session(repo["id"], title.strip()), status_code=201)
+        if action == "pin":
+            store.pin_session(repo["id"], sid, body.get("pinned"))
+        elif action == "rename":
+            store.rename_session(repo["id"], sid, title.strip())
+        else:
+            store.delete_session(repo["id"], sid)
+        return {"sessions": store.sessions(repo["id"])}
+
     @app.api_route("/{path:path}", methods=["GET", "POST"])
     async def route(request: Request, path: str):
         path = "/" + path
-        q = request.query_params
         try:
             if request.method == "GET":
-                if path in ASSETS:
-                    name = ASSETS[path]
-                    media = "text/javascript" if name.endswith(".js") else "text/css" if name.endswith(".css") else "text/html"
-                    return FileResponse(ROOT / "public" / name, media_type=media)
-                if path == "/api/health":
-                    return {"status": "ok"}
-                if path == "/api/status":
-                    cfg = model_config()
-                    options = MODEL_OPTIONS[:]
-                    if not any(m["id"] == cfg["model"] for m in options):
-                        options.append({"id": cfg["model"], "label": cfg["model"] + " · 服务端配置", "efforts": []})
-                    return {"modelConfigured": bool(cfg["key"] or cfg["deepseek_key"]), "model": cfg["model"], "models": options, "backend": "python", "importLimits": import_limits()}
-                if path == "/api/models":
-                    return {"models": await discover_models()}
-                if path == "/api/discover":
-                    if q.get("refresh", "0") not in ("0", "1"):
-                        raise ApiError(400, "刷新参数无效。")
-                    return await discovery.get(source=q.get("source", "trending"), language=q.get("language", ""),
-                                               since=q.get("since", "daily"), topic=q.get("topic", ""), refresh=q.get("refresh") == "1")
-                if path == "/api/wiki/auto":
-                    repo = get_repo(q.get("repo"))
-                    auto_wiki.request(repo)
-                    return auto_wiki.view(repo)
-                if path == "/api/wiki":
-                    return wiki.pages(get_repo(q.get("repo"))["id"])
-                if path == "/api/wiki/detail":
-                    return wiki.detail(get_repo(q.get("repo")), q.get("id"))
-                if path == "/api/learning/export":
-                    return Response(learning.export(), media_type="text/markdown; charset=utf-8",
-                                    headers={"Content-Disposition": 'attachment; filename="learning-history.md"'})
-                if path == "/api/learning/detail":
-                    return learning.get(q.get("id"))
-                if path == "/api/learning":
-                    try:
-                        offset, limit = int(q.get("offset", "0")), int(q.get("limit", "50"))
-                    except ValueError as exc:
-                        raise ApiError(400, "分页参数无效。") from exc
-                    return learning.list(query=q.get("q", ""), repo=q.get("repo", ""), status=q.get("status", ""),
-                                         scope=q.get("scope", ""), kind=q.get("kind", ""), section_id=q.get("sectionId", ""), offset=offset, limit=limit)
-                if path == "/api/sections":
-                    return sections.list()
-                if path == "/api/repos":
-                    return sections.repositories()
-                if path == "/api/retrieval/status":
-                    repo = get_repo(q.get("repo"))
-                    return {**hybrid.status(repo), "evaluation": evaluation.status(repo)}
-                if path in ("/api/evaluation/status", "/api/evaluation/report"):
-                    repo = get_repo(q.get("repo"))
-                    if not evaluation.supports(repo):
-                        raise ApiError(404, "此项目没有配置评测数据集。")
-                    if path.endswith("/status"):
-                        return evaluation.status(repo)
-                    report = evaluation.report(q.get("split", "dev"))
-                    if not evaluation.has_report(q.get("split", "dev")):
-                        raise ApiError(404, "还没有已完成的报告。")
-                    return FileResponse(report, media_type="application/json", filename=report.name)
-                if path == "/api/checklist":
-                    return checklists.view(get_repo(q.get("repo")))
-                if path == "/api/search":
-                    repo = get_repo(q.get("repo"))
-                    try:
-                        limit = int(q.get("limit", "20"))
-                    except ValueError as e:
-                        raise ApiError(400, "结果数量需为 1–50。") from e
-                    mode = q.get("mode", "literal")
-                    query, path_filter = validate_search(q.get("q", ""), mode, q.get("path", ""), limit)
-                    indexed_files = store.files(repo["id"])
-                    retrieved = None
-                    if mode == "hybrid":
-                        retrieved = await hybrid.retrieve(repo, store.chunks(repo["id"]), query, 150, path_filter=path_filter)
-                    result = search_files(indexed_files, query, mode=mode, path_filter=path_filter, limit=limit,
-                                          candidates=retrieved["items"] if retrieved else None)
-                    if retrieved:
-                        result["retrieval"] = {k: retrieved[k] for k in ("requested", "actual", "warning", "rewrite", "candidateCount", "activeChannels", "priority")}
-                        result["candidateLimit"] = 150
-                    return {**result, "repo": repo["id"], "sha": repo["sha"], "partial": repo.get("partial", False)}
-                if path == "/api/file":
-                    repo = get_repo(q.get("repo"))
-                    file = store.file(repo["id"], q.get("path", ""))
-                    if not file:
-                        raise ApiError(404, "该文件不在当前仓库索引中。")
-                    return {**file, "sha": repo["sha"], "indexVersion": repo["indexVersion"],
-                            "demo": repo.get("demo", False), "lines": len(file["content"].split("\n"))}
-                if path.startswith("/api/jobs/"):
-                    job = jobs.get(path.rsplit("/", 1)[-1])
-                    if not job:
-                        raise ApiError(404, "任务不存在。")
-                    return job
-                if path == "/api/repo":
-                    repo = get_repo(q.get("id"))
-                    session = store.get_session(repo["id"], q["session"]) if "session" in q else store.default_session(repo["id"])
-                    if not session:
-                        raise ApiError(404, "会话不存在或不属于当前仓库。")
-                    auto_wiki.request(repo)
-                    return {"repo": repo, "session": session, "sessions": store.sessions(repo["id"]),
-                            "files": [{"path": f["path"], "lines": len(f["content"].split("\n"))} for f in store.files(repo["id"])],
-                            "history": store.history(repo["id"], session["id"])}
-                if path == "/api/sessions":
-                    repo = get_repo(q.get("repo"))
-                    return store.sessions(repo["id"], q.get("q", "")[:200])
+                return await handle_get(request, path)
             else:
                 body = await body_json(request)
                 if path == "/api/evaluation/run":
@@ -429,41 +495,8 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
                     except RuntimeError as exc:
                         raise ApiError(409, str(exc)) from exc
                     return JSONResponse(job, status_code=202)
-                if path == "/api/wiki/draft":
-                    return wiki.draft(get_repo(body.get("repo")), body.get("chatId"))
-                if path == "/api/wiki/delete":
-                    return wiki.delete(get_repo(body.get("repo"))["id"], body.get("pageId"), body.get("revision"))
-                if path in ("/api/wiki/create", "/api/wiki/merge"):
-                    idle()
-                    merge = path.endswith("/merge")
-                    saved = wiki.save(get_repo(body.get("repo")), body, merge=merge)
-                    return JSONResponse(saved, status_code=200 if merge else 201)
-                if path in ("/api/repos/pin", "/api/repos/delete"):
-                    idle()
-                    repo = get_repo(body.get("repo"))
-                    if path.endswith("/pin"):
-                        return sections.pin_repository(repo, body.get("pinned"))
-                    result = sections.delete_repository(repo, body.get("indexVersion"))
-                    auto_wiki.forget(repo["id"])
-                    return result
-                if path in ("/api/sections/create", "/api/sections/rename", "/api/sections/delete", "/api/sections/assign"):
-                    idle()
-                    if path.endswith("/create"):
-                        return JSONResponse(sections.create(body.get("name")), status_code=201)
-                    if path.endswith("/rename"):
-                        return sections.rename(body)
-                    if path.endswith("/delete"):
-                        return sections.delete(body)
-                    return sections.assign(body)
-                if path in ("/api/learning/create", "/api/learning/update", "/api/learning/delete", "/api/learning/from-chat"):
-                    idle()
-                    if path.endswith("/from-chat"):
-                        return learning.from_chat(get_repo(body.get("repo")), body.get("chatId"))
-                    if path.endswith("/create"):
-                        return JSONResponse(learning.create(body), status_code=201)
-                    if path.endswith("/delete"):
-                        return learning.delete(body)
-                    return learning.update(body)
+                if path.startswith(("/api/wiki/", "/api/repos/", "/api/sections/", "/api/learning/")):
+                    return update_project_data(path, body)
                 if path == "/api/retrieval/build":
                     idle()
                     repo = get_repo(body.get("repo"))
@@ -484,23 +517,7 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
                         return checklists.generate(repo, body.get("planId"), body.get("revision"))
                     return checklists.update(repo, body)
                 if path in ("/api/sessions/create", "/api/sessions/rename", "/api/sessions/delete", "/api/sessions/pin"):
-                    idle()
-                    repo = get_repo(body.get("repo"))
-                    action = path.rsplit("/", 1)[-1]
-                    sid, title = body.get("sessionId"), body.get("title")
-                    if action != "create" and (not isinstance(sid, str) or not store.get_session(repo["id"], sid)):
-                        raise ApiError(404, "会话不存在。")
-                    if action in ("create", "rename") and (not isinstance(title, str) or not 1 <= len(title.strip()) <= 80):
-                        raise ApiError(400, "会话名称需为 1–80 字。")
-                    if action == "create":
-                        return JSONResponse(store.create_session(repo["id"], title.strip()), status_code=201)
-                    if action == "pin":
-                        store.pin_session(repo["id"], sid, body.get("pinned"))
-                    elif action == "rename":
-                        store.rename_session(repo["id"], sid, title.strip())
-                    else:
-                        store.delete_session(repo["id"], sid)
-                    return {"sessions": store.sessions(repo["id"])}
+                    return update_session(path, body)
                 if path == "/api/demo":
                     idle()
                     repo = store.get(DEMO["meta"]["id"]) or store.save_repository(DEMO["meta"], DEMO["files"])

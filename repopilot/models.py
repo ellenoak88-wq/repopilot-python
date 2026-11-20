@@ -80,8 +80,9 @@ async def discover_models(config=None):
             *(_list_provider_models(client, base, key) for base, key, _ in providers),
             return_exceptions=True,
         )
-    if all(isinstance(result, Exception) for result in results):
-        raise results[0]
+    errors = [result for result in results if isinstance(result, Exception)]
+    if errors and len(errors) == len(results):
+        raise errors[0]
     models = {}
     for (_, _, only_model), result in zip(providers, results):
         if isinstance(result, list):
@@ -109,7 +110,7 @@ async def _list_provider_models(client, base, key):
             continue
         created = item.get("created")
         # Keep provider creation time; do not present it as an official release date.
-        created = created if type(created) in (int, float) and 0 < created < 253402300800 else None
+        created = created if (type(created) is int or type(created) is float) and 0 < created < 253402300800 else None
         spec = model_spec(mid)
         label = spec["label"].removesuffix(" · 预设") if spec.get("releaseDate") else mid
         models.append({**spec, "label": label + " · 接口返回", "discovered": True, "created": created})

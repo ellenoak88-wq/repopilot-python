@@ -10,7 +10,7 @@ from repopilot.stream import consume_provider_stream, read_sse
 
 REPO = {"id": "test/repo", "demo": True, "sha": "test"}
 FILES = [{"path": "README.md", "content": "# Install\nRun python -m app"}]
-CHUNKS = chunk_file(**FILES[0])
+CHUNKS = chunk_file(FILES[0]["path"], FILES[0]["content"])
 
 
 def test_model_validation():

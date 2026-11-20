@@ -33,11 +33,11 @@ async def test_demo_fallback_finds_validation_and_storage_and_honors_path(tmp_pa
         result = await service.retrieve(repo, chunks, query, limit=5)
         assert not baseline["items"]
         assert result["warning"] and result["actual"] == "local"
-        assert result["candidateCount"] >= 2
+        assert "candidateCount" in result and result["candidateCount"] >= 2
         assert {"src/router.js", "src/store.js"} <= {item["path"] for item in result["items"]}
         scoped = await service.retrieve(repo, chunks, query, path_filter="src/store.js", limit=1)
         assert [item["path"] for item in scoped["items"]] == ["src/store.js"]
         empty = await service.retrieve(repo, chunks, query, path_filter="missing/")
-        assert empty["items"] == [] and empty["candidateCount"] == 0
+        assert empty["items"] == [] and empty.get("candidateCount") == 0
     finally:
         store.close()

@@ -73,7 +73,7 @@ def _tree_structure(ext, content, mark, soft):
             key = _text(node.child_by_field_name("key")).strip('"')
             if not parent or node.end_point.row > row or parent in ("scripts", "exports"):
                 name = key
-        elif ext == ".go" and kind in ("var_declaration", "const_declaration") and node.parent.type == "source_file":
+        elif ext == ".go" and kind in ("var_declaration", "const_declaration") and node.parent is not None and node.parent.type == "source_file":
             name = _text(node).split("=")[0].strip()
         if name:
             enclosing = parent
@@ -109,7 +109,7 @@ def _python_structure(content, mark, soft):
 def _yaml_structure(content, mark, soft):
     # Compose only; aliases point back to earlier nodes, which must not be traversed again.
     for doc in yaml.compose_all(content, Loader=yaml.BaseLoader):
-        stack = [(doc, (), 0)]
+        stack: list[tuple[yaml.Node, tuple[str, ...], int]] = [(doc, (), 0)]
         visited = set()
         while stack:
             node, path, depth = stack.pop()

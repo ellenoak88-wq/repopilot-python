@@ -19,6 +19,7 @@ def excerpt(path, text, start):
 def test_resolves_calls_visible_in_source(path, body, call, definition):
     anchor = excerpt(path, body.splitlines()[call - 1], call)
     result = called_definition(body, anchor, "helper")
+    assert result is not None
     assert result["start"] == definition
     assert result["text"] == "\n".join(body.splitlines()[definition - 1:])
     assert not already_visible(result, [anchor])

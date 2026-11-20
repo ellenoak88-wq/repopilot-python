@@ -78,6 +78,7 @@ class Evaluation:
                 env={**os.environ, "PYTHONIOENCODING":"utf-8"},
                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
             error = "评测失败，请检查索引状态与数据目录。"
+            assert process.stdout is not None  # Created with stdout=PIPE above.
             async for raw in process.stdout:
                 line = raw.decode("utf-8", errors="replace").strip()
                 if line.startswith(("bm25 · ", "hybrid · ")):

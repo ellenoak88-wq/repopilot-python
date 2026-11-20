@@ -98,7 +98,7 @@ class AutoWiki:
             if changed:
                 db.execute("UPDATE wiki_editions SET dirty=1,generation=generation+1,version=?,engine=?,retry_at=0 WHERE repo=?",
                            (version, engine, rid))
-            elif not row["dirty"] or row["retry_at"] > time.time():
+            elif row is not None and (not row["dirty"] or row["retry_at"] > time.time()):
                 return
         if rid not in self.workers:
             self.workers[rid] = asyncio.create_task(self._worker(rid))

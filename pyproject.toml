@@ -30,6 +30,10 @@ testpaths = ["tests"]
 pythonpath = ["."]
 
 [tool.pyright]
+venvPath = "."
+venv = ".venv"
+pythonVersion = "3.12"
+exclude = [".venv", "data", "work", "**/__pycache__"]
 # Offline tooling uses a separate serena-agent environment (see README).
 extraPaths = [
     "work/serena-env/Lib/site-packages",

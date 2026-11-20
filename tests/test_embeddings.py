@@ -6,7 +6,7 @@ import pytest
 from repopilot.embeddings import LocalEmbedder, MODEL_FILES, REVISION
 
 
-async def test_document_windows_keep_overflow_and_original_owners(tmp_path):
+async def test_document_windows_keep_overflow_and_original_owners(tmp_path, monkeypatch):
     class Tokenizer:
         def encode(self, text):
             return SimpleNamespace(ids=[1],overflowing=[SimpleNamespace(ids=[2])] if text=='long' else [])
@@ -18,7 +18,7 @@ async def test_document_windows_keep_overflow_and_original_owners(tmp_path):
             seen.extend(texts)
             return [np.array([1.,0.]) for _ in texts]
     provider=LocalEmbedder(tmp_path)
-    provider.model=Model()
+    monkeypatch.setattr(provider, 'model', Model())
     owners,vectors=await provider.documents(['long','short'])
     assert owners==[0,0,1] and len(vectors)==3 and seen==['1','2','1']
 
@@ -36,6 +36,7 @@ def test_complete_cache_uses_pinned_offline_model(tmp_path, monkeypatch):
     monkeypatch.setattr(huggingface_hub,'snapshot_download',snapshot)
     monkeypatch.setattr(fastembed,'TextEmbedding',lambda **kwargs:kwargs)
     model=LocalEmbedder(tmp_path)._load(allow_download=False)
+    assert isinstance(model, dict)
     assert len(calls)==1 and model['local_files_only'] and model['specific_model_path']==str(tmp_path)
 
 

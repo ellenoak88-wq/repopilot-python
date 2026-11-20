@@ -44,6 +44,7 @@ async def test_auto_wiki_lifecycle_across_sessions_and_sync(monkeypatch):
         assert first["pages"]["overview"]["related"][0]["key"] == "implementation"
         assert any(l["key"] == "overview" for l in first["pages"]["implementation"]["related"])
         assert len(calls) == 1
+        second = first
         for _ in range(2):
             sid = (await c.post("/api/sessions/create", json={**params, "title":"学习"})).json()["id"]
             answer = await c.post("/api/chat", json={**params, "sessionId":sid, "question":"架构？"})

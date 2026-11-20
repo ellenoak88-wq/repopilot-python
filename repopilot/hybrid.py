@@ -9,6 +9,8 @@ import uuid
 from contextlib import closing
 from pathlib import Path
 
+from typing import NotRequired, TypedDict
+
 from .chunking import CHUNKER_VERSION, search_text
 from .query_rewrite import rewrite_query
 from .rerank import rerank
@@ -17,6 +19,17 @@ from .retrieval import search
 from .store import now
 
 MAX_VECTORS = 150_000
+
+
+class RetrievalResult(TypedDict):
+    items: list[dict]
+    requested: str
+    actual: str
+    warning: str
+    activeChannels: NotRequired[list[str]]
+    priority: NotRequired[str]
+    rewrite: NotRequired[dict]
+    candidateCount: NotRequired[int]
 
 
 def chunk_key(chunk):
@@ -169,13 +182,13 @@ class HybridRetrieval:
                 raise ValueError("实际向量窗口数量与预检不符。")
         return dimension
 
-    async def retrieve(self, repo, chunks, query, limit=6, mode="hybrid", path_filter="", previous_question="", intent_query=""):
+    async def retrieve(self, repo, chunks, query, limit=6, mode="hybrid", path_filter="", previous_question="", intent_query="") -> RetrievalResult:
         if mode not in ("weighted", "hybrid", "bm25"):
             raise ValueError("不支持的检索方式。")
         scoped = [c for c in chunks if path_filter.lower() in c["path"].lower()]
         if mode == "bm25":
             items = [{**c, "channels": ["bm25"]} for c in search(scoped, query, limit)]
-            return dict(items=items, requested=mode, actual=mode, warning="")
+            return RetrievalResult(items=items, requested=mode, actual=mode, warning="")
 
         rewrite = rewrite_query(query, previous_question)
         if mode == "weighted":
@@ -193,7 +206,7 @@ class HybridRetrieval:
             elif scoped:
                 warning = "向量索引尚未就绪，本次使用 BM25。"
             items = fuse(lexical, dense, limit, priority="vector", priority_weight=2)
-            return dict(items=items, requested=mode, actual="weighted" if "vector" in channels else "bm25",
+            return RetrievalResult(items=items, requested=mode, actual="weighted" if "vector" in channels else "bm25",
                         activeChannels=channels, priority="vector", warning=warning,
                         rewrite=dict(terms=list(rewrite.terms), contextual=rewrite.contextual))
         pool_size = max(30, limit * 3)
@@ -230,7 +243,7 @@ class HybridRetrieval:
                 warning += "本次无法召回 README.md。"
 
         candidates = fuse(lexical, semantic, pool_size, grep=exact, priority=priority)
-        return dict(items=rerank((intent_query + "\n" + rewrite.semantic).strip(), candidates, limit), requested=mode, actual=actual,
+        return RetrievalResult(items=rerank((intent_query + "\n" + rewrite.semantic).strip(), candidates, limit), requested=mode, actual=actual,
                     warning=warning, candidateCount=len(candidates), activeChannels=active,
                     priority=priority, rewrite=dict(terms=list(rewrite.terms), contextual=rewrite.contextual))
 

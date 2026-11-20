@@ -53,5 +53,6 @@ def test_migration_refreshes_layout_preserving_source_version(tmp_path):
     store.close()
     store = Store(db)
     current = store.get("r")
+    assert current is not None
     assert (current["chunkerVersion"], current["chunkCount"], current["indexVersion"]) == (CHUNKER_VERSION, 2, meta["indexVersion"])
     store.close()

@@ -45,7 +45,7 @@ class TrendingParser(HTMLParser):
         self.articles, self.stack = [], []
 
     def handle_starttag(self, tag, attrs):
-        if not self.stack and not (tag == "article" and "Box-row" in dict(attrs).get("class", "").split()):
+        if not self.stack and not (tag == "article" and "Box-row" in (dict(attrs).get("class") or "").split()):
             return
         node = Node(tag, attrs)
         if self.stack:
@@ -155,6 +155,8 @@ class DiscoveryService:
                     cached, age = False, 0
             if refresh and cooldown and not warning:
                 warning = "同一筛选条件每分钟最多刷新一次，当前显示缓存结果。"
+            if payload is None:
+                raise DiscoveryUnavailable("项目推荐暂时不可用，请稍后刷新。")
             imported = {r["id"].lower(): r["id"] for r in self.store.list()}
             return {**payload, "items": [{**item, "importedId": imported.get(item["id"].lower())} for item in payload["items"]],
                     "cached": cached, "stale": bool(key in self.failures or age >= TTL), "warning": warning}

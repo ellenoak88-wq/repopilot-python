@@ -1,6 +1,7 @@
 """Incremental UTF-8 SSE parsing and OpenAI-compatible stream assembly."""
 import codecs
 import json
+from typing import Any
 
 MAX_EVENT = 2_000_000
 
@@ -28,7 +29,7 @@ async def read_sse(chunks):
     # A partial event at EOF must not be treated as a completed answer.
 
 
-async def consume_provider_stream(response, responses_api, on_delta, *, capture_reasoning=False):
+async def consume_provider_stream(response, responses_api, on_delta, *, capture_reasoning=False) -> dict[str, Any]:
     text, calls, completed, final_response = "", {}, False, None
     reasoning = []
     async for event in read_sse(response.aiter_bytes()):
@@ -62,9 +63,11 @@ async def consume_provider_stream(response, responses_api, on_delta, *, capture_
                 raise ValueError("模型输出未完成，请缩小问题或更换模型。")
             if choice.get("finish_reason"):
                 completed = True
-    if not completed or (responses_api and not final_response):
+    if not completed:
         raise ValueError("模型连接提前中断，部分回答未保存，请重试。")
     if responses_api:
+        if not isinstance(final_response, dict) or not final_response:
+            raise ValueError("模型连接提前中断，部分回答未保存，请重试。")
         return final_response
     message = {"content": text, "tool_calls": list(calls.values())}
     if reasoning:

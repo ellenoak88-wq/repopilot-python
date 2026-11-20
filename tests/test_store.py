@@ -14,7 +14,7 @@ FILES = [{"path": "README.md", "content": "Installation\nRun python -m app\nGett
 def test_retrieval_lines_and_chinese_query():
     chunks = chunk_file("README.md", "\n".join(str(i) for i in range(150)))
     assert [(c["start"], c["end"]) for c in chunks] == [(1, 65), (54, 118), (107, 150)]
-    assert search(chunk_file(**FILES[0]), "如何安装启动")[0]["path"] == "README.md"
+    assert search(chunk_file(FILES[0]["path"], FILES[0]["content"]), "如何安装启动")[0]["path"] == "README.md"
     assert search([], "安装") == []
 
 
