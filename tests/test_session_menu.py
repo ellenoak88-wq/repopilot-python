@@ -4,7 +4,6 @@ import sqlite3
 import httpx
 import pytest
 
-from repopilot.learning import LearningService
 from repopilot.server import create_app
 from repopilot.store import Store
 
@@ -38,9 +37,8 @@ def test_pin_order_search_and_unpin_preserve_messages():
 
 
 async def test_session_menu_api_isolation_validation_and_last_delete():
-    store=make_store();sid=store.default_session('a/b')['id'];learning=LearningService(store)
-    chat=store.add_chat('a/b',dict(question='测试',answer='保留经历',sources=[]),sid)
-    record=learning.from_chat(store.get('a/b'),chat['id'])
+    store=make_store();sid=store.default_session('a/b')['id']
+    chat=store.add_chat('a/b',dict(question='测试',answer='原回答',sources=[]),sid)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=create_app(store=store)),base_url='http://127.0.0.1:3211') as c:
         for invalid in [None,0,1,'true',[],{}]:
             assert (await c.post('/api/sessions/pin',json=dict(repo='a/b',sessionId=sid,pinned=invalid))).status_code==400
@@ -52,7 +50,7 @@ async def test_session_menu_api_isolation_validation_and_last_delete():
         assert result.status_code==200
         sessions=result.json()['sessions'];assert len(sessions)==1 and sessions[0]['id']!=sid
         assert sessions[0]['pinned']==0
-        assert learning.get(record['id'])['origin']['answer']=='保留经历'
+        assert store.get_chat('a/b',chat['id']) is None
     store.close()
 
 

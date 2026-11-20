@@ -1,4 +1,4 @@
-"""Repository grouping, separate from source indexing and personal evidence."""
+"""Repository grouping and sidebar preferences."""
 import sqlite3
 import uuid
 
@@ -53,7 +53,6 @@ class SectionService:
             current = self.store.get(repo['id'])
             if not current or expected_version != current['indexVersion']:
                 raise SectionConflict('项目索引已变化，请刷新后重新确认删除。')
-            # Personal learning records are independent; missing sources become stale.
             for table in ('files','chats','sessions','repo_sections','repo_preferences','checklists','vector_indexes','vector_batches',
                           'wiki_entries','wiki_pages','wiki_editions','wiki_focus'):
                 if self.store._one("SELECT name FROM sqlite_master WHERE type='table' AND name=?",(table,)):
@@ -118,8 +117,5 @@ class SectionService:
             item = self._expect(body)
             if self.store._one('SELECT repo FROM repo_sections WHERE section_id=? LIMIT 1',(item['id'],)):
                 raise SectionConflict('请先将分区内项目移出，再删除空分区。')
-            exists = self.store._one("SELECT name FROM sqlite_master WHERE type='table' AND name='learning_records'")
-            if exists and self.store._one("SELECT id FROM learning_records WHERE json_extract(payload,'$.scope')='section' AND json_extract(payload,'$.sectionId')=? LIMIT 1",(item['id'],)):
-                raise SectionConflict('分区仍有共享档案，请先修改这些档案的共享范围，再删除分区。')
             self.store.db.execute('DELETE FROM project_sections WHERE id=?',(item['id'],))
         return {'deleted':item['id']}

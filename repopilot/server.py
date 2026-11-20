@@ -20,9 +20,8 @@ from .embeddings import make_embedder
 from .evaluation import Evaluation
 from .hybrid import HybridRetrieval
 from .gap_retrieval import soft_search
-from .learning import LearningService, LearningConflict, memory_refs
 from .conversation import HISTORY_LIMIT, RECENT_TURNS, summarize
-from .sections import SectionConflict
+from .sections import SectionConflict, SectionService
 from .explorer import search_files, validate_search
 from .github import import_github, import_limits, parse_repo
 from .models import MODEL_OPTIONS, discover_models, model_config, select_model
@@ -33,7 +32,7 @@ from .wiki_author import write_articles
 
 ROOT = Path(__file__).resolve().parent.parent
 DEMO = json.loads((Path(__file__).parent / "demo.json").read_text(encoding="utf-8"))
-ASSETS = {"/": "index.html", **{f"/{name}": name for name in ("app.js", "style.css", "render.js", "sse.js", "reader.js", "model-order.js", "explorer.js", "checklist.js", "discovery.js", "retrieval.js", "learning.js", "wiki.js", "sections.js", "session-list.js", "sidebar.js", "vendor/marked.js", "vendor/purify.js")}}
+ASSETS = {"/": "index.html", **{f"/{name}": name for name in ("app.js", "style.css", "render.js", "sse.js", "reader.js", "model-order.js", "explorer.js", "checklist.js", "discovery.js", "retrieval.js", "wiki.js", "sections.js", "session-list.js", "sidebar.js", "vendor/marked.js", "vendor/purify.js")}}
 SECURITY_HEADERS = {
     "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer", "Cache-Control": "no-store",
     "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
@@ -104,10 +103,9 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
     owned_store = store is None
     store = store or Store(Path(os.getenv("DATA_DIR", str(ROOT / "data"))) / "repopilot.db")
     checklists = ChecklistService(store)
-    learning = LearningService(store)
     wiki = Wiki(store)
     auto_wiki = AutoWiki(store, author=wiki_author)
-    sections = learning.sections
+    sections = SectionService(store)
     discovery = DiscoveryService(store, transport=discovery_transport)
     data_dir = os.getenv("DATA_DIR", str(ROOT / "data"))
     hybrid = HybridRetrieval(store, embedder or make_embedder(data_dir), serena_dir=data_dir)
@@ -147,8 +145,7 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
         raw = bytearray()
         async for part in request.stream():
             raw.extend(part)
-            if len(raw) > (64000 if request.url.path.startswith("/api/wiki/") else
-                           40000 if request.url.path.startswith("/api/learning/") else 20000):
+            if len(raw) > (64000 if request.url.path.startswith("/api/wiki/") else 20000):
                 raise ApiError(413, "请求过大。")
         try:
             body = json.loads(raw or b"{}")
@@ -213,16 +210,10 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
         retrieval_mode = body.get("retrieval", "hybrid")
         if retrieval_mode not in ("weighted", "hybrid", "bm25"):
             raise ApiError(400, "检索方式无效。")
-        if "useLearning" in body and type(body["useLearning"]) is not bool:
-            raise ApiError(400, "学习档案开关必须为布尔值。")
-        use_learning = body.get("useLearning", True)
         context = store.context_history(repo["id"], session["id"], repo["indexVersion"],
                                         HISTORY_LIMIT, before=replace_id)
-        context = learning.filter_history(repo, context, use_learning)
-        summarized, summary = summarize(context[:-RECENT_TURNS], question)
+        summary = summarize(context[:-RECENT_TURNS], question)
         recent = context[-RECENT_TURNS:]
-        inherited = set().union(*(memory_refs(turn) for turn in [*summarized, *recent]))
-        memories = learning.recall(repo, question) if use_learning else []
         config = select_model(body.get("model"), body.get("effort"))
         indexed_chunks = store.chunks(repo["id"])
 
@@ -246,7 +237,7 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
             return complete_sources(dict(items=items, actual="soft", warning=""))
 
         kwargs: dict[str, Any] = dict(repo=repo, files=indexed_files, chunks=indexed_chunks, question=question, retriever=retrieve,
-                      history=recent, summary=summary, memories=memories, config=config)
+                      history=recent, summary=summary, config=config)
         if retrieval_mode != "bm25":
             kwargs["gap_retriever"] = gap_retrieve
         if hints := auto_wiki.hints(repo, question):
@@ -254,13 +245,9 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
         state["busy"] = True
 
         def save(result):
-            payload = {"question": question, **result, "memoriesUsed": memories, "createdAt": now()}
+            payload = {"question": question, **result, "createdAt": now()}
             if summary:
                 payload["sessionSummary"] = summary
-            if inherited and result.get("mode") == "agent":
-                payload["contextMemoryRefs"] = [
-                    {"id": record_id, "revision": revision} for record_id, revision in sorted(inherited)
-                ]
             saved = store.add_chat(repo["id"], payload, session["id"], replace_id)
             auto_wiki.request(repo, saved.get("sources") or [])
             return saved
@@ -345,18 +332,6 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
             return wiki.pages(get_repo(q.get("repo"))["id"])
         if path == "/api/wiki/detail":
             return wiki.detail(get_repo(q.get("repo")), q.get("id"))
-        if path == "/api/learning/export":
-            return Response(learning.export(), media_type="text/markdown; charset=utf-8",
-                            headers={"Content-Disposition": 'attachment; filename="learning-history.md"'})
-        if path == "/api/learning/detail":
-            return learning.get(q.get("id"))
-        if path == "/api/learning":
-            try:
-                offset, limit = int(q.get("offset", "0")), int(q.get("limit", "50"))
-            except ValueError as exc:
-                raise ApiError(400, "分页参数无效。") from exc
-            return learning.list(query=q.get("q", ""), repo=q.get("repo", ""), status=q.get("status", ""),
-                                 scope=q.get("scope", ""), kind=q.get("kind", ""), section_id=q.get("sectionId", ""), offset=offset, limit=limit)
         if path == "/api/sections":
             return sections.list()
         if path == "/api/repos":
@@ -449,15 +424,6 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
             if path.endswith("/delete"):
                 return sections.delete(body)
             return sections.assign(body)
-        if path in ("/api/learning/create", "/api/learning/update", "/api/learning/delete", "/api/learning/from-chat"):
-            idle()
-            if path.endswith("/from-chat"):
-                return learning.from_chat(get_repo(body.get("repo")), body.get("chatId"))
-            if path.endswith("/create"):
-                return JSONResponse(learning.create(body), status_code=201)
-            if path.endswith("/delete"):
-                return learning.delete(body)
-            return learning.update(body)
         raise ApiError(404, "接口不存在。")
 
     def update_session(path, body):
@@ -496,7 +462,7 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
                     except RuntimeError as exc:
                         raise ApiError(409, str(exc)) from exc
                     return JSONResponse(job, status_code=202)
-                if path.startswith(("/api/wiki/", "/api/repos/", "/api/sections/", "/api/learning/")):
+                if path.startswith(("/api/wiki/", "/api/repos/", "/api/sections/")):
                     return update_project_data(path, body)
                 if path == "/api/retrieval/build":
                     idle()
@@ -555,7 +521,7 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
             return JSONResponse({"error": e.message}, status_code=e.status)
         except DiscoveryUnavailable as e:
             return JSONResponse({"error": str(e)}, status_code=503)
-        except (ChecklistConflict, LearningConflict, SectionConflict, WikiConflict) as e:
+        except (ChecklistConflict, SectionConflict, WikiConflict) as e:
             return JSONResponse({"error": str(e)}, status_code=409)
         except ValueError as e:
             return JSONResponse({"error": str(e)}, status_code=400)

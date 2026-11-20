@@ -18,9 +18,9 @@ def excerpt(text, limit):
 
 
 def summarize(turns, question):
-    """Return the selected turns and a concise, chronologically ordered snapshot."""
+    """Summarize relevant older turns in chronological order."""
     if not turns:
-        return [], None
+        return None
 
     candidates = [
         {"path": turn["question"], "text": turn["answer"], "turn": turn}
@@ -45,4 +45,4 @@ def summarize(turns, question):
         matching = search(passages, question, 1)
         answer = matching[0]["text"] if matching else turn["answer"]
         topics.append({"question": excerpt(turn["question"], 240), "answer": excerpt(answer, 420)})
-    return chosen, {"olderTurns": len(turns), "topics": topics}
+    return {"olderTurns": len(turns), "topics": topics}

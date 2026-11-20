@@ -3,7 +3,6 @@ import json
 import httpx
 
 from repopilot.agent import ask_agent
-from repopilot.learning import LearningService
 from repopilot.server import DEMO, create_app
 from repopilot.store import Store
 
@@ -56,40 +55,31 @@ async def test_long_session_retrieves_old_topic_and_excludes_other_session_and_o
     store.close()
 
 
-async def test_summary_dependencies_are_carried_and_removed_after_archiving():
+async def test_retired_notes_stay_out_of_chat_context_and_old_answers_remain_readable():
     store = Store(":memory:")
     repo = store.save_repository(DEMO["meta"], DEMO["files"])
     repo_id = repo["id"]
-    service = LearningService(store)
-    memory = service.create({"title": "zebra resume", "content": "zebra resume detail",
-                             "scope": "global", "status": "verified", "applicability": "while debugging"})
-    session_id = store.default_session(repo_id)["id"]
-    usage = service.recall(repo, "zebra")
-    store.add_chat(repo_id, {"question": "zebra", "answer": "from learning file",
-                             "memoriesUsed": usage}, session_id)
-    for number in range(4):
-        store.add_chat(repo_id, {"question": f"topic {number}", "answer": "answer"}, session_id)
-
-    received = []
+    session = store.default_session(repo_id)["id"]
+    for tag in ("memoriesUsed", "contextMemoryRefs"):
+        store.add_chat(repo_id, {"question": "legacy", "answer": "legacy answer", tag: [{"id": "note", "revision": 1}]}, session)
+    store.add_chat(repo_id, {"question": "ordinary", "answer": "eligible", "memoriesUsed": []}, session)
+    seen = []
 
     async def agent(**kwargs):
-        received.append(kwargs)
-        return {"answer": "derived from earlier context", "sources": [], "trace": [], "mode": "agent"}
+        seen.append(kwargs)
+        return {"answer": "current", "sources": [], "trace": [], "mode": "agent"}
 
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=create_app(store=store, agent=agent)),
                                  base_url="http://127.0.0.1:3211") as client:
-        payload = {"repo": repo_id, "sessionId": session_id, "question": "unrelatedkeyword"}
-        first = (await client.post("/api/chat", json=payload)).json()
-        assert first["memoriesUsed"] == []
-        assert first["sessionSummary"]["topics"][0]["question"] == "zebra"
-        assert first["contextMemoryRefs"] == [{"id": memory["id"], "revision": memory["revision"]}]
-
-        switched_off = (await client.post("/api/chat", json={**payload, "useLearning": False})).json()
-        assert "sessionSummary" not in switched_off
-        assert all(turn["id"] != first["id"] for turn in received[-1]["history"])
-
-        service.update({"id": memory["id"], "revision": memory["revision"], "status": "archived"})
-        await client.post("/api/chat", json=payload)
-        assert all(turn["id"] != first["id"] for turn in received[-1]["history"])
-        assert all(topic["question"] != "zebra" for topic in received[-1]["summary"]["topics"])
+        result = await client.post("/api/chat", json={"repo": repo_id, "sessionId": session, "question": "next"})
+        assert result.status_code == 200
+        assert "memoriesUsed" not in result.json() and "memories" not in seen[0]
+        assert [turn["question"] for turn in seen[0]["history"]] == ["ordinary"]
+        history = store.history(repo_id, session)
+        assert history[0]["answer"] == history[1]["answer"] == "legacy answer"
+        assert all("memoriesUsed" not in turn and "contextMemoryRefs" not in turn for turn in history)
+        assert (await client.get("/api/learning")).status_code == 404
+        assert (await client.post("/api/learning/create", json={})).status_code == 404
+        assert (await client.get("/learning.js")).status_code == 404
+        assert not store.db.execute("SELECT 1 FROM sqlite_master WHERE name='learning_records'").fetchone()
     store.close()

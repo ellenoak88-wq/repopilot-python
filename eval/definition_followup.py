@@ -83,7 +83,7 @@ async def run(output, extra_dev=False, resume=False):
                         session = store.create_session(snapshot["repo"])
                         initial_keys.clear()
                         response = await client.post("/api/chat", json=dict(repo=snapshot["repo"], sessionId=session["id"],
-                                                     question=question, model=report["model"], useLearning=False))
+                                                     question=question, model=report["model"]))
                         if response.is_success:
                             break
                         error = response.text[:250]

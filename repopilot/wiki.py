@@ -46,7 +46,7 @@ class Wiki:
     def detail(self, repo, page_id):
         page = self._page(repo["id"], page_id)
         entries = self.store.db.execute("""
-            SELECT snapshot FROM wiki_entries WHERE page_id=? AND repo=? ORDER BY revision
+            SELECT json_remove(snapshot,'$.memoriesUsed') FROM wiki_entries WHERE page_id=? AND repo=? ORDER BY revision
         """, (page_id, repo["id"]))
         return {**page, "entries": [json.loads(row[0]) for row in entries],
                 "currentIndexVersion": repo["indexVersion"]}
@@ -68,11 +68,13 @@ class Wiki:
         if not chat or not chat.get("answer", "").strip():
             raise ValueError("该项目中找不到可保存的回答。")
         snapshot = {key: chat.get(key) for key in (
-            "sessionId", "question", "answer", "mode", "sources", "memoriesUsed",
+            "sessionId", "question", "answer", "mode", "sources",
             "repoSha", "indexVersion", "versionInferred"
         )}
         snapshot["chatId"] = chat_id
-        fingerprint = hashlib.sha256(json.dumps(snapshot, sort_keys=True).encode()).hexdigest()
+        # Preserve the identity of topics created before personal records were retired.
+        hash_input = {**snapshot, "memoriesUsed": chat.get("memoriesUsed")}
+        fingerprint = hashlib.sha256(json.dumps(hash_input, sort_keys=True).encode()).hexdigest()
         return {**snapshot, "originKey": fingerprint}
 
     def save(self, repo, body, *, merge):
