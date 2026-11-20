@@ -54,8 +54,10 @@ def eligible(path, kind):
     return True
 
 
-def soft_search(chunks, query, kind):
+def soft_search(chunks, query, kind, *, exclude=None):
     hits = search(chunks, query, len(chunks))
+    if exclude:
+        hits = [hit for hit in hits if not exclude(hit)]
     words = set(re.findall(r"[\w./-]+", query.lower()))
 
     def explicit(c):
