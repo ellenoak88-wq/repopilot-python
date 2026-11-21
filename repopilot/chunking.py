@@ -9,8 +9,13 @@ from pathlib import PurePosixPath
 import yaml
 from tree_sitter import Language, Parser
 
-CHUNKER_VERSION = "structure-v1"
+CHUNKER_VERSION = "structure-v2"
+NATIVE_GRAMMARS = {
+    ".rs": "rust", ".java": "java", ".cs": "c_sharp", ".c": "c",
+    **dict.fromkeys((".C", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".hxx", ".ipp", ".tpp"), "cpp"),
+}
 LANGUAGES = {
+    **{ext: (module, "language") for ext, module in NATIVE_GRAMMARS.items()},
     ".go": ("go", "language"), ".sh": ("bash", "language"),
     ".js": ("javascript", "language"), ".jsx": ("javascript", "language"),
     ".mjs": ("javascript", "language"), ".cjs": ("javascript", "language"),
@@ -34,8 +39,61 @@ def _text(node):
     return node.text[:250].decode("utf-8", errors="replace").split("\n")[0].strip() if node else ""
 
 
+NATIVE_DECLARATIONS = {
+    "function_item", "function_signature_item", "struct_item", "enum_item", "mod_item", "trait_item",
+    "type_item", "associated_type", "const_item", "static_item", "macro_definition", "union_item",
+    "namespace_definition", "struct_specifier", "union_specifier", "class_specifier", "enum_specifier",
+    "alias_declaration", "type_definition", "preproc_function_def", "record_declaration",
+    "constructor_declaration", "compact_constructor_declaration", "destructor_declaration",
+    "struct_declaration", "namespace_declaration", "file_scoped_namespace_declaration",
+    "property_declaration", "annotation_type_declaration", "local_function_statement",
+}
+
+
+def _native_name(node, grammar):
+    kind = node.type
+    if kind == "impl_item":
+        trait = _text(node.child_by_field_name("trait"))
+        target = _text(node.child_by_field_name("type"))
+        return "impl " + (trait + " for " if trait else "") + target
+    if grammar in ("c", "cpp") and kind in ("function_definition", "declaration", "field_declaration"):
+        declarator = node.child_by_field_name("declarator")
+        is_function = False
+        while declarator:
+            if declarator.type in ("function_declarator", "operator_cast"):
+                is_function = True
+            inner = declarator.child_by_field_name("declarator")
+            if inner is None:
+                if declarator.type in ("reference_declarator", "parenthesized_declarator") and declarator.named_children:
+                    inner = declarator.named_children[-1]
+                else:
+                    return _text(declarator) if is_function else ""
+            declarator = inner
+    if kind in NATIVE_DECLARATIONS or kind in DECLARATIONS:
+        return _text(node.child_by_field_name("name") or node.child_by_field_name("declarator"))
+    return ""
+
+
+def _native_start(node):
+    while node.parent and node.parent.type == "template_declaration":
+        node = node.parent
+    first = node.start_point.row
+    previous = node.prev_named_sibling
+    while previous and previous.type in ("line_comment", "block_comment", "comment", "attribute_item"):
+        if first - previous.end_point.row > 1:
+            break
+        # A trailing comment on the preceding declaration belongs to that declaration.
+        before = previous.prev_named_sibling
+        if before and before.end_point.row == previous.start_point.row and before.end_point.column:
+            break
+        first = previous.start_point.row
+        previous = previous.prev_named_sibling
+    return first
+
+
 def _tree_structure(ext, content, mark, soft):
     root = Parser(_language(ext)).parse(content.encode("utf-8")).root_node
+    grammar = NATIVE_GRAMMARS.get(ext)
     stack = [(root, "")]
     while stack:
         node, parent = stack.pop()
@@ -43,8 +101,12 @@ def _tree_structure(ext, content, mark, soft):
         if node.parent and node.parent.type in ("block", "statement_list", "statement_block", "compound_statement",
                                                 "switch_body", "object", "array", "class_body"):
             soft.add(row)
+        if grammar and node.parent and node.parent.type in ("compound_statement", "block", "switch_section"):
+            soft.add(row)
         name = ""
-        if kind in DECLARATIONS:
+        if grammar:
+            name = _native_name(node, grammar)
+        elif kind in DECLARATIONS:
             name = _text(node.child_by_field_name("name") or node.child_by_field_name("value"))
             if kind == "method_declaration":
                 receiver = _text(node.child_by_field_name("receiver")).strip("()").split()
@@ -82,12 +144,20 @@ def _tree_structure(ext, content, mark, soft):
             first = node
             while first.parent and first.parent.type in ("export_statement", "lexical_declaration", "variable_declaration"):
                 first = first.parent
-            mark(first.start_point.row, kind, parent, comments=True,
+            mark(_native_start(first) if grammar else first.start_point.row, kind, parent, comments=not grammar,
                  end=node.end_point.row + int(node.end_point.column > 0), enclosing=enclosing)
         # Descend only where another unit or a statement boundary can occur.
         if node.named_child_count and (node.end_point.row > row or node.type in
                 ("source_file", "program", "document", "export_statement", "lexical_declaration", "variable_declaration")):
-            stack.extend((child, parent) for child in reversed(node.named_children))
+            if grammar == "c_sharp" and node == root:
+                children = []
+                for child in node.named_children:
+                    children.append((child, parent))
+                    if child.type == "file_scoped_namespace_declaration":
+                        parent = _text(child.child_by_field_name("name"))
+                stack.extend(reversed(children))
+            else:
+                stack.extend((child, parent) for child in reversed(node.named_children))
 
 
 def _python_structure(content, mark, soft):
@@ -182,7 +252,7 @@ def chunk_file(path, content, size=65, overlap=12):
             anchors[row] = (kind, scope[:220])
 
     file = PurePosixPath(path)
-    ext = file.suffix.lower()
+    ext = ".C" if file.suffix == ".C" else file.suffix.lower()
     try:
         if ext == ".py":
             _python_structure(content, mark, soft)

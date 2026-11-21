@@ -7,7 +7,7 @@ from pathlib import PurePosixPath
 SOURCE_SUFFIXES = frozenset(
     """
 .py .pyi .js .jsx .mjs .cjs .ts .tsx .go .rs .java .rb .php .sh .bash .c .h
-.cc .cpp .hpp .cs .kt .kts .swift .scala .lua .pl .r .dart .ex .exs .vue .svelte
+.cc .cpp .cxx .hh .hpp .hxx .ipp .tpp .cs .kt .kts .swift .scala .lua .pl .r .dart .ex .exs .vue .svelte
 .css .scss .html .sql .ps1 .zsh .fish .m .mm
 """.split()
 )

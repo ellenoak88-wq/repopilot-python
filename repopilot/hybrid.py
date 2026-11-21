@@ -11,7 +11,7 @@ from pathlib import Path
 
 from typing import NotRequired, TypedDict
 
-from .chunking import CHUNKER_VERSION, search_text
+from .chunking import search_text
 from .completion import load_index
 from .serena_search import explicit_names, named_definitions, search_symbols, symbol_documents
 from .query_rewrite import rewrite_query
@@ -38,7 +38,8 @@ def chunk_key(chunk):
 
 
 def fingerprint(repo, chunks, model):
-    value = [CHUNKER_VERSION, repo["sha"], model, [[*chunk_key(c), search_text(c)] for c in chunks]]
+    # Preserve existing vectors when the exact chunk coordinates and embedding inputs match.
+    value = ["structure-v1", repo["sha"], model, [[*chunk_key(c), search_text(c)] for c in chunks]]
     return hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
 
 

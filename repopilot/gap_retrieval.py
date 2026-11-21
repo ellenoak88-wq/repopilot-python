@@ -47,7 +47,7 @@ def eligible(path, kind):
                 ".java",
                 ".sh",
                 ".c",
-                ".cpp",
+                ".cpp", ".cc", ".cxx", ".h", ".hh", ".hpp", ".hxx", ".ipp", ".tpp", ".cs",
             )
             and not test
         )
