@@ -290,10 +290,15 @@ class AutoWiki:
                 "currentVersion": repo["indexVersion"], "running": repo["id"] in self.workers,
                 "error": row["error"] if row else ""}
 
-    def hints(self, repo, question):
+    def hints(self, repo, question, *, evidence=False):
         view = self.view(repo)
         if view["version"] != repo["indexVersion"]:
             return []
+        if evidence:
+            from .wiki_evidence import fact_hints
+            facts = fact_hints(view["pages"], question, lambda p: self.store.file(repo["id"], p))
+            if facts:
+                return facts
         docs = [{"key": k, "path": p["title"], "text": " ".join(f["text"] for f in p["facts"])}
                 for k, p in view["pages"].items() if p["engine"]]
         return [{"title": d["path"], "paths": list(dict.fromkeys(s["path"] for s in view["pages"][d["key"]]["sources"]))}

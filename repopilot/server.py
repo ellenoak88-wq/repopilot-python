@@ -245,7 +245,7 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
             kwargs["continuation"] = handoff
         if retrieval_mode != "bm25":
             kwargs["gap_retriever"] = gap_retrieve
-        if hints := auto_wiki.hints(repo, question):
+        if hints := auto_wiki.hints(repo, question, evidence=os.getenv("REPOPILOT_WIKI_EVIDENCE", "0") == "1"):
             kwargs["wiki_hints"] = hints
         state["busy"] = True
 

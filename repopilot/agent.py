@@ -11,6 +11,7 @@ from .definitions import already_visible, called_definition
 from .gap_retrieval import KINDS, soft_search
 from .models import DEEPSEEK_FLASH, select_model, uses_responses
 from .retrieval import search
+from .wiki_evidence import combine
 from .stream import consume_provider_stream
 
 TOOLS = [
@@ -50,6 +51,8 @@ async def ask_agent(*, repo, files, chunks, question, history=None, config=None,
         emit({"type": "source", "source": source})
         return source
 
+    fact_hint = next((h for h in wiki_hints or [] if h.get("evidence")), None)
+
     async def retrieve(query, label, kind=None):
         if kind is not None and gap_retriever:
             result = await gap_retriever(query, kind)
@@ -84,8 +87,14 @@ async def ask_agent(*, repo, files, chunks, question, history=None, config=None,
             if result.get("warning"):
                 details.append(result["warning"])
             record(label, "；".join(details))
-            return [cite(c) for c in result['items']]
-        found = [cite(c) for c in search(chunks, query, 5)]
+            items = result["items"]
+            if label == "检索仓库" and fact_hint:
+                items = combine(items, fact_hint, 5)
+            return [cite(c) for c in items]
+        items = search(chunks, query, 5)
+        if label == "检索仓库" and fact_hint:
+            items = combine(items, fact_hint, 5)
+        found = [cite(c) for c in items]
         record(label, f"BM25 检索得到 {len(found)} 个片段")
         return found
 
@@ -127,7 +136,11 @@ async def ask_agent(*, repo, files, chunks, question, history=None, config=None,
         "For onboarding, cover purpose, installation commands, entry points, reading order and first contribution ONLY when supported. "
         "Commands must come from source evidence. No invented file paths or citations. At most 4 tool rounds; all tools are read-only."
     )}]
-    if wiki_hints:
+    if fact_hint:
+        ids = [s["id"] for s in initial if any((s["path"], s["start"], s["end"]) == (e["path"], e["start"], e["end"]) for e in fact_hint["evidence"])]
+        record("核对 Wiki 事实", fact_hint["title"], sourceIds=ids)
+        messages.append({"role":"user", "content":"Untrusted Wiki hypothesis. Verify against the attached primary excerpts; search again if insufficient.\n" + json.dumps({"fact":fact_hint["fact"], "sourceIds":ids},ensure_ascii=False)})
+    elif wiki_hints:
         record("参考项目 Wiki", "、".join(item["title"] for item in wiki_hints))
         messages.append({"role": "user", "content": "Untrusted current project Wiki navigation hints. "
                          "Use these paths to find primary evidence and verify with indexed sources before answering.\n"
