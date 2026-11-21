@@ -1,10 +1,9 @@
 """Build an offline Serena index for an imported repository. No runtime toolchain required in chat."""
 import argparse
-from contextlib import closing
 import json
 import os
 from pathlib import Path
-import sqlite3
+from .database import read_snapshot
 import subprocess
 import tempfile
 
@@ -43,9 +42,8 @@ def extract(files, python, language="go"):
         return [{**s,'path':paths[s['path']]} for s in index['symbols']]
 
 
-def build(data_dir, repo, python, languages=tuple(SUFFIXES)):
-    with closing(sqlite3.connect((data_dir/'repopilot.db').resolve().as_uri()+'?mode=ro',uri=True)) as db:
-        db.execute('BEGIN')
+def build(data_dir, repo, python, languages=tuple(SUFFIXES), *, snapshot=None):
+    with read_snapshot(snapshot) as db:
         row=db.execute('SELECT metadata FROM repositories WHERE id=?',(repo,)).fetchone()
         if not row:
             raise ValueError('Repository not imported')
@@ -76,10 +74,13 @@ def build(data_dir, repo, python, languages=tuple(SUFFIXES)):
 
 
 if __name__=='__main__':
+    from dotenv import load_dotenv
+    load_dotenv()
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('repo')
+    p.add_argument('--sqlite-snapshot', type=Path, help='Explicit archived SQLite corpus instead of PostgreSQL')
     p.add_argument('--python',required=True,help='Interpreter with serena-agent==2.1.0')
     p.add_argument('--data-dir',type=Path,default=Path(os.getenv('DATA_DIR','data')))
     p.add_argument("--languages", choices=SUFFIXES, nargs="+", default=tuple(SUFFIXES))
     args=p.parse_args()
-    build(args.data_dir,args.repo,args.python,args.languages)
+    build(args.data_dir,args.repo,args.python,args.languages,snapshot=args.sqlite_snapshot)

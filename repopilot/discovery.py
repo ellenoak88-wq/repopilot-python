@@ -116,8 +116,7 @@ class DiscoveryService:
     def __init__(self, store, *, transport=None, clock=time.time):
         self.store, self.transport, self.clock = store, transport, clock
         self.locks, self.attempts, self.failures = {}, {}, {}
-        store.db.execute("CREATE TABLE IF NOT EXISTS discovery_cache (key TEXT PRIMARY KEY, payload TEXT NOT NULL, fetched_at REAL NOT NULL)")
-        store.db.commit()
+        store.db.execute("CREATE TABLE IF NOT EXISTS discovery_cache (key TEXT PRIMARY KEY, payload TEXT NOT NULL, fetched_at DOUBLE PRECISION NOT NULL)")
 
     async def get(self, *, source="trending", language="", since="daily", topic="", refresh=False):
         if source not in ("trending", "popular") or language not in LANGUAGES or since not in ("daily", "weekly", "monthly") or topic not in TOPICS:
@@ -151,7 +150,7 @@ class DiscoveryService:
                     self.failures.pop(key, None)
                     payload["fetchedAt"] = datetime.fromtimestamp(stamp, timezone.utc).isoformat()
                     with self.store.db:
-                        self.store.db.execute("INSERT OR REPLACE INTO discovery_cache VALUES (?,?,?)", (key, json.dumps(payload), stamp))
+                        self.store.db.execute("INSERT INTO discovery_cache VALUES (?,?,?) ON CONFLICT(key) DO UPDATE SET payload=excluded.payload,fetched_at=excluded.fetched_at", (key, json.dumps(payload), stamp))
                     cached, age = False, 0
             if refresh and cooldown and not warning:
                 warning = "同一筛选条件每分钟最多刷新一次，当前显示缓存结果。"

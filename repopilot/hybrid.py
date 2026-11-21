@@ -4,9 +4,8 @@ import hashlib
 import json
 import math
 import os
-import sqlite3
+from .database import read_snapshot as snapshot_connection
 import uuid
-from contextlib import closing
 from pathlib import Path
 
 from typing import NotRequired, TypedDict
@@ -100,13 +99,14 @@ class HybridRetrieval:
         self.max_vectors = int(os.getenv("REPO_MAX_VECTOR_WINDOWS", MAX_VECTORS))
         if self.max_vectors < 1:
             raise ValueError("REPO_MAX_VECTOR_WINDOWS 必须为正整数。")
-        self.db_file = store.db.execute("PRAGMA database_list").fetchone()[2]
-        self.serena_dir = Path(serena_dir) if serena_dir is not None else (Path(self.db_file).parent if self.db_file else None)
+        self.db_file = store.filename
+        self.serena_dir = Path(serena_dir) if serena_dir is not None else store.data_dir
         with store.db:
-            store.db.execute("""CREATE TABLE IF NOT EXISTS vector_batches (
+            blob = "BYTEA" if store.postgres else "BLOB"
+            store.db.execute(f"""CREATE TABLE IF NOT EXISTS vector_batches (
                 repo TEXT NOT NULL, generation TEXT NOT NULL, seq INTEGER NOT NULL,
-                owners BLOB NOT NULL, vectors BLOB NOT NULL,
-                PRIMARY KEY(repo,generation,seq)) WITHOUT ROWID""")
+                owners {blob} NOT NULL, vectors {blob} NOT NULL,
+                PRIMARY KEY(repo,generation,seq))""")
             store.db.execute("""CREATE TABLE IF NOT EXISTS vector_indexes (
                 repo TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, model TEXT NOT NULL,
                 chunk_count INTEGER NOT NULL, vector_count INTEGER NOT NULL,
@@ -154,7 +154,7 @@ class HybridRetrieval:
                     raise ValueError("仓库索引已变化，请重新建立向量索引。")
                 payload = json.dumps(dict(generation=generation, dimension=dimension))
                 with self.store.db:
-                    self.store.db.execute("INSERT OR REPLACE INTO vector_indexes VALUES (?,?,?,?,?,?,?)",
+                    self.store.db.execute("INSERT INTO vector_indexes VALUES (?,?,?,?,?,?,?) ON CONFLICT(repo) DO UPDATE SET fingerprint=excluded.fingerprint,model=excluded.model,chunk_count=excluded.chunk_count,vector_count=excluded.vector_count,built_at=excluded.built_at,payload=excluded.payload",
                                           (repo_id, signature, self.embedder.identity, len(chunks), total, now(), payload))
                     self.store.db.execute("DELETE FROM vector_batches WHERE repo=? AND generation<>?", (repo_id, generation))
             except BaseException:
@@ -309,7 +309,8 @@ class HybridRetrieval:
             allowed_mask = np.zeros(len(chunks), dtype=bool)
             allowed_mask[list(allowed)] = True
             q = np.asarray(q, dtype=np.float32)
-            for owners, block in db.execute("SELECT owners,vectors FROM vector_batches WHERE repo=? AND generation=? ORDER BY seq",
+            scan = db.iter_batches if self.store.postgres else db.execute
+            for owners, block in scan("SELECT owners,vectors FROM vector_batches WHERE repo=? AND generation=? ORDER BY seq",
                                             (repo["id"], index["generation"])):
                 matrix = np.frombuffer(block, dtype="<f4").reshape(-1, len(q))
                 owner_ids = np.frombuffer(owners, dtype="<i4")
@@ -319,9 +320,8 @@ class HybridRetrieval:
             return sorted(((i, float(best[i])) for i in allowed if best[i] > 0), key=lambda pair: (-pair[1], pair[0]))
 
         def read_snapshot():
-            with closing(sqlite3.connect(Path(self.db_file).as_uri() + "?mode=ro", uri=True)) as db:
-                db.execute("BEGIN")
+            with snapshot_connection(self.db_file) as db:
                 return read(db)
 
-        ranked = await asyncio.to_thread(read_snapshot) if self.db_file else read(self.store.db)
+        ranked = await asyncio.to_thread(read_snapshot) if self.store.postgres or self.db_file else read(self.store.db)
         return [{**chunks[i], "score": score} for i, score in ranked[:limit]]

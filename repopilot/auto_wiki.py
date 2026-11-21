@@ -59,13 +59,13 @@ class AutoWiki:
         self.store, self.author, self.config = store, author, config
         self.workers = {}
         self.limit = asyncio.Semaphore(1)
-        self.store.db.executescript("""
+        self.store.db.executescript(f"""
             CREATE TABLE IF NOT EXISTS wiki_editions (
                 repo TEXT PRIMARY KEY, version TEXT, engine TEXT, generation INTEGER, dirty INTEGER,
-                pages TEXT, published_version TEXT, error TEXT, retry_at REAL
+                pages TEXT, published_version TEXT, error TEXT, retry_at DOUBLE PRECISION
             );
             CREATE TABLE IF NOT EXISTS wiki_focus (
-                repo TEXT, path TEXT, start INTEGER, PRIMARY KEY(repo,path,start)
+                repo TEXT, path TEXT, start INTEGER{store.order_column}, PRIMARY KEY(repo,path,start)
             );
         """)
 
@@ -79,7 +79,7 @@ class AutoWiki:
             if row is None:
                 db.execute("INSERT INTO wiki_editions VALUES (?,?,?,0,1,'{}','','',0)", (rid, version, engine))
                 # Upgrade existing projects using only source locations from recent saved turns.
-                old = db.execute("""SELECT json_extract(payload,'$.sources') FROM chats
+                old = db.execute(f"""SELECT {self.store.field('payload','sources')} FROM chats
                                     WHERE repo=? ORDER BY id DESC LIMIT 30""", (rid,))
                 sources = [s for r in reversed(old.fetchall()) for s in json.loads(r[0] or "[]")] + list(sources)
             points = []
@@ -92,9 +92,8 @@ class AutoWiki:
                 end = source.get("end", start)
                 end = min(end, start + 99) if type(end) is int and end >= start else start
                 points.extend((rid, source["path"], line) for line in reversed(range(start, end + 1, 28)))
-            before = db.total_changes
-            db.executemany("INSERT OR IGNORE INTO wiki_focus VALUES (?,?,?)", points)
-            changed = db.total_changes != before or not row or (version, engine) != (row["version"], row["engine"])
+            inserted = db.executemany("INSERT INTO wiki_focus(repo,path,start) VALUES (?,?,?) ON CONFLICT DO NOTHING", points).rowcount if points else 0
+            changed = inserted > 0 or not row or (version, engine) != (row["version"], row["engine"])
             if changed:
                 db.execute("UPDATE wiki_editions SET dirty=1,generation=generation+1,version=?,engine=?,retry_at=0 WHERE repo=?",
                            (version, engine, rid))

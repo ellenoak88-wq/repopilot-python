@@ -106,7 +106,6 @@ class ChecklistService:
     def __init__(self, store):
         self.store = store
         self.store.db.execute("CREATE TABLE IF NOT EXISTS checklists (repo TEXT PRIMARY KEY, payload TEXT NOT NULL)")
-        self.store.db.commit()
 
     def _read(self, repo):
         row = self.store.db.execute("SELECT payload FROM checklists WHERE repo=?", (repo,)).fetchone()
@@ -141,7 +140,7 @@ class ChecklistService:
             plan = {"id": str(uuid.uuid4()), "repo": repo["id"], "sha": repo["sha"], "indexSignature": signature,
                     "revision": 1, "createdAt": now(), "updatedAt": now(), "tasks": tasks, "gaps": gaps,
                     "partial": repo.get("partial", False), "fileCount": len(files), "method": "evidence"}
-            self.store.db.execute("INSERT OR REPLACE INTO checklists VALUES (?,?)", (repo["id"], json.dumps(plan, ensure_ascii=False)))
+            self.store.db.execute("INSERT INTO checklists VALUES (?,?) ON CONFLICT(repo) DO UPDATE SET payload=excluded.payload", (repo["id"], json.dumps(plan, ensure_ascii=False)))
         return self.view(repo)
 
     def update(self, repo, body):

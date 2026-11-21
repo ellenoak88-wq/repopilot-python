@@ -1,5 +1,5 @@
 """Repository grouping and sidebar preferences."""
-import sqlite3
+from .database import INTEGRITY_ERRORS
 import uuid
 
 from .store import now
@@ -12,10 +12,10 @@ class SectionConflict(ValueError):
 class SectionService:
     def __init__(self, store):
         self.store = store
-        store.db.executescript('''
+        store.db.executescript(f'''
             CREATE TABLE IF NOT EXISTS project_sections (
                 id TEXT PRIMARY KEY, name TEXT NOT NULL, name_key TEXT UNIQUE NOT NULL,
-                revision INTEGER NOT NULL, created_at TEXT NOT NULL);
+                revision INTEGER NOT NULL, created_at TEXT NOT NULL{store.order_column});
             CREATE TABLE IF NOT EXISTS repo_sections (repo TEXT PRIMARY KEY, section_id TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS repo_preferences (repo TEXT PRIMARY KEY, pinned INTEGER NOT NULL DEFAULT 0);
             CREATE INDEX IF NOT EXISTS repo_sections_group_idx ON repo_sections(section_id);
@@ -55,14 +55,14 @@ class SectionService:
                 raise SectionConflict('项目索引已变化，请刷新后重新确认删除。')
             for table in ('files','chats','sessions','repo_sections','repo_preferences','checklists','vector_indexes','vector_batches',
                           'wiki_entries','wiki_pages','wiki_editions','wiki_focus'):
-                if self.store._one("SELECT name FROM sqlite_master WHERE type='table' AND name=?",(table,)):
+                if self.store.has_table(table):
                     self.store.db.execute(f'DELETE FROM {table} WHERE repo=?',(repo['id'],))
             self.store.db.execute('DELETE FROM repositories WHERE id=?',(repo['id'],))
         return {'deleted':repo['id']}
 
     def list(self):
         return [dict(r) for r in self.store.db.execute('''SELECT s.id,s.name,s.revision,s.created_at,
-            (SELECT COUNT(*) FROM repo_sections r WHERE r.section_id=s.id) AS repoCount
+            (SELECT COUNT(*) FROM repo_sections r WHERE r.section_id=s.id) AS "repoCount"
             FROM project_sections s ORDER BY s.created_at,s.rowid''')]
 
     def _name(self, name):
@@ -76,7 +76,7 @@ class SectionService:
         try:
             with self.store.db:
                 self.store.db.execute('INSERT INTO project_sections VALUES (?,?,?,?,?)', (key,name,name.casefold(),1,now()))
-        except sqlite3.IntegrityError as exc:
+        except INTEGRITY_ERRORS as exc:
             raise SectionConflict('已有同名分区，请使用其他名称。') from exc
         return self.get(key)
 
@@ -93,7 +93,7 @@ class SectionService:
                 item = self._expect(body)
                 self.store.db.execute('UPDATE project_sections SET name=?,name_key=?,revision=revision+1 WHERE id=?',
                                       (name,name.casefold(),item['id']))
-        except sqlite3.IntegrityError as exc:
+        except INTEGRITY_ERRORS as exc:
             raise SectionConflict('已有同名分区，请使用其他名称。') from exc
         return self.get(item['id'])
 

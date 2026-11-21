@@ -14,8 +14,8 @@ ROOT = Path(__file__).resolve().parent.parent
 
 class Evaluation:
     def __init__(self, store):
-        filename = store.db.execute("PRAGMA database_list").fetchone()[2]
-        self.db = Path(filename) if filename else None
+        self.data_dir = store.data_dir
+        self.filename = store.filename
         folder = Path(os.environ.get("REPOPILOT_EVAL_DIR") or ROOT / "eval")
         self.snapshot = {}
         self.digest = None
@@ -32,15 +32,15 @@ class Evaluation:
     def report(self, split):
         if split not in ("dev", "test"):
             raise ValueError("评测划分必须为 dev 或 test。")
-        if not self.db:
+        if self.data_dir is None:
             raise ValueError("评测需要持久化项目数据库。")
-        return self.db.parent / "evaluations" / f"loopforge-{split}-compare.json"
+        return self.data_dir / "evaluations" / f"loopforge-{split}-compare.json"
 
     def supports(self, repo):
         return repo["id"] == self.snapshot.get("repo")
 
     def has_report(self, split):
-        if not self.db:
+        if self.data_dir is None:
             return False
         try:
             saved = json.loads(self.report(split).read_text(encoding="utf-8"))
@@ -73,7 +73,7 @@ class Evaluation:
         process = None
         try:
             process = await asyncio.create_subprocess_exec(
-                sys.executable, "-m", "eval.run_loopforge", "--db", str(self.db), "--mode", "compare",
+                sys.executable, "-m", "eval.run_loopforge", *(["--db", str(self.filename)] if self.filename else []), "--mode", "compare",
                 "--split", job["split"], "--output", str(output), cwd=ROOT,
                 env={**os.environ, "PYTHONIOENCODING":"utf-8"},
                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)

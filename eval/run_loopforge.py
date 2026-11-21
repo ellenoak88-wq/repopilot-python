@@ -17,6 +17,8 @@ from repopilot.chunking import CHUNKER_VERSION
 from repopilot.embeddings import make_embedder
 from repopilot.hybrid import HybridRetrieval
 from repopilot.store import Store
+from repopilot.database import read_snapshot
+from repopilot.export_corpus import copy_postgres_corpus
 
 
 HERE = Path(__file__).resolve().parent
@@ -181,10 +183,10 @@ def write_report(path, report):
 
 async def run(args):
     snapshot, cases, digest = read_dataset()
-    src = args.db.resolve()
+    src = args.db.resolve() if args.db else None
+    data_dir = src.parent if src else Path(os.getenv("DATA_DIR", "data"))
     if args.mode == "validate":
-        with closing(sqlite3.connect(src.as_uri() + "?mode=ro", uri=True)) as db:
-            db.execute("BEGIN")
+        with read_snapshot(src) as db:
             validate(db, snapshot, cases)
         print(f"Validated {len(cases)} questions at {snapshot['repo_sha']}", flush=True)
         return
@@ -192,9 +194,12 @@ async def run(args):
     with tempfile.TemporaryDirectory() as tmp:
         store = Store(Path(tmp) / "corpus.db")
         try:
-            retriever = HybridRetrieval(store, make_embedder(src.parent), serena_dir=src.parent)
+            retriever = HybridRetrieval(store, make_embedder(data_dir), serena_dir=data_dir)
             with closing(sqlite3.connect((Path(tmp) / "corpus.db").as_uri(), uri=True)) as dest:
-                copy_corpus(dest, src, snapshot["repo"], "hybrid" in modes)
+                if src:
+                    copy_corpus(dest, src, snapshot["repo"], "hybrid" in modes)
+                else:
+                    copy_postgres_corpus(dest, snapshot["repo"], "hybrid" in modes)
             validate(store.db, snapshot, cases)
             if "hybrid" in modes and retriever.status(store.get(snapshot["repo"]))["state"] != "ready":
                 raise ValueError("向量索引尚未就绪，请先完成构建。")
@@ -205,15 +210,17 @@ async def run(args):
               if args.mode == "compare" else results[0])
     report.update(scoringVersion=3, cutoffs=list(CUTOFFS), chunkerVersion=CHUNKER_VERSION, datasetSha256=digest, completedAt=datetime.now(timezone.utc).isoformat(),
                   embeddingModel=retriever.embedder.identity if "hybrid" in modes else None)
-    output = args.output or src.parent / "evaluations" / f"loopforge-{args.split}-{args.mode}.json"
+    output = args.output or data_dir / "evaluations" / f"loopforge-{args.split}-{args.mode}.json"
     write_report(output, report)
     print(json.dumps({r["mode"]: r["metrics"] for r in results}), flush=True)
     print(f"报告已保存：{output}", flush=True)
 
 
 def main():
+    from dotenv import load_dotenv
+    load_dotenv()
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--db", type=Path, default=Path("data/repopilot.db"))
+    parser.add_argument("--db", type=Path, help="Explicit archived SQLite corpus; default: live PostgreSQL")
     parser.add_argument("--mode", choices=("validate", "bm25", "hybrid", "compare"), default="validate")
     parser.add_argument("--split", choices=("dev", "test"), default="dev")
     parser.add_argument("--output", type=Path)

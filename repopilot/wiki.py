@@ -1,7 +1,7 @@
 """Repository-scoped topic pages built from immutable answer and evidence snapshots."""
 import hashlib
 import json
-import sqlite3
+from .database import INTEGRITY_ERRORS
 import uuid
 
 from .store import now
@@ -14,10 +14,10 @@ class WikiConflict(ValueError):
 class Wiki:
     def __init__(self, store):
         self.store = store
-        store.db.executescript("""
+        store.db.executescript(f"""
             CREATE TABLE IF NOT EXISTS wiki_pages (
                 id TEXT PRIMARY KEY, repo TEXT NOT NULL, title TEXT NOT NULL,
-                title_key TEXT NOT NULL, revision INTEGER NOT NULL, updated_at TEXT NOT NULL,
+                title_key TEXT NOT NULL, revision INTEGER NOT NULL, updated_at TEXT NOT NULL{store.order_column},
                 UNIQUE(repo, title_key)
             );
             CREATE TABLE IF NOT EXISTS wiki_entries (
@@ -29,7 +29,7 @@ class Wiki:
 
     def pages(self, repo):
         return [dict(row) for row in self.store.db.execute("""
-            SELECT id, title, revision, updated_at AS updatedAt FROM wiki_pages
+            SELECT id, title, revision, updated_at AS "updatedAt" FROM wiki_pages
             WHERE repo=? ORDER BY updated_at DESC, rowid DESC
         """, (repo,))]
 
@@ -37,7 +37,7 @@ class Wiki:
         if not isinstance(page_id, str):
             raise ValueError("请选择专题页。")
         page = self.store._one("""
-            SELECT id, title, revision, updated_at AS updatedAt FROM wiki_pages WHERE repo=? AND id=?
+            SELECT id, title, revision, updated_at AS "updatedAt" FROM wiki_pages WHERE repo=? AND id=?
         """, (repo, page_id))
         if not page:
             raise ValueError("该项目中找不到此专题页。")
@@ -45,8 +45,8 @@ class Wiki:
 
     def detail(self, repo, page_id):
         page = self._page(repo["id"], page_id)
-        entries = self.store.db.execute("""
-            SELECT json_remove(snapshot,'$.memoriesUsed') FROM wiki_entries WHERE page_id=? AND repo=? ORDER BY revision
+        entries = self.store.db.execute(f"""
+            SELECT {self.store.without('snapshot','memoriesUsed')} FROM wiki_entries WHERE page_id=? AND repo=? ORDER BY revision
         """, (page_id, repo["id"]))
         return {**page, "entries": [json.loads(row[0]) for row in entries],
                 "currentIndexVersion": repo["indexVersion"]}
@@ -110,7 +110,7 @@ class Wiki:
                 try:
                     db.execute("INSERT INTO wiki_pages VALUES (?,?,?,?,?,?)",
                                (page_id, repo["id"], title, title.casefold(), revision, stamp))
-                except sqlite3.IntegrityError as exc:
+                except INTEGRITY_ERRORS as exc:
                     raise WikiConflict("项目中已有同名专题，请选择已有专题合并。") from exc
             db.execute("INSERT INTO wiki_entries VALUES (?,?,?,?,?)",
                        (repo["id"], page_id, revision, draft["originKey"], json.dumps(draft, ensure_ascii=False)))

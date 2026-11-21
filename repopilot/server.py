@@ -101,7 +101,7 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
                wiki_author=write_articles, compaction_transport=None):
     port = port or int(os.getenv("PORT", "3211"))
     owned_store = store is None
-    store = store or Store(Path(os.getenv("DATA_DIR", str(ROOT / "data"))) / "repopilot.db")
+    store = store or Store()
     checklists = ChecklistService(store)
     wiki = Wiki(store)
     auto_wiki = AutoWiki(store, author=wiki_author)
@@ -115,8 +115,8 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
 
     @asynccontextmanager
     async def lifespan(app):
-        for row in store.db.execute("SELECT repo FROM wiki_editions WHERE dirty=1").fetchall():
-            repo = store.get(row["repo"])
+        for repo_id, in store.db.execute("SELECT repo FROM wiki_editions WHERE dirty=1").fetchall():
+            repo = store.get(repo_id)
             if repo:
                 auto_wiki.request(repo)
         yield
@@ -328,6 +328,7 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
             media = "text/javascript" if name.endswith(".js") else "text/css" if name.endswith(".css") else "text/plain" if name.endswith(".txt") else "text/html"
             return FileResponse(ROOT / "public" / name, media_type=media)
         if path == "/api/health":
+            store.db.execute("SELECT 1").fetchone()
             return {"status": "ok"}
         if path == "/api/status":
             cfg = model_config()
