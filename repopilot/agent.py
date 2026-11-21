@@ -80,7 +80,7 @@ async def ask_agent(*, repo, files, chunks, question, history=None, config=None,
             if "candidateCount" in result:
                 details.append(f"融合后有 {result['candidateCount']} 个候选，取前 {len(result['items'])} 个片段")
             if result.get("serenaAddedLines"):
-                details.append(f"Serena 补全已定位的 Go 函数：增加 {result['serenaAddedLines']} 行")
+                details.append(f"Serena 补全已定位的函数：增加 {result['serenaAddedLines']} 行")
             if result.get("warning"):
                 details.append(result["warning"])
             record(label, "；".join(details))

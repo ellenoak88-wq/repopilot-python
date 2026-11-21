@@ -1,9 +1,11 @@
-"""Complete partial Go functions after ranking, using a source-versioned Serena index."""
+"""Complete partial functions after ranking, using a source-versioned Serena index."""
 import json
 from collections import defaultdict
 from functools import lru_cache
 from pathlib import Path
 import re
+
+from .serena_languages import SUFFIXES, index_path
 
 EXTRA_PER_HIT = 24
 EXTRA_PER_SEARCH = 40
@@ -18,23 +20,32 @@ def group_symbols(symbols):
     return dict(groups)
 
 
-@lru_cache(maxsize=4)
-def _read(path, stamp):
-    data = json.loads(path.read_bytes())
-    if data['schema'] != SCHEMA or data['indexVersion'] != path.stem:
-        raise ValueError('Serena index version mismatch')
-    return group_symbols(data['symbols'])
+@lru_cache(maxsize=8)
+def _merged(version, stamps):
+    result = {}
+    for path, language, _mtime, _size in stamps:
+        try:
+            data = json.loads(path.read_bytes())
+            if data["schema"] == SCHEMA and data["indexVersion"] == version:
+                groups = group_symbols(data["symbols"])
+                result.update((p, spans) for p, spans in groups.items() if Path(p).suffix.lower() in SUFFIXES[language])
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+    return result
 
 
 def load_index(data_dir, version):
-    if not re.fullmatch('[a-f0-9]{64}', version or ''):
+    if not re.fullmatch("[a-f0-9]{64}", version or ""):
         return {}
-    path = Path(data_dir)/'serena'/f'{version}.json'
-    try:
-        stat = path.stat()
-        return _read(path, (stat.st_mtime_ns, stat.st_size))
-    except (OSError, ValueError, KeyError, TypeError):
-        return {}
+    stamps = []
+    for language in SUFFIXES:
+        path = index_path(Path(data_dir)/"serena", version, language)
+        try:
+            stat = path.stat()
+        except OSError:
+            continue
+        stamps.append((path, language, stat.st_mtime_ns, stat.st_size))
+    return _merged(version, tuple(stamps))
 
 
 def complete(items, sources, symbols, budget=EXTRA_PER_SEARCH):
@@ -43,7 +54,7 @@ def complete(items, sources, symbols, budget=EXTRA_PER_SEARCH):
     used = 0
     for j,c in enumerate(items[:5]):
         p,lo,hi = c['path'],c['start'],c['end']
-        if not p.endswith('.go') or p not in symbols or p not in sources:
+        if p not in symbols or p not in sources:
             continue
         options = []
         for a,b,name in symbols[p]:

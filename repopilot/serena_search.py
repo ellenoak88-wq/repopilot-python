@@ -1,10 +1,12 @@
-"""Retrieve complete Go declarations from the Serena index bound to the repository snapshot."""
+"""Retrieve complete callable declarations from the Serena index bound to the repository snapshot."""
 import re
 
 from .retrieval import search
-from .routing import ERROR, QUOTED, TOKEN
+from .routing import ERROR, QUOTED
 
-IDENTIFIER = re.compile(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*", re.ASCII)
+# Keep paths as whole tokens so an embedded function name does not trigger a definition lookup.
+SYMBOL_TOKEN = re.compile(r"[A-Za-z_0-9.$/#\\-]*[A-Za-z_0-9$][A-Za-z_0-9.$/#\\-]*")
+IDENTIFIER = re.compile(r"#?[A-Za-z_$][\w$]*(?:\.#?[A-Za-z_$][\w$]*)*", re.ASCII)
 CALLABLE_PREFIX = re.compile(r"(?:函数(?:名)?|方法(?:名)?|调用|\b(?:func|function|method|call))\s*[:：]?\s*$", re.I)
 CALLABLE_SUFFIX = re.compile(
     r"\s*(?:[（(]|(?:这个|这个库的)?(?:函数|方法)|(?:在哪里|在哪|如何|怎么)?定义|"
@@ -19,10 +21,10 @@ def symbol_documents(files, symbols):
     docs = []
     for file in files:
         path = file["path"]
-        if path not in symbols or not path.endswith(".go"):
+        if path not in symbols:
             continue
         lines = file["content"].split("\n")
-        package = PACKAGE.search(file["content"])
+        package = PACKAGE.search(file["content"]) if path.endswith(".go") else None
         for start, end, name in sorted(symbols[path]):
             if 1 <= start <= end <= len(lines):
                 docs.append(dict(path=path, start=start, end=end, scope=name, kind="function",
@@ -37,7 +39,7 @@ def explicit_names(query):
     prose = [m.span(1) for m in ERROR.finditer(query)]
     prose.extend(m.span(1) for m in QUOTED.finditer(query)
                  if not IDENTIFIER.fullmatch(m[1].removesuffix("()")))
-    for token in TOKEN.finditer(query):
+    for token in SYMBOL_TOKEN.finditer(query):
         name = token[0].rstrip(".")
         if not IDENTIFIER.fullmatch(name) or any(a <= token.start() < b for a, b in prose):
             continue
@@ -53,7 +55,7 @@ def explicit_names(query):
 
 
 def named_definitions(docs, names, limit):
-    """Qualifiers must agree with the indexed Go package or method receiver."""
+    """Match full symbol scopes, also accepting Go package and receiver qualifiers."""
     hits = []
     leaves = {name.rsplit(".", 1)[-1] for name in names}
     for doc in docs:

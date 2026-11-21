@@ -9,7 +9,7 @@
 - 每个专题每批选取最多五段当前源码。后台先用模型编写，再单独调用一次模型按原文复核。证据相同会复用结果，发生变化的专题会重新编写。此前已收录且仍能逐字核对的其他片段可继续保留。生成与复核会使用模型额度，未配置密钥时提供本地源码导览。模型失败后两分钟再次打开项目可重试。旧手动专题仍在「项目 Wiki」中单独可读。
 
 - 按固定 commit 导入公开 GitHub 仓库，优先 README、入口代码和贡献指南；默认最多 1,000 个文本文件、合计 50 MB，每个不超过 80 KB；数量可配置至 5,000 个，显示部分索引提示。
-- 按问题路由时，行为描述、路径、配置键和报错在源码中使用 grep。当前问题明确点名函数或方法且当前快照的 Go 符号索引有同名声明时，优先返回 Serena 定位的定义，并保留 grep 找到的调用点和其他源码片段。README.md 只走向量，配置和其他文档走 BM25 和向量，有明确字面线索时也走 grep。结果按 RRF 融合顺序返回，点名且匹配的 Go 定义优先。聊天支持任选按问题路由（默认）或向量 2:1 加权融合作为首轮。两者的 search_code 补搜都可按缺失证据选择文件类型，使用全库 BM25、1.15 倍类型软加权和最多两个点名文件槽位，返回最多八条；纯 BM25 模式继续使用关键词检索。最多 4 轮只读工具调用。参见 [第五轮扩展说明](docs/upgrade-05.md)。
+- 按问题路由时，行为描述、路径、配置键和报错在源码中使用 grep。当前问题明确点名函数或方法且当前快照的符号索引有同名声明时，优先返回 Serena 定位的定义，并保留 grep 找到的调用点和其他源码片段。README.md 只走向量，配置和其他文档走 BM25 和向量，有明确字面线索时也走 grep。结果按 RRF 融合顺序返回，点名且匹配的函数或方法定义优先。聊天支持任选按问题路由（默认）或向量 2:1 加权融合作为首轮。两者的 search_code 补搜都可按缺失证据选择文件类型，使用全库 BM25、1.15 倍类型软加权和最多两个点名文件槽位，返回最多八条；纯 BM25 模式继续使用关键词检索。最多 4 轮只读工具调用。参见 [第五轮扩展说明](docs/upgrade-05.md)。
 - 默认混合检索会保留原问题并为常见中文概念补充英文检索词；指代明确的追问可带上同会话上一问。聊天首轮从融合结果取最多 5 个片段，执行记录显示实际检索方式和候选数。向量不可用时继续融合其余可用通道。规则重排器保留在离线对照实验中。
 - Responses / Chat Completions 兼容接口，真实 SSE 流式输出、停止生成、引用核验与安全 Markdown 渲染。
 - 内置 GPT-6.2 Sol、GPT-6.2 Astra、DeepSeek V4.1 Flash 和旧版 GPT 预设，支持思考强度、模型发现及手动输入。账号可用性由服务商决定。
@@ -94,11 +94,15 @@ Go、Python、JS/TS 等代码按类型、函数、方法或测试用例切片。
 
 ## 聊天中补全已定位的 Go 函数
 
-按问题路由的源码召回和聊天里的函数边界补全共用同一份快照符号索引。当排名前五的某个代码片段只覆盖 Go 函数或方法的一部分时，RepoPilot 可按 Serena 的声明边界补齐源码。保留原行区间与顺序，单条最多新增 24 行，一次检索最多新增 40 行；超过预算或 9,000 字符引用上限则跳过。聊天轨迹显示实际新增行数。
+按问题路由的源码召回和聊天里的函数边界补全共用同一份快照符号索引。当排名前五的某个代码片段只覆盖已索引的 Go、Python、JavaScript 或 TypeScript 函数或方法的一部分时，RepoPilot 可按 Serena 的声明边界补齐源码。保留原行区间与顺序，单条最多新增 24 行，一次检索最多新增 40 行；超过预算或 9,000 字符引用上限则跳过。聊天轨迹显示实际新增行数。
 
-符号索引绑定已经导入的仓库快照。主服务（包括 Docker）只读数据目录中的索引，无需安装 Serena 和 Go。新仓库或同步到新快照后，在可运行 Go、gopls v0.20.0 和独立 serena-agent==2.1.0 的主机上生成一次；未建立匹配索引时仍可正常聊天。若容器更改了数据挂载目录，请将同一目录传给 --data-dir。项目当前 Windows 环境示例：
+符号索引绑定已经导入的仓库快照。主服务和 Docker 直接读取数据目录中的索引。首次导入或同步到新快照后，可用独立的 serena-agent==2.1.0 环境生成符号索引。Go 使用 Go 与 gopls，Python 使用 Pyright（需要 uv/uvx），JavaScript、JSX、TypeScript 和 TSX 共用 TypeScript 语言服务器（需要 Node.js 与 npm）。索引按语言独立发布，已有 Go 索引可直接复用。缺少适配的索引时，默认源码查询继续走 grep。若容器更改了数据挂载目录，请将同一目录传给 --data-dir。项目当前 Windows 环境示例：
 
 ```powershell
 $env:PATH = "$(Resolve-Path work/serena-go);$(Resolve-Path work/serena-go/go/bin);$env:PATH"
 .\.venv\Scripts\python.exe -m repopilot.serena_index Tencent/LoopForge --python work/serena-env/Scripts/python.exe --data-dir data
+# 只更新 Python 和 JS/TS，保留当前 Go 索引
+.\.venv\Scripts\python.exe -m repopilot.serena_index Tencent/LoopForge --python work/serena-env/Scripts/python.exe --languages python typescript
 ```
+
+单文件声明和方法边界可以从现有导入快照提取。Rust 的 Cargo 功能与宏展开、Java 的模块与类路径、C/C++ 的头文件与编译宏、C# 的项目引用都依赖额外构建上下文。这几种语言本轮使用 Tree-sitter 切片和现有源码检索。语言服务器能力见 [Serena 官方说明](https://oraios.github.io/serena/01-about/020_programming-languages.html)。
