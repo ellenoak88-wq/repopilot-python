@@ -1,17 +1,17 @@
-<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>案例回放 · RepoPilot</title><link rel="stylesheet" href="replays.css"></head><body><main><a href="/">← 返回 RepoPilot</a><header><small>RepoPilot / 案例回放</small><h1>从问题到源码证据</h1><p>Tencent/LoopForge 的三次历史运行。无需密钥，不会发送新请求给模型。</p></header><nav aria-label="选择案例"><a href="#case1">01　首轮即可作答</a><a href="#case2">02　补搜找回证据</a><a href="#case3">03　引用正确，解释仍有错</a></nav><article id="case1"><small>案例 01　/　首轮即可作答</small><h2>Runner 写入工作区输入前会先加锁吗？函数返回时会释放吗？</h2><p class="note"><b>复盘</b>　冻结候选实验：问题只问加锁和释放的时机，调用点已经足够，本次没有补搜。</p><h3>原始回答</h3><div class="answer">是，**写入工作区输入前会先加锁**，而且**函数返回时会释放锁**。
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="icon" href="data:,"><title>案例回放 · RepoPilot</title><link rel="stylesheet" href="replays.css"></head><body><main><a href="/">← 返回 RepoPilot</a><header><small>RepoPilot / 案例回放</small><h1>从问题到源码证据</h1><p>Tencent/LoopForge 的三次历史运行。无需密钥，不会发送新请求给模型。</p></header><nav aria-label="选择案例"><a href="#case1">01　首轮即可作答</a><a href="#case2">02　补搜找回证据</a><a href="#case3">03　引用正确，解释仍有错</a></nav><article id="case1"><small>案例 01　/　首轮即可作答</small><h2>Runner 写入工作区输入前会先加锁吗？函数返回时会释放吗？</h2><p class="note"><b>复盘</b>　冻结候选实验：问题只问加锁和释放的时机，调用点已经足够，本次没有补搜。回答机制正确，但 S1 被写成普通代码文本，没有生成有效引用。</p><h3>原始回答</h3><div class="answer">是，<strong>写入工作区输入前会先加锁</strong>，而且<strong>函数返回时会释放锁</strong>。
 
-依据是 `prepareInvocationWorkspace` 的实现：
+依据是 <code>prepareInvocationWorkspace</code> 的实现：
 
-- 先调用 `lockInvocationWorkspace(workspace)` 获取一个 `unlock` 函数；
-- 紧接着 `defer unlock()`，所以无论后面正常返回还是中途出错，退出该函数时都会执行解锁；
-- 之后才执行恢复产物、清理 gate result、写入输入文件等操作。`S1`
+- 先调用 <code>lockInvocationWorkspace(workspace)</code> 获取一个 <code>unlock</code> 函数；
+- 紧接着 <code>defer unlock()</code>，所以无论后面正常返回还是中途出错，退出该函数时都会执行解锁；
+- 之后才执行恢复产物、清理 gate result、写入输入文件等操作。<code>S1</code>
 
-&gt; `unlock := lockInvocationWorkspace(workspace)`  
-&gt; `defer unlock()`  
-&gt; `...`  
-&gt; `for _, input := range inv.Inputs { ... writeInputFile(workspace, input) ... }` `S1`
+&gt; <code>unlock := lockInvocationWorkspace(workspace)</code>  
+&gt; <code>defer unlock()</code>  
+&gt; <code>...</code>  
+&gt; <code>for _, input := range inv.Inputs { ... writeInputFile(workspace, input) ... }</code> <code>S1</code>
 
-所以就这个函数而言，机制很明确：**先锁，再写；函数结束时自动解锁**。
+所以就这个函数而言，机制很明确：<strong>先锁，再写；函数结束时自动解锁</strong>。
 
 提示：此回答未提供有效的逐项引用，请结合下方检索证据核对。</div><details><summary>执行过程 · gpt-5.4-mini · frozen-sufficient</summary><ol><li>检索仓库 · BM25 检索得到 5 个片段</li><li>模型分析 · 第 1 轮</li><li>完成回答 · 5 个可追溯来源</li></ol></details><h3>模型看到的片段 · 5</h3><details id="case1-S1"><summary>S1 · internal/runner/outputs.go:17–46</summary><a href="https://github.com/Tencent/LoopForge/blob/e89cda9804643d3631e77652d1bca47a079adb69/internal/runner/outputs.go#L17-L46">查看该提交的原文 ↗</a><pre><code>// prepareInvocationWorkspace writes the upstream inputs the control plane
 // resolved for this node and removes a gate result left by an earlier
@@ -155,11 +155,11 @@ Docker 与 bwrap 下两种模式的 CLI 都在 `&lt;会话根&gt;/ws` 运行（�
 用户可在「高级设置 → 显示运行环境选择」中为会话指定环境。会话 `sandboxProfileId` 非空时，它优先于 Main Bot 的选择，工具描述也会告诉 Main Bot 不要再选。
 
 项目会话在入口统一校验项目访问权限。所有具备访问权限的成员（包括 viewer）都拥有同一会话的完整操作权限，可以继续讨论、编辑用户消息、停止任意成员发起的回复、选择运行环境、使用工作区和浏览器工具，以及归档或删除普通项目会话。内部不再按会话创建者、本轮发起人或项目编辑角色二次限制。会话的存储归属保持稳定，工作区绑定和历史对所有参与者一致；模型调用、Git 推送与 PR 仍使用**当前这一轮发言人**的个人凭据。
-</code></pre></details></article><article id="case2"><small>案例 02　/　补搜找回证据</small><h2>我填了一个大于 65535 的 HTTP 端口，哪里会拒绝启动，有没有测试覆盖？</h2><p class="note"><b>复盘</b>　首轮缺少校验和测试。补搜后，S6 给出端口上限，S7 给出 65536 的测试。</p><h3>原始回答</h3><div class="answer">会拒绝启动的位置是 `internal/config/endpoints.go` 里的 `httpPortFromEnv()`：它读取 `AGENTFLOW_HTTP_PORT`，并在 `n &lt; 1 || n &gt; 65535` 时直接返回 `invalid AGENTFLOW_HTTP_PORT ...` 错误；这就是端口大于 65535 被拒绝的机制。<a href="#case2-S6">[S6]</a>
+</code></pre></details></article><article id="case2"><small>案例 02　/　补搜找回证据</small><h2>我填了一个大于 65535 的 HTTP 端口，哪里会拒绝启动，有没有测试覆盖？</h2><p class="note"><b>复盘</b>　首轮缺少校验和测试。补搜后，S6 给出端口上限，S7 给出 65536 的测试。</p><h3>原始回答</h3><div class="answer">会拒绝启动的位置是 <code>internal/config/endpoints.go</code> 里的 <code>httpPortFromEnv()</code>：它读取 <code>AGENTFLOW_HTTP_PORT</code>，并在 <code>n &lt; 1 || n &gt; 65535</code> 时直接返回 <code>invalid AGENTFLOW_HTTP_PORT ...</code> 错误；这就是端口大于 65535 被拒绝的机制。<a href="#case2-S6">[S6]</a>
 
-有测试覆盖，而且是单元测试覆盖：`internal/config/endpoints_env_test.go` 的 `TestHTTPPortFromEnv` 明确包含了 `65536` 这个用例，并要求它返回错误；同一个测试还覆盖了 `0`、`65535`、空值和非数字值。<a href="#case2-S7">[S7]</a>
+有测试覆盖，而且是单元测试覆盖：<code>internal/config/endpoints_env_test.go</code> 的 <code>TestHTTPPortFromEnv</code> 明确包含了 <code>65536</code> 这个用例，并要求它返回错误；同一个测试还覆盖了 <code>0</code>、<code>65535</code>、空值和非数字值。<a href="#case2-S7">[S7]</a>
 
-补充一点：如果你问的是“HTTP 请求里带的端口”而不是启动配置端口，浏览器开发服务器路径解析也有同样的上限检查——`parseDevServerPath()` 与 `handleDevServerHTTP()` 都会在 `port &gt; 65535` 时拒绝。<a href="#case2-S9">[S9]</a><a href="#case2-S16">[S16]</a></div><details><summary>执行过程 · gpt-5.4-mini · live-LF-008</summary><ol><li>检索仓库 · BM25 + 字面匹配 + 向量 · RRF（优先字面匹配） 检索得到 5 个片段；扩展检索词：listen port；本地重排：30 个候选 → 5 个片段</li><li>模型分析 · 第 1 轮</li><li>补充检索 · 全库 BM25 补搜，文件类型软优先（any），返回 8 个片段</li><li>补充检索 · 全库 BM25 补搜，文件类型软优先（code），返回 8 个片段</li><li>补充检索 · 全库 BM25 补搜，文件类型软优先（code），返回 8 个片段</li><li>模型分析 · 第 2 轮</li><li>完成回答 · 22 个可追溯来源</li></ol></details><h3>模型看到的片段 · 22</h3><details id="case2-S1"><summary>S1 · .github/workflows/platform.yml:124–170</summary><a href="https://github.com/Tencent/LoopForge/blob/e89cda9804643d3631e77652d1bca47a079adb69/.github/workflows/platform.yml#L124-L170">查看该提交的原文 ↗</a><pre><code>        run: |
+补充一点：如果你问的是“HTTP 请求里带的端口”而不是启动配置端口，浏览器开发服务器路径解析也有同样的上限检查——<code>parseDevServerPath()</code> 与 <code>handleDevServerHTTP()</code> 都会在 <code>port &gt; 65535</code> 时拒绝。<a href="#case2-S9">[S9]</a><a href="#case2-S16">[S16]</a></div><details><summary>执行过程 · gpt-5.4-mini · live-LF-008</summary><ol><li>检索仓库 · BM25 + 字面匹配 + 向量 · RRF（优先字面匹配） 检索得到 5 个片段；扩展检索词：listen port；本地重排：30 个候选 → 5 个片段</li><li>模型分析 · 第 1 轮</li><li>补充检索 · 全库 BM25 补搜，文件类型软优先（any），返回 8 个片段</li><li>补充检索 · 全库 BM25 补搜，文件类型软优先（code），返回 8 个片段</li><li>补充检索 · 全库 BM25 补搜，文件类型软优先（code），返回 8 个片段</li><li>模型分析 · 第 2 轮</li><li>完成回答 · 22 个可追溯来源</li></ol></details><h3>模型看到的片段 · 22</h3><details id="case2-S1"><summary>S1 · .github/workflows/platform.yml:124–170</summary><a href="https://github.com/Tencent/LoopForge/blob/e89cda9804643d3631e77652d1bca47a079adb69/.github/workflows/platform.yml#L124-L170">查看该提交的原文 ↗</a><pre><code>        run: |
           repo=&quot;$RUNNER_TEMP/e2e-repo&quot;
           mkdir -p &quot;$repo/src&quot;
           git -C &quot;$repo/src&quot; init -q -b main
@@ -746,11 +746,11 @@ export const devServerOrigin = (port) =&gt; (port === devFile ? &quot;file://&qu
 }
 </code></pre></details></article><article id="case3"><small>案例 03　/　引用正确，解释仍有错</small><h2>两个并行分支写同一工作区时，Runner 怎么保证它们拿到同一把锁？</h2><p class="note"><b>复盘</b>　S6 支持同一路径复用互斥锁，但回答把登记延迟解锁写成先解锁再恢复文件。defer 在此登记，释放发生在函数返回时。</p><h3>原始回答</h3><div class="answer">是，机制已经在这几段里显示出来了。
 
-- `prepareInvocationWorkspace` 在处理同一个 workspace 的并行分支时，先调用 `lockInvocationWorkspace(workspace)`，并且注释明确说“Parallel branches consuming the same upstream artifact write the same input file; chmod/write/chmod must not interleave.” 这说明它要用锁防止并发写互相穿插。随后它在 `defer` 里解锁，再去恢复产物、删除 gate 结果、写输入文件。<a href="#case3-S1">[S1]</a>
-- 真正的“同一把锁”来自 `lockInvocationWorkspace`：它先把 `workspace` 做 `Clean`，再尝试 `Abs`，把路径规范化成一个 key，然后用这个 key 去 `invocationWorkspaceLocks.LoadOrStore(key, &amp;sync.Mutex{})`。如果同一路径已经有锁，就拿到同一个 `*sync.Mutex`；如果没有，就创建并存进去。最后 `mu.Lock()` 后返回 `mu.Unlock`。因此，所有归一化后指向同一 workspace 的并行调用会竞争同一个 map 条目，也就拿到同一把锁。<a href="#case3-S6">[S6]</a>
-- `invocationWorkspaceLocks` 的声明也印证了这一点：它是一个 `sync.Map`，注释写着“cleaned absolute workspace -&gt; *sync.Mutex”，键就是清理后的绝对工作区路径。<a href="#case3-S12">[S12]</a>
+- <code>prepareInvocationWorkspace</code> 在处理同一个 workspace 的并行分支时，先调用 <code>lockInvocationWorkspace(workspace)</code>，并且注释明确说“Parallel branches consuming the same upstream artifact write the same input file; chmod/write/chmod must not interleave.” 这说明它要用锁防止并发写互相穿插。随后它在 <code>defer</code> 里解锁，再去恢复产物、删除 gate 结果、写输入文件。<a href="#case3-S1">[S1]</a>
+- 真正的“同一把锁”来自 <code>lockInvocationWorkspace</code>：它先把 <code>workspace</code> 做 <code>Clean</code>，再尝试 <code>Abs</code>，把路径规范化成一个 key，然后用这个 key 去 <code>invocationWorkspaceLocks.LoadOrStore(key, &amp;sync.Mutex{})</code>。如果同一路径已经有锁，就拿到同一个 <code>*sync.Mutex</code>；如果没有，就创建并存进去。最后 <code>mu.Lock()</code> 后返回 <code>mu.Unlock</code>。因此，所有归一化后指向同一 workspace 的并行调用会竞争同一个 map 条目，也就拿到同一把锁。<a href="#case3-S6">[S6]</a>
+- <code>invocationWorkspaceLocks</code> 的声明也印证了这一点：它是一个 <code>sync.Map</code>，注释写着“cleaned absolute workspace -&gt; *sync.Mutex”，键就是清理后的绝对工作区路径。<a href="#case3-S12">[S12]</a>
 
-结论：Runner 不是靠“每个调用各自一把锁”，而是靠“把 workspace 规范化成统一 key，再用 `sync.Map` 共享同一个 `*sync.Mutex`”来保证并行分支拿到同一把锁。<a href="#case3-S6">[S6]</a><a href="#case3-S12">[S12]</a></div><details><summary>执行过程 · gpt-5.4-mini · frozen-mechanism</summary><ol><li>检索仓库 · BM25 检索得到 5 个片段</li><li>模型分析 · 第 1 轮</li><li>补充检索 · 全库 BM25 补搜，文件类型软优先（code），返回 8 个片段</li><li>模型分析 · 第 2 轮</li><li>完成回答 · 12 个可追溯来源</li></ol></details><h3>模型看到的片段 · 12</h3><details id="case3-S1"><summary>S1 · internal/runner/outputs.go:17–46</summary><a href="https://github.com/Tencent/LoopForge/blob/e89cda9804643d3631e77652d1bca47a079adb69/internal/runner/outputs.go#L17-L46">查看该提交的原文 ↗</a><pre><code>// prepareInvocationWorkspace writes the upstream inputs the control plane
+结论：Runner 不是靠“每个调用各自一把锁”，而是靠“把 workspace 规范化成统一 key，再用 <code>sync.Map</code> 共享同一个 <code>*sync.Mutex</code>”来保证并行分支拿到同一把锁。<a href="#case3-S6">[S6]</a><a href="#case3-S12">[S12]</a></div><details><summary>执行过程 · gpt-5.4-mini · frozen-mechanism</summary><ol><li>检索仓库 · BM25 检索得到 5 个片段</li><li>模型分析 · 第 1 轮</li><li>补充检索 · 全库 BM25 补搜，文件类型软优先（code），返回 8 个片段</li><li>模型分析 · 第 2 轮</li><li>完成回答 · 12 个可追溯来源</li></ol></details><h3>模型看到的片段 · 12</h3><details id="case3-S1"><summary>S1 · internal/runner/outputs.go:17–46</summary><a href="https://github.com/Tencent/LoopForge/blob/e89cda9804643d3631e77652d1bca47a079adb69/internal/runner/outputs.go#L17-L46">查看该提交的原文 ↗</a><pre><code>// prepareInvocationWorkspace writes the upstream inputs the control plane
 // resolved for this node and removes a gate result left by an earlier
 // invocation, so the engine never reads a stale terminal decision.
 func prepareInvocationWorkspace(workspace string, inv *domain.RunnerInvocation) error {
