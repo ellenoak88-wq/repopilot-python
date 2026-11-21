@@ -113,7 +113,8 @@ def parse_trending(html):
 
 
 class DiscoveryService:
-    def __init__(self, store, *, transport=None, clock=time.time):
+    def __init__(self, store, *, transport=None, clock=time.time, cache=None):
+        self.cache = cache
         self.store, self.transport, self.clock = store, transport, clock
         self.locks, self.attempts, self.failures = {}, {}, {}
         store.db.execute("CREATE TABLE IF NOT EXISTS discovery_cache (key TEXT PRIMARY KEY, payload TEXT NOT NULL, fetched_at DOUBLE PRECISION NOT NULL)")
@@ -128,6 +129,10 @@ class DiscoveryService:
         key = json.dumps([source, language, since, topic])
         async with self.locks.setdefault(key, asyncio.Lock()):
             stamp = self.clock()
+            if self.cache and not refresh and key not in self.failures:
+                hot = await self.cache.read(key, stamp, TTL, latest_fetch=self.attempts.get(key, float("-inf")))
+                if hot is not None:
+                    return self.result(hot, cached=True, stale=False, warning="")
             row = self.store.db.execute("SELECT * FROM discovery_cache WHERE key=?", (key,)).fetchone()
             payload = json.loads(row["payload"]) if row else None
             age = stamp - row["fetched_at"] if row else float("inf")
@@ -156,9 +161,15 @@ class DiscoveryService:
                 warning = "同一筛选条件每分钟最多刷新一次，当前显示缓存结果。"
             if payload is None:
                 raise DiscoveryUnavailable("项目推荐暂时不可用，请稍后刷新。")
-            imported = {r["id"].lower(): r["id"] for r in self.store.list()}
-            return {**payload, "items": [{**item, "importedId": imported.get(item["id"].lower())} for item in payload["items"]],
-                    "cached": cached, "stale": bool(key in self.failures or age >= TTL), "warning": warning}
+            stale = key in self.failures or age >= TTL
+            if self.cache and not stale:
+                await self.cache.write(key, payload, TTL - age - (self.clock() - stamp))
+            return self.result(payload, cached=cached, stale=stale, warning=warning)
+
+    def result(self, payload, *, cached, stale, warning):
+        imported = {r[0].lower(): r[0] for r in self.store.db.execute("SELECT id FROM repositories")}
+        return {**payload, "items": [{**item, "importedId": imported.get(item["id"].lower())} for item in payload["items"]],
+                "cached": cached, "stale": stale, "warning": warning}
 
     async def fetch(self, source, language, since, topic):
         headers = {"User-Agent": "RepoPilot-Python"}

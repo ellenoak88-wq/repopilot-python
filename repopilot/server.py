@@ -15,6 +15,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response, StreamingRes
 from .completion import complete, load_index
 from .agent import ask_agent
 from .checklist import ChecklistConflict, ChecklistService
+from .feed_cache import FeedCache
 from .discovery import DiscoveryService, DiscoveryUnavailable
 from .embeddings import make_embedder
 from .evaluation import Evaluation
@@ -106,7 +107,9 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
     wiki = Wiki(store)
     auto_wiki = AutoWiki(store, author=wiki_author)
     sections = SectionService(store)
-    discovery = DiscoveryService(store, transport=discovery_transport)
+    cache_url = os.getenv("DISCOVERY_REDIS_URL", "").strip()
+    cache = FeedCache(cache_url) if cache_url else None
+    discovery = DiscoveryService(store, transport=discovery_transport, cache=cache)
     data_dir = os.getenv("DATA_DIR", str(ROOT / "data"))
     hybrid = HybridRetrieval(store, embedder or make_embedder(data_dir), serena_dir=data_dir)
     jobs, tasks = {}, set()
@@ -125,6 +128,8 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+        if cache:
+            await cache.close()
         if owned_store:
             store.close()
 

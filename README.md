@@ -106,3 +106,11 @@ $env:PATH = "$(Resolve-Path work/serena-go);$(Resolve-Path work/serena-go/go/bin
 ```
 
 单文件声明和方法边界可以从现有导入快照提取。Rust 的 Cargo 功能与宏展开、Java 的模块与类路径、C/C++ 的头文件与编译宏、C# 的项目引用都依赖额外构建上下文。这几种语言本轮使用 Tree-sitter 切片和现有源码检索。语言服务器能力见 [Serena 官方说明](https://oraios.github.io/serena/01-about/020_programming-languages.html)。
+
+### GitHub 榜单的 Redis 缓存
+
+Docker Compose 默认启用内部 Redis，原生启动时可选配置 `DISCOVERY_REDIS_URL`；在 `.env` 中显式设为 `DISCOVERY_REDIS_URL=` 即可只用 PostgreSQL。该开关仅影响 `/api/discover` 的 Trending 和热门榜单。会话、消息、Wiki 和榜单的持久快照仍由 PostgreSQL 保存。
+
+同一来源、语言、有效周期和主题共用一份公开榜单。快照从 GitHub 抓取起一小时内有效；从 PostgreSQL 回填 Redis 时只使用剩余时间。每次请求单独查已导入仓库 ID。手动刷新绕过 Redis，沿用每个筛选条件一分钟一次的冷却。Redis 不可达时直接读 PostgreSQL；若榜单已过期且 GitHub 也不可用，有快照则返回旧榜单及警告，没有快照则返回 503。Redis 不映射主机端口，不持久化，缓存上限 32 MB。
+
+**复测**：准备可连接的测试 PostgreSQL 和 Redis，设置 `REPOPILOT_TEST_PG_DSN`、`REPOPILOT_TEST_REDIS_URL` 及 `REPOPILOT_DISCOVERY_BENCH_REPORT=docs/discovery-redis-benchmark.json`，执行 `python -m pytest tests/test_feed_cache.py -q`。测试使用单独的数据库 schema 和随机 Redis key 前缀，结束时清理。查看[本次实测报告](docs/discovery-redis-benchmark.json)。每组 300 次预热后的顺序请求，两组交替；固定 30 个项目，统计 ASGI 接口响应耗时和每条 SQL 的实际执行次数。该基准不测公网 GitHub、并发吞吐或聊天接口。

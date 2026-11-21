@@ -1,0 +1,20 @@
+{
+  "route": "/api/discover?source=popular",
+  "samples_per_mode": 300,
+  "items": 30,
+  "concurrency": 1,
+  "method": "Warm in-process ASGI HTTP; real local Docker PostgreSQL and Redis; fixed GitHub response; alternating order.",
+  "postgres": {
+    "p95_ms": 7.887,
+    "sql": {
+      "SELECT * FROM discovery_cache WHERE key=?": 300,
+      "SELECT id FROM repositories": 300
+    }
+  },
+  "redis": {
+    "p95_ms": 8.671,
+    "sql": {
+      "SELECT id FROM repositories": 300
+    }
+  }
+}

@@ -1,5 +1,15 @@
 name: repopilot-python
 services:
+  redis:
+    image: redis:7.4-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+    restart: unless-stopped
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "32mb", "--maxmemory-policy", "allkeys-lru"]
+    tmpfs: [/data]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 2s
+      retries: 3
   db:
     image: public.ecr.aws/docker/library/postgres:17-bookworm@sha256:837bed18782820fe967067cb5328b02b0d9992c1be9a37ee0c9c492cfc03af3b
     restart: unless-stopped
@@ -36,6 +46,7 @@ services:
       HOST: 0.0.0.0
       PORT: "3211"
       PUBLIC_PORT: "${REPOPILOT_PORT:-3211}"
+      DISCOVERY_REDIS_URL: "${DISCOVERY_REDIS_URL-redis://redis:6379/0}"
       PGHOST: db
       PGUSER: repopilot
       PGDATABASE: repopilot
