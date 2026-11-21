@@ -1,0 +1,989 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>案例回放 · RepoPilot</title><link rel="stylesheet" href="replays.css"></head><body><main><a href="/">← 返回 RepoPilot</a><header><small>RepoPilot / 案例回放</small><h1>从问题到源码证据</h1><p>Tencent/LoopForge 的三次历史运行。无需密钥，不会发送新请求给模型。</p></header><nav aria-label="选择案例"><a href="#case1">01　首轮即可作答</a><a href="#case2">02　补搜找回证据</a><a href="#case3">03　引用正确，解释仍有错</a></nav><article id="case1"><small>案例 01　/　首轮即可作答</small><h2>Runner 写入工作区输入前会先加锁吗？函数返回时会释放吗？</h2><p class="note"><b>复盘</b>　冻结候选实验：问题只问加锁和释放的时机，调用点已经足够，本次没有补搜。</p><h3>原始回答</h3><div class="answer">是，**写入工作区输入前会先加锁**，而且**函数返回时会释放锁**。
+
+依据是 `prepareInvocationWorkspace` 的实现：
+
+- 先调用 `lockInvocationWorkspace(workspace)` 获取一个 `unlock` 函数；
+- 紧接着 `defer unlock()`，所以无论后面正常返回还是中途出错，退出该函数时都会执行解锁；
+- 之后才执行恢复产物、清理 gate result、写入输入文件等操作。`S1`
+
+&gt; `unlock := lockInvocationWorkspace(workspace)`  
+&gt; `defer unlock()`  
+&gt; `...`  
+&gt; `for _, input := range inv.Inputs { ... writeInputFile(workspace, input) ... }` `S1`
+
+所以就这个函数而言，机制很明确：**先锁，再写；函数结束时自动解锁**。
+
+提示：此回答未提供有效的逐项引用，请结合下方检索证据核对。</div><details><summary>执行过程 · gpt-5.4-mini · frozen-sufficient</summary><ol><li>检索仓库 · BM25 检索得到 5 个片段</li><li>模型分析 · 第 1 轮</li><li>完成回答 · 5 个可追溯来源</li></ol></details><h3>模型看到的片段 · 5</h3><details id="case1-S1"><summary>S1 · internal/runner/outputs.go:17–46</summary><a href="https://github.com/Tencent/LoopForge/blob/e89cda9804643d3631e77652d1bca47a079adb69/internal/runner/outputs.go#L17-L46">查看该提交的原文 ↗</a><pre><code>// prepareInvocationWorkspace writes the upstream inputs the control plane
+// resolved for this node and removes a gate result left by an earlier
+// invocation, so the engine never reads a stale terminal decision.
+func prepareInvocationWorkspace(workspace string, inv *domain.RunnerInvocation) error {
+	if inv == nil {
+		return nil
+	}
+	// Parallel branches consuming the same upstream artifact write the same
+	// input file; chmod/write/chmod must not interleave.
+	unlock := lockInvocationWorkspace(workspace)
+	defer unlock()
+	if _, err := runtime.RestoreMissingWorkspaceArtifacts(workspace, inv.ArchivedFiles); err != nil {
+		return fmt.Errorf(&quot;restore archived outputs: %w&quot;, err)
+	}
+	if rel := strings.TrimSpace(inv.GateResultPath); rel != &quot;&quot; {
+		if !domain.SafeWorkspaceRelPath(rel) {
+			return fmt.Errorf(&quot;unsafe gate result path %q&quot;, rel)
+		}
+		if err := os.RemoveAll(filepath.Join(workspace, filepath.FromSlash(rel))); err != nil {
+			return fmt.Errorf(&quot;clear gate result: %w&quot;, err)
+		}
+	}
+	for _, input := range inv.Inputs {
+		if err := writeInputFile(workspace, input); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+</code></pre></details><details id="case1-S2"><summary>S2 · internal/runtime/git_isolation.go:107–150</summary><a href="https://github.com/Tencent/LoopForge/blob/e89cda9804643d3631e77652d1bca47a079adb69/internal/runtime/git_isolation.go#L107-L150">查看该提交的原文 ↗</a><pre><code>// EnsureAgentFlowGitExcludes marks .agentflow/ ignored in the private clone so
+// agent git stash -u does not remove runtime hook files mid-session.
+func EnsureAgentFlowGitExcludes(workspace string) error {
+	// Parallel branches prepare the same checkout; check-then-append must not
+	// interleave or the block is appended twice.
+	gitExcludeMu.Lock()
+	defer gitExcludeMu.Unlock()
+	root, excludePath, err := openWorkspacePath(workspace, filepath.Join(workspace, &quot;.git&quot;, &quot;info&quot;, &quot;exclude&quot;))
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	if _, err := root.Stat(&quot;.git&quot;); err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	existing, err := root.ReadFile(excludePath)
+	if err != nil &amp;&amp; !os.IsNotExist(err) {
+		return err
+	}
+	if bytes.Contains(existing, []byte(agentFlowGitExcludeBlock)) {
+		return nil
+	}
+	if err := root.MkdirAll(filepath.Dir(excludePath), 0o700); err != nil {
+		return err
+	}
+	file, err := root.OpenFile(excludePath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	if len(existing) &gt; 0 &amp;&amp; !bytes.HasSuffix(existing, []byte(&quot;\n&quot;)) {
+		if _, err := file.WriteString(&quot;\n&quot;); err != nil {
+			return err
+		}
+	}
+	if _, err := file.WriteString(agentFlowGitExcludeBlock); err != nil {
+		return fmt.Errorf(&quot;write AgentFlow runtime excludes: %w&quot;, err)
+	}
+	return nil
+}
+</code></pre></details><details id="case1-S3"><summary>S3 · docs/conversation-native-cli.md:1–44</summary><a href="https://github.com/Tencent/LoopForge/blob/e89cda9804643d3631e77652d1bca47a079adb69/docs/conversation-native-cli.md#L1-L44">查看该提交的原文 ↗</a><pre><code># 会话执行机器与原生工作区
+
+发送首条消息、实际开始生成时固定执行机器，之后不能修改。发送前选择机器只保存在本地草稿，不创建空会话；机器列表刷新保留草稿选择，个人默认机器未加载时不能首发。历史上因选择机器产生的空草稿可以重新选择，也不常驻会话侧栏。未记录执行机器的存量会话归属云端，不使用用户后来修改的默认机器。新会话选择远程 Runner 后，平台模式、工作区模式、标题生成和独立审批模型都由该 Runner 执行；机器不可用时返回错误，等待原机器恢复。
+
+平台模式保留平台管理工具，并限制原生写入和命令。用 `workbench_workspace_open` 选一个运行环境（Docker 或 native：Linux bwrap / macOS seatbelt 沙箱）打开工作区后，当前 CLI 阶段退出并保存原生日志；平台轮换工具令牌，在同一机器上续接原生会话重新启动 CLI，启用原生文件、补丁与命令工具。Docker 与 bwrap 模式下 cwd 都是 `&lt;会话根&gt;/ws`（工作区模式下它挂的就是运行工作区），按 cwd 归档会话的 CLI（Claude Code、CodeBuddy 等）跨模式、换运行环境都能续接。macOS seatbelt 没有每进程挂载命名空间，工作区模式保持 HOME 为 `&lt;会话根&gt;/home`（审批钩子与父目录在沙箱规则中写保护，宿主机其余路径只读），cwd 直接指向运行工作区路径。续接仍然失败时（包括 seatbelt 跨模式 cwd 变化，或原生日志丢失、被服务商拒绝），每个阶段可以用完整对话上下文新建一次原生会话，模式切换后的新会话会被告知已处于哪个模式，不会为重做切换再切一次。Docker 工作区里 CLI 复用工作区现有容器，浏览器与准备脚本使用相同环境；native 工作区使用执行机器上已安装的 CLI。工作区模式的 CLI 按本轮发言人注入 Git Token（只对 github.com 应答的 askpass）、`GH_TOKEN` 与按主机绑定的 SSH 密钥，git 克隆、提交、推送和开 PR 都由 Agent 自己完成，详见 conversation-workspaces.md 的「Git 凭据」。
+
+工作区只提供模式切换、产物、浏览器及任务明确选择的 MCP 集成；开出的 GitHub PR 由平台在每轮结束时自动登记，不需要工具。平台管理和旧的文件操作工具既不出现在目录中，也不能通过直接调用执行。模式切换令牌在旧进程退出后更新，旧令牌失效；交接期间拒绝继续调用工具。切回平台模式保留工作区和原生会话，关闭文件侧栏只改变界面。
+
+模式切换由 Agent 按任务自动处理，界面不提供切换入口；内部控制静默完成；交接阶段的模型文字不写入展示流，不要求用户理解或确认进程重启。沙箱内的原生开发操作不产生审批卡，只有写入沙箱外系统的命令按审批模式处理（见下文）。
+
+原生 HOME 和工作目录路径在模式间保持稳定。配置、技能、可执行资产与二进制附件由平台准备；原生会话日志保留在执行机器，错误或取消后继续原会话。远程 Runner 通过已认证的控制连接同步资产、运行 CLI 和转发会话工具请求，不在持久任务行中保存进程输入或密钥。
+
+ZCode 恢复时通过官方会话协议应用当前选择的模型，再启动原生 prompt 命令；保留同一 session 和历史，不直接改写 CLI 数据库。协议不兼容或模型不可用时中止，保留日志供重试。
+
+工作区是独立沙箱，沙箱内的原生文件、补丁和命令（编辑、构建、测试等）在三种审批模式下都直接执行，不做人工确认或独立模型审查。越过沙箱、写入外部系统的命令才按审批模式处理：`git push`；`gh pr|issue|release|repo|… create/merge/close/comment/edit/review/delete…`；`gh api` 带写方法或 `-f/-F/--input`；`curl` 带 `-X POST/PUT/PATCH/DELETE`、`-d/--data*`、`-F/--form`、`-T`、`--json`，`wget --post-*`；`npm/pnpm/yarn/bun/poetry/cargo publish`、`twine upload`、`gem push`；`docker/podman push`；`kubectl apply/delete/…`、`helm install/upgrade/…`、`terraform apply/destroy`。识别看工具输入里的 `command/cmd/args/script` 等字段，与 CLI 的工具名无关。这是防误操作的护栏，不是安全边界：脚本自己联网写入不会被识别。
+
+- 完全权限：直接执行。
+- 帮我批准：只有批准和拒绝两种结果，不出审批卡，也不转人工批准。hook 第一次轮询时平台在后台启动独立审查模型，按本次命令和对话授权判断（审查预算 60 秒，每次 hook 请求最多等 10 秒，没出结果就返回 pending 继续轮询，同一调用只审查一次）；通过即执行，审查拒绝、审查不可用或超时都直接拒绝，Agent 收到原因（「操作未执行，不要换一种方式重试」）并告诉用户。
+- 请求批准：命令暂停，对话里出现「批准外部写入」卡片（显示识别出的类型与完整命令），只有本轮发言人能批准或拒绝；批准只对这一次调用有效。拒绝后 Agent 收到「用户拒绝了本次外部写入」，提示词要求它不换方式重试。停止回复、CLI 退出或模式交接时卡片失效；等待超过 9 分钟由平台自动拒绝（Kimi 的 hook 上限 600 秒，超时会放行，hook 自身也在 570 秒时拒绝）。
+
+批准状态记在本轮 generation 的 payload 里（`nativeApprovals`），任一 API 实例都能读写，不新增表。卡片通过 `GET /api/assistant/sessions/{id}/native-approvals` 每秒轮询，决定走 `POST …/native-approvals/{approvalId}`。平台配置写入沿用草稿审批：请求批准下提交草稿由用户确认，帮我批准经独立审查，完全权限直接执行。外部 MCP 写入指对话选中的、经平台网关代理的第三方 MCP 服务器（如 TAPD、自定义 MCP）的写工具，在 `agent_tool_mcp.go` 的网关分发处按读写分类处理：完全权限直接执行；帮我批准经独立审查，未通过即拒绝；请求批准下在同一轮显示「批准外部写入」卡片，包含 MCP 服务、工具和脱敏后的实际参数。本轮发言人批准时，网关执行该次调用并把结果返回给 CLI。拒绝、停止、切换模式或调用超时后，待批准的写入失效。系统最多等 9 分钟，CLI 可提前结束等待：CLI 断开请求，或按 MCP 规范发送 `notifications/cancelled`（例如它自己的工具调用超时），网关都会取消该次调用，卡片随之失效，之后再批准也不会写入；CLI 重试会生成新的卡片。Kimi 的 MCP 工具超时默认 60 秒，平台写入的 `mcp.json` 为每个服务配置 `toolTimeoutMs: 600000`（OpenCode、DeepSeek 同为 600 秒）。卡片参数按字段名（归一化后匹配 `*token`、`*secret`、`*password`、`*apikey`、`*credential(s)`、`authorization`、`cookie` 等后缀，`max_tokens` 这类计数不算）和常见密钥格式（Bearer、GitHub/GitLab/Slack/OpenAI/AWS 密钥、JWT、PEM 私钥）脱敏；`headers`、`credentials` 等对象只隐藏其中的密钥字段，其余内容照常显示，标题会注明「N 个字段已隐藏」及字段路径。远程执行机器需要支持取消单次 MCP 请求的 Runner。推送主分支、强推和合并 PR 另由提示词约束为只在用户明确要求时做。开启工作区与切回平台模式本身不触发审批。各 CLI 的 hook 同时检查本轮是否仍有效及平台模式限制；取消、CLI 退出或模式交接后拒绝旧阶段调用。平台网关连续 120 秒不可用时 hook 拒绝本次操作（等待批准期间网关可达，不计入），不等待 CLI 自身的 hook 超时（部分 CLI 超时即放行）；Kimi 使用其原生 hook 配置，hook 的非 2 退出码统一转为拒绝。配置与 hook 文件在 Docker、bwrap 中只读挂载，在 macOS seatbelt 中同样保持只读保护。
+
+Runner 需要 0.10.1 或以上版本，该版本支持取消后台导出并释放工作区锁。Docker 镜像优先使用已安装的 CLI；支持官方安装器的 CLI 缺失时自动安装。ZCode 没有独立 npm 包，须在执行机器及工作区镜像内预装官方 CLI 并加入 PATH，缺失时明确报错。原生工具调用围栏与进程生命周期管理依赖 Python3。每个 Docker 会话阶段使用独立的 Linux 子进程收养进程，结束或取消时回收其全部后代，包含另建进程组的原生命令；不影响容器里的其他命令。平台会在启动前检查依赖，固定安装步骤以容器 root 用户在 `/` 中运行，实际 CLI 保留工作区的容器用户；无法准备时中止，不降级绕过调用围栏。建议在受控工作区镜像中预安装 CLI 和依赖。
+
+个人执行机器可为 Codex 和 Claude Code 选择「账号登录」。Runner 0.10.2 起，对话按所绑定机器的认证设置启动 CLI。在运行 Runner 的系统账户下登录后，Codex 读取 `CODEX_HOME` 下的 `auth.json`，Claude Code 读取 `CLAUDE_CONFIG_DIR` 下的 `.credentials.json` 或 Runner 环境中的 `CLAUDE_CODE_OAUTH_TOKEN`。登录状态仅在该执行机器上使用。每次运行把登录文件复制进隔离的 CLI home，结束后删除；CLI 在运行中刷新了 token（Codex、Claude Code 的 refresh token 会轮换）时，删除前按内容做比较并交换写回 Runner 账户的原文件：原文件在此期间未被改动、且刷新后的文件仍是同一账号（顶层字段一致，Codex 的 `tokens.account_id` 相同）才写回，否则保留宿主机上的版本。仍需直接通过 CLI 管理登录和续期。仅存于系统钥匙串的登录需要改用 CLI 支持的文件式登录或 API Key。设置页在 CLI 行的「更多」菜单提供「测试」，按当前认证方式在该机器上发送一次短模型请求。
+
+SOP 的 native 和 Docker 沙箱也使用所选 Runner 的认证设置。每次 CLI 调用都在节点的独立 HOME 中使用临时登录文件，结束后清理该文件，会话可在同一节点续接。
+
+Runner 0.10.2 起，机器卡片可检查并手动安装平台提供的 Runner 构建。更新在机器空闲时应用。自行安装的 CLI 如提供非交互更新命令，可以在 CLI 菜单中直接执行更新。托管安装使用托管更新。如果 CLI 无法自更新，界面会提示按原安装方式更新。
+
+CLI 菜单中的「模型列表」与个人配置共用当前用户的模型目录。可以获取、筛选、添加、重命名和排序模型。保存后，AI 对话和角色编辑器使用该目录。API Key 模式通过个人配置里的 Key 与服务地址获取模型，留空地址时使用 CLI 的官方服务。Codex 和 Claude Code 的账号登录模式从所选机器查询，需要 Runner 0.10.2 或以上版本。
+
+其他 CLI 使用个人配置中保存的 API Key。Antigravity 将本机登录保存在系统凭据库中，LoopForge 沙箱目前无法复用。请在个人配置中填写 Gemini API Key，用量按 Gemini API 单独计费。详见 [Antigravity CLI 认证](https://antigravity.google/docs/install?tab=cli)和 [Gemini API 计费](https://ai.google.dev/gemini-api/docs/billing)。
+
+ZCode 可通过 GLM Coding Plan 的 API Key 和套餐专用端点使用订阅额度。Start Plan 的额度需要登录 ZCode 账号，无法通过 API Key 使用。详见 [ZCode 模型配置](https://zcode.z.ai/cn/docs/configuration)。
+
+原生会话的工具回调在执行机器上中继。宿主进程使用 Docker host gateway；通过 docker.sock 管理工作区的容器进程自动识别自身容器网络，工作区加入相同网络并访问该地址。自定义路由可通过 `AGENTFLOW_CONVERSATION_RELAY_HOST` 和 `AGENTFLOW_CONVERSATION_DOCKER_NETWORK` 显式指定工作区能访问的执行进程地址与 Docker 网络。会话目录会以相同路径挂进工作区，而 docker.sock 背后的 Docker 守护进程按自己所在主机解析挂载源，因此容器内的平台进程须把 `AGENTFLOW_CONVERSATION_DIR` 设在与宿主机同路径挂载的目录中；`compose.yaml` 将其设为 `${LOOPFORGE_DATA_DIR}/conversations`。Runner 不读该变量，原生会话目录固定在其工作区根目录的 `.conversations` 下，容器内运行 Runner 时须同路径挂载该工作区目录。未设置时会话目录位于 `AGENTFLOW_ASSISTANT_SESSION_DIR` 下，该目录在命名卷里时打开工作区会报 `mkdirat ... read-only file system`。附件等按用户保存的助手数据仍在 `AGENTFLOW_ASSISTANT_SESSION_DIR`，不挂进工作区。Docker 工作区直接在主容器中运行 SOP 脚本和 CLI。历史容器存在指令遮蔽挂载时，工作区下次取得执行权后会重建容器并保留工作区文件。标记为重建时运行的准备脚本随后在新容器补跑。
+
+模式交接时，交接工具要求模型只回复一句「好的。」再结束旧阶段，交接之后的展示由平台隐藏；不要求“不输出任何内容”，否则模型可能只产出推理、没有正文的回合，该回合写入原生日志后，续接时会被模型服务拒绝（如 `the conversation must end with a user message`）。交接工具成功后，旧阶段即使未输出 `type=result` 或异常退出，也继续完成交接。续接原生会话时，如果原生日志缺失，或模型服务在本阶段产生任何输出或工具调用之前就拒绝了续接（400/422、会话结构无效、无结果退出），平台用完整对话上下文新建一次原生会话重试；已有输出或工具调用的中断，以及鉴权、限流、额度、网络、执行机器不可用等原因，仍续接原会话或直接报错，不重复执行副作用。
+
+执行机器与运行模式记录在会话 payload 中，存量会话无需回填 SQL；不新增审批表或迁移。
+
+停止先写入持久取消状态，并立即通知本机执行上下文；跨实例通过心跳转发。立即中断原生进程及其后代，不展示「正在停止」中间态；确认退出后结束本轮并恢复发送。启动前分配进程编号，取消同时阻止迟到的启动请求；停止响应丢失时重试并确认实际退出，不把 RPC 超时当成成功退出；执行机器长时间不可达时，停止重试最多持续 30 秒，之后结束本轮并在诊断中记录 `cli.stop_abandoned`，由执行机器在控制连接或会话租约结束时回收进程。执行机器的请求槽位已满（429）时，平台按指数退避重发本次请求（共约 6 秒），不直接判定本轮失败。完成或取消时只将工作区租约移交后台存档，不等待压缩上传；下一轮可抢占存档，旧存档通过 token CAS 禁止覆盖新快照或释放新租约。后台失败保留原文件，记录补存重试，进程中断留下的待保存状态也由维护任务恢复。
+</code></pre></details><details id="case1-S4"><summary>S4 · docs/conversation-workspaces.md:41–57</summary><a href="https://github.com/Tencent/LoopForge/blob/e89cda9804643d3631e77652d1bca47a079adb69/docs/conversation-workspaces.md#L41-L57">查看该提交的原文 ↗</a><pre><code>## Native 沙箱
+
+会话工作区可以使用 native 沙箱（Linux 上解析为 bwrap，macOS 上解析为 seatbelt）：
+
+- **Linux (`bwrap`)**：与 Docker 布局一致：CLI 的 HOME 是 `&lt;会话根&gt;/home`，cwd 是 `&lt;会话根&gt;/ws`（挂的是运行工作区），审批钩子文件只读挂载；宿主文件系统其余部分只读，网络与宿主的 Docker 守护进程保持可达（可以在工作区里构建镜像、启动容器）。CLI 使用执行机器自己安装的版本。bwrap 需要创建 user/pid 命名空间并挂载 `/proc`，平台运行在默认权限的容器里（Compose 部署）时做不到：平台镜像不带 bwrap，即使装上，不开特权容器也建不了命名空间。Compose 部署请用 Docker 沙箱；要用 Linux native 沙箱，在原生安装的平台或执行机器（Runner）上运行。
+- **macOS (`seatbelt`)**：macOS 没有每进程挂载命名空间，`seatbelt` 沙箱保留 HOME 为 `&lt;会话根&gt;/home`，工作区模式下 cwd 直接指向运行工作区目录（不重映射到 `&lt;会话根&gt;/ws`）。`seatbelt` 策略放开运行工作区、临时目录与 `&lt;会话根&gt;/home` 写入，并在最后追加审批钩子及其父目录的 `file-write*` 拒绝规则以防止篡改或改名替换；宿主其余路径保持只读，回环端口（工具中继、本机浏览器 CDP）与本机网络/Docker 保持可达；未显式设置 `DOCKER_HOST` / `DOCKER_CONFIG` 时自动解析宿主当前 Docker context 端点注入 `DOCKER_HOST`，以便在隔离 HOME 下使用 Colima、OrbStack 或 Docker Desktop 等守护进程。CLI 使用执行机器自己安装的版本。
+
+Docker 与 bwrap 下两种模式的 CLI 都在 `&lt;会话根&gt;/ws` 运行（工作区模式下这里挂的是运行工作区），按 cwd 存放原生会话的 CLI（如 Claude Code、CodeBuddy）进出工作区、换环境都能续接。seatbelt 下由于平台模式与工作区模式的 cwd 不同，或任一环境原生日志确实不可用时，平台在当前阶段用完整对话上下文新建原生会话继续（`cli.resume_fallback`），每个阶段最多一次，并告诉新会话当前所处的模式。
+
+`PUT /api/assistant/sessions/{id}/sandbox` 接受 `{ &quot;sandboxProfileId&quot;: &quot;id 或空字符串&quot; }`，具备项目访问权限的会话参与者均可调用；生成期间和任务会话拒绝变更。已有工作区不受影响，新选择只用于之后新开的工作区。普通会话创建时也可以提交 `sandboxProfileId`，后续普通会话保存不能覆盖已保存的选择或伪造工作区绑定。
+
+对话工作区使用独立的 `Run.kind=workspace` 和 `conversation-workspace` 标识，不参与 SOP 调度或占用 SOP 配额；继续复用 Runner、沙箱、Git、终端、快照、租约和空闲回收。API 与 Runner 需一起升级，旧 Runner 对新工作区请求会收到明确的版本要求。
+
+旧群协作的邀请、角色派发、群 MCP、清单、自动跟进及切回 SOP 写入口退出，对话只有一种状态。手动 SQL 把会话 workspaceRunId 指向的历史临时工作区转为 workspace；其余未结束的群运行连同节点与 Runner 任务一并置为 cancelled，其群会话成为已结束任务的普通任务会话，历史消息与交接材料保留。已取消的群记录没有可续跑的 SOP 图，run 控制接口拒绝对它重试或恢复。
+
+部署时先停旧 API/Worker，手动执行 `migrations/020_conversation_workspaces.sql`，然后启动新版 API/Worker/Runner。不删除历史数据，也无需为项目配置对话环境。生产启动不执行数据迁移或 seed。
+</code></pre></details><details id="case1-S5"><summary>S5 · docs/conversation-workspaces.md:1–12</summary><a href="https://github.com/Tencent/LoopForge/blob/e89cda9804643d3631e77652d1bca47a079adb69/docs/conversation-workspaces.md#L1-L12">查看该提交的原文 ↗</a><pre><code># 对话工作区与项目沙箱
+
+普通对话中的 Main Bot 保持本地对话进程，需要看代码、改代码、跑命令、构建或访问 GitHub 时才调用 `workbench_workspace_open` 进入工作区模式。工作区是一个**运行环境**，不是一次检出：`workbench_workspace_open` 接收可选的 `sandboxProfileId` 与 `workspaceRunId`（其他参数一律报错），工具描述列出本项目和共享的可用沙箱（Docker，或执行机器的 native 轻量沙箱）以及项目登记的仓库地址供 clone 参考。不选环境时沿用当前工作区，还没有工作区时用会话设置或平台 `generic-docker`；任何情况下都不使用无隔离的宿主机（`local`）。所选环境不可用（被删除、`local`、跨项目私有、Dockerfile 缺失）时返回可操作错误，由 Main Bot 改选，不会被静默替换。
+
+传入 `workspaceRunId`（同项目的 SOP 运行 ID，或本对话之前开启过的可用工作区 ID；子 SOP 会自动定位到父工作区）时，要求目标工作区与当前对话在同一执行机器上（不在同一机器时如实报错并说明双方所在机器），直接将本对话绑定到该原工作区；已回收的快照会先原地恢复，且修改结果直接保留在原 SOP 工作区中，之后可直接在 SOP 上 `Retry` 重跑后续节点或 `runs_resume` 继续流程，删除普通对话也不会删除借用的 SOP 工作区。接入或进入 SOP 工作区与 SOP 自身的工作区编辑、终端、Retry、resume 一样需要项目写权限：本轮发言人是项目只读成员（viewer）时拒绝接入；共享对话已被其他成员绑定到 SOP 时，只读成员发言的那一轮以平台模式运行，不会继承该 SOP 工作区的写入能力。重新打开当前已绑定的工作区时若准备失败（租约被占用、执行机器暂时离线等），保留原绑定，稍后重试即可。执行机器比对使用运行实际所在的机器：没有冻结执行模式的旧运行按负责人默认执行机器计算。
+
+工作区默认新开时是空目录，平台不预先检出任何仓库、不建分支。交接给 CLI 后，Agent 用自己的 git `clone`、`checkout`、建分支、`commit`、`push`，需要时 `merge`，并自己开 PR（`gh` 或 `curl` 调 API；镜像里没有 `gh` 时由 Agent 自行安装，或在沙箱配置里预装）。推送到主分支、强推、合并 PR 只在用户明确要求时做。
+
+用户可在「高级设置 → 显示运行环境选择」中为会话指定环境。会话 `sandboxProfileId` 非空时，它优先于 Main Bot 的选择，工具描述也会告诉 Main Bot 不要再选。
+
+项目会话在入口统一校验项目访问权限。所有具备访问权限的成员（包括 viewer）都拥有同一会话的完整操作权限，可以继续讨论、编辑用户消息、停止任意成员发起的回复、选择运行环境、使用工作区和浏览器工具，以及归档或删除普通项目会话。内部不再按会话创建者、本轮发起人或项目编辑角色二次限制。会话的存储归属保持稳定，工作区绑定和历史对所有参与者一致；模型调用、Git 推送与 PR 仍使用**当前这一轮发言人**的个人凭据。
+</code></pre></details></article><article id="case2"><small>案例 02　/　补搜找回证据</small><h2>我填了一个大于 65535 的 HTTP 端口，哪里会拒绝启动，有没有测试覆盖？</h2><p class="note"><b>复盘</b>　首轮缺少校验和测试。补搜后，S6 给出端口上限，S7 给出 65536 的测试。</p><h3>原始回答</h3><div class="answer">会拒绝启动的位置是 `internal/config/endpoints.go` 里的 `httpPortFromEnv()`：它读取 `AGENTFLOW_HTTP_PORT`，并在 `n &lt; 1 || n &gt; 65535` 时直接返回 `invalid AGENTFLOW_HTTP_PORT ...` 错误；这就是端口大于 65535 被拒绝的机制。<a href="#case2-S6">[S6]</a>
+
+有测试覆盖，而且是单元测试覆盖：`internal/config/endpoints_env_test.go` 的 `TestHTTPPortFromEnv` 明确包含了 `65536` 这个用例，并要求它返回错误；同一个测试还覆盖了 `0`、`65535`、空值和非数字值。<a href="#case2-S7">[S7]</a>
+
+补充一点：如果你问的是“HTTP 请求里带的端口”而不是启动配置端口，浏览器开发服务器路径解析也有同样的上限检查——`parseDevServerPath()` 与 `handleDevServerHTTP()` 都会在 `port &gt; 65535` 时拒绝。<a href="#case2-S9">[S9]</a><a href="#case2-S16">[S16]</a></div><details><summary>执行过程 · gpt-5.4-mini · live-LF-008</summary><ol><li>检索仓库 · BM25 + 字面匹配 + 向量 · RRF（优先字面匹配） 检索得到 5 个片段；扩展检索词：listen port；本地重排：30 个候选 → 5 个片段</li><li>模型分析 · 第 1 轮</li><li>补充检索 · 全库 BM25 补搜，文件类型软优先（any），返回 8 个片段</li><li>补充检索 · 全库 BM25 补搜，文件类型软优先（code），返回 8 个片段</li><li>补充检索 · 全库 BM25 补搜，文件类型软优先（code），返回 8 个片段</li><li>模型分析 · 第 2 轮</li><li>完成回答 · 22 个可追溯来源</li></ol></details><h3>模型看到的片段 · 22</h3><details id="case2-S1"><summary>S1 · .github/workflows/platform.yml:124–170</summary><a href="https://github.com/Tencent/LoopForge/blob/e89cda9804643d3631e77652d1bca47a079adb69/.github/workflows/platform.yml#L124-L170">查看该提交的原文 ↗</a><pre><code>        run: |
+          repo=&quot;$RUNNER_TEMP/e2e-repo&quot;
+          mkdir -p &quot;$repo/src&quot;
+          git -C &quot;$repo/src&quot; init -q -b main
+          echo baseline &gt; &quot;$repo/src/README.md&quot;
+          git -C &quot;$repo/src&quot; -c user.name=e2e -c user.email=e2e@local add README.md
+          git -C &quot;$repo/src&quot; -c user.name=e2e -c user.email=e2e@local commit -qm baseline
+          git clone -q --bare &quot;$repo/src&quot; &quot;$repo/remote.git&quot;
+          echo &quot;AGENTFLOW_E2E_REPO_CLONE_URL=$repo/remote.git&quot; &gt;&gt; &quot;$GITHUB_ENV&quot;
+          echo &quot;AGENTFLOW_E2E_REPO_BRANCH=main&quot; &gt;&gt; &quot;$GITHUB_ENV&quot;
+          token_b=$(node --input-type=module &lt;&lt;&#x27;JS&#x27;
+          import fs from &#x27;node:fs&#x27;;
+          const base=process.env.AGENTFLOW_E2E_BASE || &#x27;http://127.0.0.1:8090&#x27;;
+          const password=fs.readFileSync(process.env.LOOPFORGE_UNCONFIGURED_PASSWORD_FILE,&#x27;utf8&#x27;).trim();
+          const login=await fetch(base+&#x27;/api/auth/password&#x27;,{method:&#x27;POST&#x27;,headers:{Origin:base,&#x27;Content-Type&#x27;:&#x27;application/json&#x27;},body:JSON.stringify({login:process.env.LOOPFORGE_UNCONFIGURED_USER,password})});
+          if(!login.ok)throw new Error(&#x27;Second-user login: HTTP &#x27;+login.status);
+          const cookie=(login.headers.get(&#x27;set-cookie&#x27;)||&#x27;&#x27;).split(&#x27;;&#x27;)[0];
+          if(!cookie)throw new Error(&#x27;Second-user login: HTTP &#x27;+login.status+&#x27; without a session cookie&#x27;);
+          const created=await fetch(base+&#x27;/api/auth/tokens&#x27;,{method:&#x27;POST&#x27;,headers:{Origin:base,Cookie:cookie,&#x27;Content-Type&#x27;:&#x27;application/json&#x27;},body:JSON.stringify({name:&#x27;e2e-second-user&#x27;,expiresInDays:1})});
+          if(!created.ok)throw new Error(&#x27;Second-user token: HTTP &#x27;+created.status);
+          const {token}=await created.json();
+          if(!token)throw new Error(&#x27;Second-user token response has no token&#x27;);
+          process.stdout.write(token);
+          JS
+          )
+          echo &quot;::add-mask::$token_b&quot;
+          echo &quot;AGENTFLOW_E2E_TOKEN_B=$token_b&quot; &gt;&gt; &quot;$GITHUB_ENV&quot;
+      - run: node --test --test-concurrency=1 --test-reporter=spec e2e/api/*.test.mjs
+      - run: npx playwright test --config playwright.config.mjs
+        working-directory: e2e
+      - run: npx playwright test --config public/playwright.config.mjs
+        env:
+          LOOPFORGE_UNCONFIGURED_USER: e2e-no-key
+          LOOPFORGE_UNCONFIGURED_PASSWORD_FILE: ${{ github.workspace }}/.local/no-key-password
+        working-directory: e2e
+      # Separate steps so a failing suite stays failed: these are skipped
+      # unless every suite above succeeded, and a low hit rate fails the job.
+      - name: Export registered HTTP routes
+        run: AGENTFLOW_ROUTES_OUT=&quot;${{ runner.temp }}/routes.json&quot; go test ./internal/httpapi -run &#x27;^TestRouteInventoryExport$&#x27; -count=1
+      - name: Require registered routes to be hit at least 85%
+        run: node e2e/coverage/route-coverage.mjs --routes &quot;${{ runner.temp }}/routes.json&quot; --log /tmp/loopforge.log --min 85
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: platform-browser-results
+          path: e2e/test-results/
+          if-no-files-found: ignore</code></pre></details><details id="case2-S2"><summary>S2 · CHANGELOG.md:42–59</summary><a href="https://github.com/Tencent/LoopForge/blob/e89cda9804643d3631e77652d1bca47a079adb69/CHANGELOG.md#L42-L59">查看该提交的原文 ↗</a><pre><code>## 0.3.8 — header sign-in hardening and a GHCR mirror option
+
+- With `AGENTFLOW_TRUST_IDENTITY_HEADERS=true`, identity headers such as `Staffname` are ignored on requests that carry `X-Forwarded-For`, `Forwarded` or `X-Real-IP`, unless the gateway also sends `X-AgentFlow-Gateway-Secret` matching the new `AGENTFLOW_IDENTITY_HEADER_SECRET`. A client behind a pass-through reverse proxy could otherwise sign in as any account. Deployments with the option off are unaffected.
+- MCP, REST and quick-access snippets copied from an HTTPS studio use `https://` endpoints, so agents no longer send their Bearer token over cleartext HTTP.
+- `MIRROR=&lt;host&gt; ./start.sh` pulls `&lt;host&gt;/tencent/loopforge:&lt;version&gt;` and tags it back to the name pinned in `compose.yaml`. `ghcr.nju.edu.cn` is one such host. Unset `MIRROR` still pulls `ghcr.io` directly. `MIRROR=&lt;host&gt; ./start.sh pull` refreshes through the same host. Setting `MIRROR` trusts that host. The published image stays on GHCR, and the GitHub Release records its digest. `registry-mirrors` such as `https://docker.nju.edu.cn` only accelerates Docker Hub.
+- The release workflow publishes GHCR only. It no longer copies the image to `ccr.ccs.tencentyun.com`.
+- The assistant asks before handing a requirement to an SOP, does not run a rejected proposal, and no longer runs the same draft twice after a timeout.
+- The side browser renders sandbox dev servers natively instead of through screencast frames.
+- The workbench shows the image&#x27;s short git commit in the corner.
+- The AI orchestrator&#x27;s canvas build animations are back, and follow the dark theme.
+- The chatbot clears the missing-key notice once quick access saves a key.
+- Sandbox Git cleanup keeps `index.lock` while a process holds it through a bind-mounted or hard-linked path.
+- Tool messages and executor output are clipped on UTF-8 character boundaries.
+
+Before upgrading a deployment that signs users in by header behind a proxy adding forwarding headers, set `AGENTFLOW_IDENTITY_HEADER_SECRET` and have the gateway send it in `X-AgentFlow-Gateway-Secret`; otherwise header sign-in falls back to guest after the upgrade. See `docs/deployment.md`.
+
+No migrations are required.
+</code></pre></details><details id="case2-S3"><summary>S3 · README.zh-CN.md:238–249</summary><a href="https://github.com/Tencent/LoopForge/blob/e89cda9804643d3631e77652d1bca47a079adb69/README.zh-CN.md#L238-L249">查看该提交的原文 ↗</a><pre><code>## 文档
+
+| 我想了解 | 从这里开始 |
+| --- | --- |
+| 部署、账号、执行机器与凭据 | [部署指南](docs/deployment.md) |
+| 对话工作区、AI 定时任务与 Token 成本口径 | [对话工作区](docs/conversation-workspaces.md) · [AI 定时任务](docs/ai-scheduled-task-capabilities.md) · [Token 成本统计](docs/token-pricing.md) |
+| 本地工作流的安装、使用与版本选择 | [LoopForge Local](docs/local/usage.zh-CN.md) · [版本差异](docs/local/editions.md) |
+| 扩展平台或接入 HTTP / MCP API | [架构](docs/architecture.md) · [API 参考](docs/api/README.md) · [共享定时任务 API](docs/api/shared-schedules.md) |
+| 参与前端开发 | [前端设计约定](design.md) |
+| 功能覆盖与发布就绪情况 | [实测记录](docs/validation.md) · [验收矩阵](docs/testing/acceptance-matrix.md) · [发布评审](docs/release-readiness.md) |
+| 来源与长期维护方式 | [开源范围](docs/open-source-scope.md) · [上游同步策略](docs/upstream-sync.md) |
+</code></pre></details><details id="case2-S4"><summary>S4 · .github/workflows/platform.yml:68–123</summary><a href="https://github.com/Tencent/LoopForge/blob/e89cda9804643d3631e77652d1bca47a079adb69/.github/workflows/platform.yml#L68-L123">查看该提交的原文 ↗</a><pre><code>  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      AGENTFLOW_E2E_TOKEN_FILE: ${{ github.workspace }}/e2e/.auth/api-token
+      AGENTFLOW_E2E_DOCKER: &#x27;1&#x27;
+      LOOPFORGE_UNCONFIGURED_USER: e2e-no-key
+      LOOPFORGE_UNCONFIGURED_PASSWORD_FILE: ${{ github.workspace }}/.local/no-key-password
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version: &#x27;22&#x27;
+      - run: npm ci
+        working-directory: e2e
+      - run: npm audit --audit-level=high
+        working-directory: e2e
+      - run: bash ../scripts/install-playwright-deps.sh npx playwright
+        working-directory: e2e
+      - name: Start clean local installation
+        run: |
+          bash scripts/dev.sh &gt; /tmp/loopforge.log 2&gt;&amp;1 &amp;
+          for attempt in $(seq 1 300); do
+            if curl -fsS http://127.0.0.1:8090/api/health; then exit 0; fi
+            sleep 2
+          done
+          cat /tmp/loopforge.log
+          exit 1
+      - name: Provision account without model credentials
+        run: |
+          python3 -c &#x27;import pathlib,secrets; p=pathlib.Path(&quot;.local/no-key-password&quot;); p.write_text(secrets.token_urlsafe(20)); p.chmod(0o600)&#x27;
+          node --input-type=module &lt;&lt;&#x27;JS&#x27;
+          import fs from &#x27;node:fs&#x27;;
+          const base=process.env.AGENTFLOW_E2E_BASE || &#x27;http://127.0.0.1:8090&#x27;;
+          const password=fs.readFileSync(process.env.LOOPFORGE_UNCONFIGURED_PASSWORD_FILE,&#x27;utf8&#x27;).trim();
+          const response=await fetch(base+&#x27;/api/auth/register&#x27;,{
+            method:&#x27;POST&#x27;,headers:{Origin:base,&#x27;Content-Type&#x27;:&#x27;application/json&#x27;},
+            body:JSON.stringify({login:process.env.LOOPFORGE_UNCONFIGURED_USER,password}),
+          });
+          if(!response.ok)throw new Error(&#x27;Acceptance signup: HTTP &#x27;+response.status);
+          const {user,admin}=await response.json();
+          if(admin)throw new Error(&#x27;Acceptance account must be an ordinary member&#x27;);
+          const cookie=(response.headers.get(&#x27;set-cookie&#x27;)||&#x27;&#x27;).split(&#x27;;&#x27;)[0];
+          if(!cookie)throw new Error(&#x27;Acceptance signup: HTTP &#x27;+response.status+&#x27; without a session cookie&#x27;);
+          const project=await fetch(base+&#x27;/api/projects/welcome&#x27;,{headers:{Cookie:cookie}}).then(r=&gt;r.json());
+          if(!project.members?.some(member=&gt;member.userId===user.id))throw new Error(&#x27;Acceptance account did not join the welcome project&#x27;);
+          JS
+      - run: node e2e/setup-auth.mjs
+      # Mirror e2e/local.sh: a disposable bare remote enables the
+      # repository-bound API tests (repoSkip), and the ordinary member&#x27;s token
+      # enables the second-user cases (tokenBSkip). The API runs on this host,
+      # so it can clone the local path.
+      - name: Provision disposable repository and second-user token</code></pre></details><details id="case2-S5"><summary>S5 · .github/workflows/platform.yml:171–218</summary><a href="https://github.com/Tencent/LoopForge/blob/e89cda9804643d3631e77652d1bca47a079adb69/.github/workflows/platform.yml#L171-L218">查看该提交的原文 ↗</a><pre><code>  first-run:
+    # The path a new user takes: one-command install, then accounts created in the browser.
+    # Pulls the GHCR release pinned in compose.yaml; release.yml smoke-tests each newly published image.
+    # A pin bumped ahead of its tag has no image yet, so that commit is checked from source.
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      LOOPFORGE_TEST_URL: http://127.0.0.1:8090
+      LOOPFORGE_UNCONFIGURED_USER: e2e-no-key
+      LOOPFORGE_UNCONFIGURED_PASSWORD_FILE: ${{ github.workspace }}/.local/no-key-password
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version: &#x27;22&#x27;
+      - run: npm ci
+        working-directory: e2e
+      - run: bash ../scripts/install-playwright-deps.sh npx playwright
+        working-directory: e2e
+      - name: Install the pinned release, or build it while that release is not published yet
+        run: |
+          pinned=$(sed -n &#x27;s/^ *image: \${LOOPFORGE_IMAGE:-\(.*\)}$/\1/p&#x27; compose.yaml)
+          if docker manifest inspect &quot;$pinned&quot; &gt; /dev/null 2&gt;&amp;1; then
+            ./start.sh -d
+          else
+            echo &quot;::notice::$pinned is not published yet; building this checkout&quot;
+            ./start.sh dev
+          fi
+      - name: Generate test passwords
+        run: |
+          mkdir -p .local
+          python3 -c &#x27;import pathlib,secrets
+          for n in (&quot;admin-password&quot;,&quot;no-key-password&quot;):
+              p=pathlib.Path(&quot;.local&quot;)/n; p.write_text(secrets.token_urlsafe(20)); p.chmod(0o600)&#x27;
+      - run: npx playwright test --config public/playwright.config.mjs 00-first-run
+        env:
+          LOOPFORGE_FRESH_INSTALL: &#x27;1&#x27;
+        working-directory: e2e
+      - run: npx playwright test --config public/playwright.config.mjs
+        working-directory: e2e
+      - if: failure()
+        run: docker compose logs platform | tail -200
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: first-run-results
+          path: e2e/test-results/
+          if-no-files-found: ignore</code></pre></details><details id="case2-S6"><summary>S6 · internal/config/endpoints.go:72–81</summary><a href="https://github.com/Tencent/LoopForge/blob/e89cda9804643d3631e77652d1bca47a079adb69/internal/config/endpoints.go#L72-L81">查看该提交的原文 ↗</a><pre><code>// httpPortFromEnv returns AGENTFLOW_HTTP_PORT, defaulting to defaultAPIPort,
+// and rejects values that are not a TCP port number.
+func httpPortFromEnv() (string, error) {
+	port := firstNonEmpty(env(&quot;AGENTFLOW_HTTP_PORT&quot;), defaultAPIPort)
+	if n, err := strconv.Atoi(port); err != nil || n &lt; 1 || n &gt; 65535 {
+		return &quot;&quot;, fmt.Errorf(&quot;invalid AGENTFLOW_HTTP_PORT %q&quot;, port)
+	}
+	return port, nil
+}
+</code></pre></details><details id="case2-S7"><summary>S7 · internal/config/endpoints_env_test.go:5–34</summary><a href="https://github.com/Tencent/LoopForge/blob/e89cda9804643d3631e77652d1bca47a079adb69/internal/config/endpoints_env_test.go#L5-L34">查看该提交的原文 ↗</a><pre><code>func TestHTTPPortFromEnv(t *testing.T) {
+	cases := []struct {
+		value   string
+		want    string
+		wantErr bool
+	}{
+		{value: &quot;&quot;, want: defaultAPIPort},
+		{value: &quot;   &quot;, want: defaultAPIPort},
+		{value: &quot; 9090 &quot;, want: &quot;9090&quot;},
+		{value: &quot;1&quot;, want: &quot;1&quot;},
+		{value: &quot;65535&quot;, want: &quot;65535&quot;},
+		{value: &quot;0&quot;, wantErr: true},
+		{value: &quot;65536&quot;, wantErr: true},
+		{value: &quot;http&quot;, wantErr: true},
+	}
+	for _, tc := range cases {
+		t.Setenv(&quot;AGENTFLOW_HTTP_PORT&quot;, tc.value)
+		got, err := httpPortFromEnv()
+		if tc.wantErr {
+			if err == nil || err.Error() != `invalid AGENTFLOW_HTTP_PORT &quot;`+tc.value+`&quot;` {
+				t.Fatalf(&quot;httpPortFromEnv(%q) err = %v, want invalid port error&quot;, tc.value, err)
+			}
+			continue
+		}
+		if err != nil || got != tc.want {
+			t.Fatalf(&quot;httpPortFromEnv(%q) = %q, %v; want %q&quot;, tc.value, got, err, tc.want)
+		}
+	}
+}
+</code></pre></details><details id="case2-S8"><summary>S8 · chatbot/src/agent-browser-links.js:72–92</summary><a href="https://github.com/Tencent/LoopForge/blob/e89cda9804643d3631e77652d1bca47a079adb69/chatbot/src/agent-browser-links.js#L72-L92">查看该提交的原文 ↗</a><pre><code>// devServerTarget returns the port and path of a plain-HTTP address on the
+// execution machine (a dev server), or null. Those pages are shown natively:
+// the platform proxies the port, so the user&#x27;s own browser renders them.
+// Workspace files (file:///workspace/…) are served the same way; their
+// &quot;port&quot; is &quot;file&quot;.
+export function devServerTarget(raw) {
+  let url;
+  try {
+    url = new URL(String(raw || &quot;&quot;).trim());
+  } catch {
+    return null;
+  }
+  if (url.protocol === &quot;file:&quot;) {
+    if (url.host || !url.pathname || url.pathname === &quot;/&quot;) return null;
+    return { port: devFile, path: `${url.pathname}${url.search}${url.hash}` };
+  }
+  if (url.protocol !== &quot;http:&quot; || !localHost.test(url.hostname)) return null;
+  const port = Number(url.port || 80);
+  if (!Number.isInteger(port) || port &lt;= 0 || port &gt; 65535) return null;
+  return { port, path: `${url.pathname || &quot;/&quot;}${url.search}${url.hash}` };
+}</code></pre></details><details id="case2-S9"><summary>S9 · internal/httpapi/browser_devserver.go:47–65</summary><a href="https://github.com/Tencent/LoopForge/blob/e89cda9804643d3631e77652d1bca47a079adb69/internal/httpapi/browser_devserver.go#L47-L65">查看该提交的原文 ↗</a><pre><code>// parseDevServerPath splits /devpreview/{runID}/{port}/{rest}. rest keeps its
+// escaping; slash reports whether anything, even &quot;/&quot;, follows the port.
+func parseDevServerPath(escaped string) (runID string, port int, rest string, slash, ok bool) {
+	tail, found := strings.CutPrefix(escaped, devServerPathPrefix)
+	if !found {
+		return &quot;&quot;, 0, &quot;&quot;, false, false
+	}
+	runID, tail, found = strings.Cut(tail, &quot;/&quot;)
+	if !found || !devServerRunIDPattern.MatchString(runID) {
+		return &quot;&quot;, 0, &quot;&quot;, false, false
+	}
+	rawPort, rest, slash := strings.Cut(tail, &quot;/&quot;)
+	port, err := strconv.Atoi(rawPort)
+	if err != nil || port &lt;= 0 || port &gt; 65535 || strconv.Itoa(port) != rawPort {
+		return &quot;&quot;, 0, &quot;&quot;, false, false
+	}
+	return runID, port, rest, slash, true
+}
+</code></pre></details><details id="case2-S10"><summary>S10 · local/.claude/skills/brainstorming/scripts/server.cjs:318–348</summary><a href="https://github.com/Tencent/LoopForge/blob/e89cda9804643d3631e77652d1bca47a079adb69/local/.claude/skills/brainstorming/scripts/server.cjs#L318-L348">查看该提交的原文 ↗</a><pre><code>
+  // Check every 60s: exit if owner process died or idle for 30 minutes
+  const lifecycleCheck = setInterval(() =&gt; {
+    if (!ownerAlive()) shutdown(&#x27;owner process exited&#x27;);
+    else if (Date.now() - lastActivity &gt; IDLE_TIMEOUT_MS) shutdown(&#x27;idle timeout&#x27;);
+  }, 60 * 1000);
+  lifecycleCheck.unref();
+
+  // Validate owner PID at startup. If it&#x27;s already dead, the PID resolution
+  // was wrong (common on WSL, Tailscale SSH, and cross-user scenarios).
+  // Disable monitoring and rely on the idle timeout instead.
+  if (ownerPid) {
+    try { process.kill(ownerPid, 0); }
+    catch (e) {
+      if (e.code !== &#x27;EPERM&#x27;) {
+        console.log(JSON.stringify({ type: &#x27;owner-pid-invalid&#x27;, pid: ownerPid, reason: &#x27;dead at startup&#x27; }));
+        ownerPid = null;
+      }
+    }
+  }
+
+  server.listen(PORT, HOST, () =&gt; {
+    const info = JSON.stringify({
+      type: &#x27;server-started&#x27;, port: Number(PORT), host: HOST,
+      url_host: URL_HOST, url: &#x27;http://&#x27; + URL_HOST + &#x27;:&#x27; + PORT,
+      screen_dir: CONTENT_DIR, state_dir: STATE_DIR
+    });
+    console.log(info);
+    fs.writeFileSync(path.join(STATE_DIR, &#x27;server-info&#x27;), info + &#x27;\n&#x27;);
+  });
+}</code></pre></details><details id="case2-S11"><summary>S11 · local/.codebuddy/skills/brainstorming/scripts/server.cjs:318–348</summary><a href="https://github.com/Tencent/LoopForge/blob/e89cda9804643d3631e77652d1bca47a079adb69/local/.codebuddy/skills/brainstorming/scripts/server.cjs#L318-L348">查看该提交的原文 ↗</a><pre><code>
+  // Check every 60s: exit if owner process died or idle for 30 minutes
+  const lifecycleCheck = setInterval(() =&gt; {
+    if (!ownerAlive()) shutdown(&#x27;owner process exited&#x27;);
+    else if (Date.now() - lastActivity &gt; IDLE_TIMEOUT_MS) shutdown(&#x27;idle timeout&#x27;);
+  }, 60 * 1000);
+  lifecycleCheck.unref();
+
+  // Validate owner PID at startup. If it&#x27;s already dead, the PID resolution
+  // was wrong (common on WSL, Tailscale SSH, and cross-user scenarios).
+  // Disable monitoring and rely on the idle timeout instead.
+  if (ownerPid) {
+    try { process.kill(ownerPid, 0); }
+    catch (e) {
+      if (e.code !== &#x27;EPERM&#x27;) {
+        console.log(JSON.stringify({ type: &#x27;owner-pid-invalid&#x27;, pid: ownerPid, reason: &#x27;dead at startup&#x27; }));
+        ownerPid = null;
+      }
+    }
+  }
+
+  server.listen(PORT, HOST, () =&gt; {
+    const info = JSON.stringify({
+      type: &#x27;server-started&#x27;, port: Number(PORT), host: HOST,
+      url_host: URL_HOST, url: &#x27;http://&#x27; + URL_HOST + &#x27;:&#x27; + PORT,
+      screen_dir: CONTENT_DIR, state_dir: STATE_DIR
+    });
+    console.log(info);
+    fs.writeFileSync(path.join(STATE_DIR, &#x27;server-info&#x27;), info + &#x27;\n&#x27;);
+  });
+}</code></pre></details><details id="case2-S12"><summary>S12 · local/.cursor/skills/brainstorming/scripts/server.cjs:318–348</summary><a href="https://github.com/Tencent/LoopForge/blob/e89cda9804643d3631e77652d1bca47a079adb69/local/.cursor/skills/brainstorming/scripts/server.cjs#L318-L348">查看该提交的原文 ↗</a><pre><code>
+  // Check every 60s: exit if owner process died or idle for 30 minutes
+  const lifecycleCheck = setInterval(() =&gt; {
+    if (!ownerAlive()) shutdown(&#x27;owner process exited&#x27;);
+    else if (Date.now() - lastActivity &gt; IDLE_TIMEOUT_MS) shutdown(&#x27;idle timeout&#x27;);
+  }, 60 * 1000);
+  lifecycleCheck.unref();
+
+  // Validate owner PID at startup. If it&#x27;s already dead, the PID resolution
+  // was wrong (common on WSL, Tailscale SSH, and cross-user scenarios).
+  // Disable monitoring and rely on the idle timeout instead.
+  if (ownerPid) {
+    try { process.kill(ownerPid, 0); }
+    catch (e) {
+      if (e.code !== &#x27;EPERM&#x27;) {
+        console.log(JSON.stringify({ type: &#x27;owner-pid-invalid&#x27;, pid: ownerPid, reason: &#x27;dead at startup&#x27; }));
+        ownerPid = null;
+      }
+    }
+  }
+
+  server.listen(PORT, HOST, () =&gt; {
+    const info = JSON.stringify({
+      type: &#x27;server-started&#x27;, port: Number(PORT), host: HOST,
+      url_host: URL_HOST, url: &#x27;http://&#x27; + URL_HOST + &#x27;:&#x27; + PORT,
+      screen_dir: CONTENT_DIR, state_dir: STATE_DIR
+    });
+    console.log(info);
+    fs.writeFileSync(path.join(STATE_DIR, &#x27;server-info&#x27;), info + &#x27;\n&#x27;);
+  });
+}</code></pre></details><details id="case2-S13"><summary>S13 · docs/validation.md:140–153</summary><a href="https://github.com/Tencent/LoopForge/blob/e89cda9804643d3631e77652d1bca47a079adb69/docs/validation.md#L140-L153">查看该提交的原文 ↗</a><pre><code>## Fixes covered by the checks
+
+The home composer now accepts drafts before model setup, links to the credential field and updates sending availability after credentials are saved. Returning from settings retains the draft. Credential-related browser tests disable traces and screenshots.
+
+Avatar fallbacks and Bot refresh use external JavaScript handlers compatible with the existing Content Security Policy. Whole-view browser checks reject runtime and CSP errors. An explicitly configured assistant model is displayed by its actual model ID.
+
+Fresh MySQL installs explicitly apply the upstream observability generated-column baseline before catalog installation. Both initial and repeat installation were verified; application startup still does not run data migrations.
+
+Third-party notices are maintained at the repository root. Package creation generates the local distribution notice rather than maintaining a second source copy. The local component&#x27;s entry documentation and shared project policies remain consolidated.
+
+A first visit to an installation without accounts creates the administrator in the browser; afterwards the login page offers self sign-up unless `AGENTFLOW_ALLOW_SIGNUP=false`. The home page shows a dismissible getting-started checklist that tracks the model key, project, first conversation, first run and repository connection, and the composer shows a prominent notice while no key is configured. The welcome project seed no longer requires an `admin` account, and the installer waits for the API before applying seeds (a fresh install previously failed with a missing `run_telemetry` table). Without a photo service, avatars are rendered locally instead of returning 502.
+
+The repository modal opened by the checklist had no submit handler, so saving reloaded the page; it now saves. Repository writes were accepted from any signed-in user; they now require the project owner or a platform administrator.
+</code></pre></details><details id="case2-S14"><summary>S14 · internal/gitwork/ssh_remote.go:106–133</summary><a href="https://github.com/Tencent/LoopForge/blob/e89cda9804643d3631e77652d1bca47a079adb69/internal/gitwork/ssh_remote.go#L106-L133">查看该提交的原文 ↗</a><pre><code>// splitSSHRemote extracts user, host, path and port from an ssh:// URL or an
+// scp-style address. It rejects passwords and out-of-range ports; the caller
+// validates and normalizes the returned parts.
+func splitSSHRemote(s string) (user, host, path, port string, ok bool) {
+	port = &quot;22&quot;
+	if strings.HasPrefix(s, &quot;ssh://&quot;) {
+		u, err := url.Parse(s)
+		if err != nil || u.User == nil || strings.HasSuffix(u.Host, &quot;:&quot;) {
+			return &quot;&quot;, &quot;&quot;, &quot;&quot;, &quot;&quot;, false
+		}
+		if _, hasPassword := u.User.Password(); hasPassword {
+			return &quot;&quot;, &quot;&quot;, &quot;&quot;, &quot;&quot;, false
+		}
+		if u.Port() != &quot;&quot; {
+			p, err := strconv.Atoi(u.Port())
+			if err != nil || p &lt; 1 || p &gt; 65535 {
+				return &quot;&quot;, &quot;&quot;, &quot;&quot;, &quot;&quot;, false
+			}
+			port = strconv.Itoa(p)
+		}
+		return u.User.Username(), u.Hostname(), u.Path, port, true
+	}
+	if m := sshSCP.FindStringSubmatch(s); m != nil {
+		return m[1], strings.Trim(m[2], &quot;[]&quot;), m[3], port, true
+	}
+	return &quot;&quot;, &quot;&quot;, &quot;&quot;, &quot;&quot;, false
+}
+</code></pre></details><details id="case2-S15"><summary>S15 · web/app/git-ssh.js:1–41</summary><a href="https://github.com/Tencent/LoopForge/blob/e89cda9804643d3631e77652d1bca47a079adb69/web/app/git-ssh.js#L1-L41">查看该提交的原文 ↗</a><pre><code>// Canonicalize IPv6 spellings for comparisons with the server&#x27;s host metadata.
+globalThis.LoopForgeGitSSHHost = function normalizeSSHHost(endpoint) {
+  const match = /^(\[[^\]]+\]|[^:]+):(\d+)$/.exec(String(endpoint || &#x27;&#x27;));
+  if (!match) return &#x27;&#x27;;
+  let host = match[1].toLowerCase();
+  if (host.startsWith(&#x27;[&#x27;)) {
+    try { host = new URL(`http://${host}`).hostname; } catch { return &#x27;&#x27;; }
+  }
+  return `${host}:${Number(match[2])}`;
+};
+
+// Address preview only. The repository API validates and pins the SSH host.
+globalThis.LoopForgeGitSSH = function parseSSHRepository(raw) {
+  const address = String(raw || &#x27;&#x27;).trim().replace(/^[&#x27;&quot;]|[&#x27;&quot;]$/g, &#x27;&#x27;).replace(/^git clone /, &#x27;&#x27;).replace(/^[&#x27;&quot;]|[&#x27;&quot;]$/g, &#x27;&#x27;);
+  if (!address || /[\s%?#\\]/.test(address)) return null;
+  let user, host, port = &#x27;22&#x27;, path, cloneUrl;
+  if (address.startsWith(&#x27;ssh://&#x27;)) {
+    const parsed = /^ssh:\/\/([^@]+)@(\[[^\]]+\]|[^:/]+)(?::(\d+))?(\/.+)$/.exec(address);
+    if (!parsed) return null;
+    [, user, host, , path] = parsed;
+    if (parsed[3]) port = String(Number(parsed[3]));
+    cloneUrl = `ssh://${user}@${host.toLowerCase()}:${port}${path}`;
+  } else {
+    const parsed = /^([^@]+)@(\[[^\]]+\]|[^:/]+):(.+)$/.exec(address);
+    if (!parsed) return null;
+    [, user, host, path] = parsed;
+    cloneUrl = `${user}@${host.toLowerCase()}:${path}`;
+  }
+  if (!/^[a-z0-9_][a-z0-9_.-]*$/i.test(user) || !/^(?:[a-z0-9][a-z0-9.-]*|\[[a-f0-9:]+\])$/i.test(host) || host.includes(&#x27;..&#x27;) || Number(port) &lt; 1 || Number(port) &gt; 65535) return null;
+  const segments = path.replace(/^\//, &#x27;&#x27;).split(&#x27;/&#x27;);
+  if (segments.some(segment =&gt; !/^[a-z0-9_.~-]+$/i.test(segment) || segment === &#x27;.&#x27; || segment === &#x27;..&#x27;)) return null;
+  const name = segments[segments.length - 1].replace(/\.git$/, &#x27;&#x27;);
+  if (!name) return null;
+  const endpoint = globalThis.LoopForgeGitSSHHost(`${host}:${port}`);
+  if (!endpoint) return null;
+  // git@github.com: stays a GitHub repository (HTTPS + token, automatic PRs),
+  // the same as on the server; only an explicit provider &quot;ssh&quot; uses SSH there.
+  if (endpoint === &#x27;github.com:22&#x27;) return null;
+  return { provider: &#x27;ssh&#x27;, host: endpoint, project: `${host.toLowerCase()}${port === &#x27;22&#x27; ? &#x27;&#x27; : &#x27;:&#x27; + port}/${segments.join(&#x27;/&#x27;)}`, name, cloneUrl, webUrl: &#x27;&#x27; };
+};
+</code></pre></details><details id="case2-S16"><summary>S16 · internal/runtime/browser_devserver.go:63–127</summary><a href="https://github.com/Tencent/LoopForge/blob/e89cda9804643d3631e77652d1bca47a079adb69/internal/runtime/browser_devserver.go#L63-L127">查看该提交的原文 ↗</a><pre><code>func handleDevServerHTTP(ctx context.Context, runID string, req *domain.BrowserHTTPRequest) (domain.BrowserState, error) {
+	if req == nil || req.Port &lt;= 0 || req.Port &gt; 65535 || !strings.HasPrefix(req.Path, &quot;/&quot;) || strings.ContainsAny(req.Path, &quot;\r\n&quot;) {
+		return domain.BrowserState{}, errors.New(&quot;无效的开发服务器请求&quot;)
+	}
+	client, endpoint, ok := devServerClientFor(ctx, runID)
+	if !ok {
+		return domain.BrowserState{Available: false, Reason: &quot;Agent 浏览器尚未启动：开发服务器预览需要它所在的沙箱网络&quot;}, nil
+	}
+	var method string
+	switch strings.ToUpper(strings.TrimSpace(req.Method)) {
+	case &quot;&quot;, http.MethodGet:
+		method = http.MethodGet
+	case http.MethodHead:
+		method = http.MethodHead
+	case http.MethodPost:
+		method = http.MethodPost
+	case http.MethodPut:
+		method = http.MethodPut
+	case http.MethodPatch:
+		method = http.MethodPatch
+	case http.MethodDelete:
+		method = http.MethodDelete
+	case http.MethodOptions:
+		method = http.MethodOptions
+	default:
+		return domain.BrowserState{}, errors.New(&quot;无效或不支持的 HTTP 请求方法&quot;)
+	}
+	target := &quot;http://localhost:&quot; + strconv.Itoa(req.Port) + req.Path
+	out, err := http.NewRequestWithContext(ctx, method, target, bytes.NewReader(req.Body))
+	if err != nil {
+		return domain.BrowserState{}, err
+	}
+	for name, values := range req.Header {
+		if devServerHopHeader(name) || strings.EqualFold(name, &quot;Host&quot;) {
+			continue
+		}
+		for _, v := range values {
+			out.Header.Add(name, v)
+		}
+	}
+	// Dev servers check Host against their allow list (Vite allowedHosts).
+	out.Host = &quot;localhost:&quot; + strconv.Itoa(req.Port)
+	res, err := client.Do(out)
+	if err != nil {
+		if errors.Is(err, ErrDevServerUnreachable) {
+			forgetDevServerEndpoint(runID, endpoint)
+		}
+		var unreachable devServerDialError
+		if errors.As(err, &amp;unreachable) {
+			if devServerRefused(unreachable.err) {
+				return domain.BrowserState{Available: true, Kind: endpoint.Kind, Reason: fmt.Sprintf(&quot;端口 %d 上没有正在监听的开发服务器&quot;, req.Port)}, nil
+			}
+			log.Printf(&quot;browser dev server dial run=%s kind=%s container=%s port=%d: %v&quot;, runID, endpoint.Kind, endpoint.Container, req.Port, unreachable.err)
+			return domain.BrowserState{Available: true, Kind: endpoint.Kind, Reason: fmt.Sprintf(&quot;连接端口 %d 失败：%v&quot;, req.Port, unreachable.err)}, nil
+		}
+		if ctx.Err() != nil {
+			return domain.BrowserState{Available: true, Kind: endpoint.Kind, Reason: fmt.Sprintf(&quot;端口 %d 的开发服务器响应超时&quot;, req.Port)}, nil
+		}
+		return domain.BrowserState{Available: true, Kind: endpoint.Kind, Reason: &quot;访问开发服务器失败：&quot; + err.Error()}, nil
+	}
+	defer res.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(res.Body, DevServerBodyLimit+1))
+	if err != nil {
+		return domain.BrowserState{Available: true, Kind: endpoint.Kind, Reason: &quot;读取开发服务器响应失败：&quot; + err.Error()}, nil
+	}</code></pre></details><details id="case2-S17"><summary>S17 · internal/runtime/browser_devserver.go:254–257</summary><a href="https://github.com/Tencent/LoopForge/blob/e89cda9804643d3631e77652d1bca47a079adb69/internal/runtime/browser_devserver.go#L254-L257">查看该提交的原文 ↗</a><pre><code>func dialDockerPort(ctx context.Context, container string, port int) (net.Conn, error) {
+	return dialExecPort(ctx, &quot;docker&quot;, &quot;exec&quot;, &quot;-i&quot;, container, &quot;node&quot;, &quot;-e&quot;, devServerPipeScript, strconv.Itoa(port))
+}
+</code></pre></details><details id="case2-S18"><summary>S18 · scripts/install-address.py:76–79</summary><a href="https://github.com/Tencent/LoopForge/blob/e89cda9804643d3631e77652d1bca47a079adb69/scripts/install-address.py#L76-L79">查看该提交的原文 ↗</a><pre><code>def url_for(host, port):
+    return f&#x27;http://[{host}]:{port}&#x27; if &#x27;:&#x27; in host else f&#x27;http://{host}:{port}&#x27;
+
+</code></pre></details><details id="case2-S19"><summary>S19 · internal/config/endpoints.go:93–112</summary><a href="https://github.com/Tencent/LoopForge/blob/e89cda9804643d3631e77652d1bca47a079adb69/internal/config/endpoints.go#L93-L112">查看该提交的原文 ↗</a><pre><code>// LoopbackURL turns a listen address into a same-host http URL, mapping
+// wildcard hosts to 127.0.0.1. It returns &quot;&quot; for unparseable addresses.
+func LoopbackURL(listenAddr string) string {
+	addr := strings.TrimSpace(listenAddr)
+	if addr == &quot;&quot; {
+		return &quot;&quot;
+	}
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		if strings.HasPrefix(addr, &quot;:&quot;) {
+			return &quot;http://127.0.0.1&quot; + addr
+		}
+		return &quot;&quot;
+	}
+	if host == &quot;&quot; || host == &quot;0.0.0.0&quot; || host == &quot;::&quot; || host == &quot;[::]&quot; {
+		host = &quot;127.0.0.1&quot;
+	}
+	return &quot;http://&quot; + net.JoinHostPort(host, port)
+}
+</code></pre></details><details id="case2-S20"><summary>S20 · chatbot/src/agent-browser-links.js:96–98</summary><a href="https://github.com/Tencent/LoopForge/blob/e89cda9804643d3631e77652d1bca47a079adb69/chatbot/src/agent-browser-links.js#L96-L98">查看该提交的原文 ↗</a><pre><code>// devServerOrigin is how the page&#x27;s address starts on the execution machine.
+export const devServerOrigin = (port) =&gt; (port === devFile ? &quot;file://&quot; : `http://localhost:${port}`);
+</code></pre></details><details id="case2-S21"><summary>S21 · internal/httpapi/browser_devserver.go:133–162</summary><a href="https://github.com/Tencent/LoopForge/blob/e89cda9804643d3631e77652d1bca47a079adb69/internal/httpapi/browser_devserver.go#L133-L162">查看该提交的原文 ↗</a><pre><code>func (h *browserHandlers) proxyDevServer(c *gin.Context, runID string, port int, path string) {
+	r := c.Request
+	if websocket.IsWebSocketUpgrade(r) {
+		devServerFail(c, http.StatusNotImplemented, &quot;开发服务器的实时连接（如热更新）暂不支持，修改代码后请刷新页面&quot;, false)
+		return
+	}
+	run, ok := h.devServerRun(c, runID)
+	if !ok {
+		return
+	}
+	body, err := io.ReadAll(http.MaxBytesReader(c.Writer, r.Body, devServerRequestLimit))
+	if err != nil {
+		devServerFail(c, http.StatusRequestEntityTooLarge, &quot;请求体过大&quot;, false)
+		return
+	}
+	prefix := devServerPrefix(runID, port)
+	target := path
+	if r.URL.RawQuery != &quot;&quot; {
+		target += &quot;?&quot; + r.URL.RawQuery
+	}
+	req := domain.BrowserRequest{Operation: &quot;http&quot;, HTTP: &amp;domain.BrowserHTTPRequest{
+		Port: port, Method: r.Method, Path: target, Header: devServerRequestHeader(r, prefix, port), Body: body,
+	}}
+	res, ok := h.devServerFetch(c, run, req, &quot;开发服务器暂不可用&quot;)
+	if !ok {
+		return
+	}
+	writeDevServerResponse(c, res, prefix, port)
+}
+</code></pre></details><details id="case2-S22"><summary>S22 · internal/runtime/browser_devserver_test.go:58–101</summary><a href="https://github.com/Tencent/LoopForge/blob/e89cda9804643d3631e77652d1bca47a079adb69/internal/runtime/browser_devserver_test.go#L58-L101">查看该提交的原文 ↗</a><pre><code>func TestHandleDevServerHTTPThroughEndpoint(t *testing.T) {
+	dev := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set(&quot;Content-Type&quot;, &quot;text/plain&quot;)
+		w.Header().Set(&quot;Connection&quot;, &quot;keep-alive&quot;)
+		_, _ = io.WriteString(w, r.Method+&quot; &quot;+r.URL.RequestURI()+&quot; &quot;+r.Host)
+	}))
+	defer dev.Close()
+	_, rawPort, _ := net.SplitHostPort(strings.TrimPrefix(dev.URL, &quot;http://&quot;))
+	port, _ := strconv.Atoi(rawPort)
+	lookup := devServerLookup
+	devServerLookup = func(context.Context, string) (browserEndpoint, bool) { return browserEndpoint{Kind: &quot;local&quot;}, true }
+	t.Cleanup(func() { devServerLookup = lookup })
+
+	state, err := HandleBrowser(context.Background(), &quot;dev-run&quot;, domain.BrowserRequest{Operation: &quot;http&quot;, HTTP: &amp;domain.BrowserHTTPRequest{Port: port, Method: &quot;POST&quot;, Path: &quot;/a?b=1&quot;}})
+	if err != nil || state.HTTP == nil {
+		t.Fatalf(&quot;state=%+v err=%v&quot;, state, err)
+	}
+	if got := string(state.HTTP.Body); got != &quot;POST /a?b=1 localhost:&quot;+rawPort {
+		t.Fatalf(&quot;body %q&quot;, got)
+	}
+	if _, hop := state.HTTP.Header[&quot;Connection&quot;]; hop {
+		t.Fatal(&quot;hop-by-hop header leaked&quot;)
+	}
+	if _, err := HandleBrowser(context.Background(), &quot;dev-run&quot;, domain.BrowserRequest{Operation: &quot;http&quot;, HTTP: &amp;domain.BrowserHTTPRequest{Port: port, Path: &quot;no-slash&quot;}}); err == nil {
+		t.Fatal(&quot;invalid path accepted&quot;)
+	}
+	if _, err := HandleBrowser(context.Background(), &quot;dev-run&quot;, domain.BrowserRequest{Operation: &quot;http&quot;, HTTP: &amp;domain.BrowserHTTPRequest{Port: port, Path: &quot;/a\r\nb: c&quot;}}); err == nil {
+		t.Fatal(&quot;CRLF path accepted&quot;)
+	}
+	if _, err := HandleBrowser(context.Background(), &quot;dev-run&quot;, domain.BrowserRequest{Operation: &quot;http&quot;, HTTP: &amp;domain.BrowserHTTPRequest{Port: port, Method: &quot;INVALID&quot;, Path: &quot;/&quot;}}); err == nil {
+		t.Fatal(&quot;invalid method accepted&quot;)
+	}
+	if _, err := HandleBrowser(context.Background(), &quot;dev-run&quot;, domain.BrowserRequest{Operation: &quot;http&quot;, HTTP: &amp;domain.BrowserHTTPRequest{Port: port, Method: &quot;TRACE&quot;, Path: &quot;/&quot;}}); err == nil {
+		t.Fatal(&quot;TRACE method accepted&quot;)
+	}
+	devServerLookup = func(context.Context, string) (browserEndpoint, bool) { return browserEndpoint{}, false }
+	devServerClients.Lock()
+	delete(devServerClients.items, &quot;other-run&quot;)
+	devServerClients.Unlock()
+	if state, _ := HandleBrowser(context.Background(), &quot;other-run&quot;, domain.BrowserRequest{Operation: &quot;http&quot;, HTTP: &amp;domain.BrowserHTTPRequest{Port: port, Path: &quot;/&quot;}}); state.Available || state.HTTP != nil {
+		t.Fatalf(&quot;missing browser: %+v&quot;, state)
+	}
+}
+</code></pre></details></article><article id="case3"><small>案例 03　/　引用正确，解释仍有错</small><h2>两个并行分支写同一工作区时，Runner 怎么保证它们拿到同一把锁？</h2><p class="note"><b>复盘</b>　S6 支持同一路径复用互斥锁，但回答把登记延迟解锁写成先解锁再恢复文件。defer 在此登记，释放发生在函数返回时。</p><h3>原始回答</h3><div class="answer">是，机制已经在这几段里显示出来了。
+
+- `prepareInvocationWorkspace` 在处理同一个 workspace 的并行分支时，先调用 `lockInvocationWorkspace(workspace)`，并且注释明确说“Parallel branches consuming the same upstream artifact write the same input file; chmod/write/chmod must not interleave.” 这说明它要用锁防止并发写互相穿插。随后它在 `defer` 里解锁，再去恢复产物、删除 gate 结果、写输入文件。<a href="#case3-S1">[S1]</a>
+- 真正的“同一把锁”来自 `lockInvocationWorkspace`：它先把 `workspace` 做 `Clean`，再尝试 `Abs`，把路径规范化成一个 key，然后用这个 key 去 `invocationWorkspaceLocks.LoadOrStore(key, &amp;sync.Mutex{})`。如果同一路径已经有锁，就拿到同一个 `*sync.Mutex`；如果没有，就创建并存进去。最后 `mu.Lock()` 后返回 `mu.Unlock`。因此，所有归一化后指向同一 workspace 的并行调用会竞争同一个 map 条目，也就拿到同一把锁。<a href="#case3-S6">[S6]</a>
+- `invocationWorkspaceLocks` 的声明也印证了这一点：它是一个 `sync.Map`，注释写着“cleaned absolute workspace -&gt; *sync.Mutex”，键就是清理后的绝对工作区路径。<a href="#case3-S12">[S12]</a>
+
+结论：Runner 不是靠“每个调用各自一把锁”，而是靠“把 workspace 规范化成统一 key，再用 `sync.Map` 共享同一个 `*sync.Mutex`”来保证并行分支拿到同一把锁。<a href="#case3-S6">[S6]</a><a href="#case3-S12">[S12]</a></div><details><summary>执行过程 · gpt-5.4-mini · frozen-mechanism</summary><ol><li>检索仓库 · BM25 检索得到 5 个片段</li><li>模型分析 · 第 1 轮</li><li>补充检索 · 全库 BM25 补搜，文件类型软优先（code），返回 8 个片段</li><li>模型分析 · 第 2 轮</li><li>完成回答 · 12 个可追溯来源</li></ol></details><h3>模型看到的片段 · 12</h3><details id="case3-S1"><summary>S1 · internal/runner/outputs.go:17–46</summary><a href="https://github.com/Tencent/LoopForge/blob/e89cda9804643d3631e77652d1bca47a079adb69/internal/runner/outputs.go#L17-L46">查看该提交的原文 ↗</a><pre><code>// prepareInvocationWorkspace writes the upstream inputs the control plane
+// resolved for this node and removes a gate result left by an earlier
+// invocation, so the engine never reads a stale terminal decision.
+func prepareInvocationWorkspace(workspace string, inv *domain.RunnerInvocation) error {
+	if inv == nil {
+		return nil
+	}
+	// Parallel branches consuming the same upstream artifact write the same
+	// input file; chmod/write/chmod must not interleave.
+	unlock := lockInvocationWorkspace(workspace)
+	defer unlock()
+	if _, err := runtime.RestoreMissingWorkspaceArtifacts(workspace, inv.ArchivedFiles); err != nil {
+		return fmt.Errorf(&quot;restore archived outputs: %w&quot;, err)
+	}
+	if rel := strings.TrimSpace(inv.GateResultPath); rel != &quot;&quot; {
+		if !domain.SafeWorkspaceRelPath(rel) {
+			return fmt.Errorf(&quot;unsafe gate result path %q&quot;, rel)
+		}
+		if err := os.RemoveAll(filepath.Join(workspace, filepath.FromSlash(rel))); err != nil {
+			return fmt.Errorf(&quot;clear gate result: %w&quot;, err)
+		}
+	}
+	for _, input := range inv.Inputs {
+		if err := writeInputFile(workspace, input); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+</code></pre></details><details id="case3-S2"><summary>S2 · internal/runtime/git_isolation.go:107–150</summary><a href="https://github.com/Tencent/LoopForge/blob/e89cda9804643d3631e77652d1bca47a079adb69/internal/runtime/git_isolation.go#L107-L150">查看该提交的原文 ↗</a><pre><code>// EnsureAgentFlowGitExcludes marks .agentflow/ ignored in the private clone so
+// agent git stash -u does not remove runtime hook files mid-session.
+func EnsureAgentFlowGitExcludes(workspace string) error {
+	// Parallel branches prepare the same checkout; check-then-append must not
+	// interleave or the block is appended twice.
+	gitExcludeMu.Lock()
+	defer gitExcludeMu.Unlock()
+	root, excludePath, err := openWorkspacePath(workspace, filepath.Join(workspace, &quot;.git&quot;, &quot;info&quot;, &quot;exclude&quot;))
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	if _, err := root.Stat(&quot;.git&quot;); err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	existing, err := root.ReadFile(excludePath)
+	if err != nil &amp;&amp; !os.IsNotExist(err) {
+		return err
+	}
+	if bytes.Contains(existing, []byte(agentFlowGitExcludeBlock)) {
+		return nil
+	}
+	if err := root.MkdirAll(filepath.Dir(excludePath), 0o700); err != nil {
+		return err
+	}
+	file, err := root.OpenFile(excludePath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	if len(existing) &gt; 0 &amp;&amp; !bytes.HasSuffix(existing, []byte(&quot;\n&quot;)) {
+		if _, err := file.WriteString(&quot;\n&quot;); err != nil {
+			return err
+		}
+	}
+	if _, err := file.WriteString(agentFlowGitExcludeBlock); err != nil {
+		return fmt.Errorf(&quot;write AgentFlow runtime excludes: %w&quot;, err)
+	}
+	return nil
+}
+</code></pre></details><details id="case3-S3"><summary>S3 · docs/conversation-native-cli.md:1–44</summary><a href="https://github.com/Tencent/LoopForge/blob/e89cda9804643d3631e77652d1bca47a079adb69/docs/conversation-native-cli.md#L1-L44">查看该提交的原文 ↗</a><pre><code># 会话执行机器与原生工作区
+
+发送首条消息、实际开始生成时固定执行机器，之后不能修改。发送前选择机器只保存在本地草稿，不创建空会话；机器列表刷新保留草稿选择，个人默认机器未加载时不能首发。历史上因选择机器产生的空草稿可以重新选择，也不常驻会话侧栏。未记录执行机器的存量会话归属云端，不使用用户后来修改的默认机器。新会话选择远程 Runner 后，平台模式、工作区模式、标题生成和独立审批模型都由该 Runner 执行；机器不可用时返回错误，等待原机器恢复。
+
+平台模式保留平台管理工具，并限制原生写入和命令。用 `workbench_workspace_open` 选一个运行环境（Docker 或 native：Linux bwrap / macOS seatbelt 沙箱）打开工作区后，当前 CLI 阶段退出并保存原生日志；平台轮换工具令牌，在同一机器上续接原生会话重新启动 CLI，启用原生文件、补丁与命令工具。Docker 与 bwrap 模式下 cwd 都是 `&lt;会话根&gt;/ws`（工作区模式下它挂的就是运行工作区），按 cwd 归档会话的 CLI（Claude Code、CodeBuddy 等）跨模式、换运行环境都能续接。macOS seatbelt 没有每进程挂载命名空间，工作区模式保持 HOME 为 `&lt;会话根&gt;/home`（审批钩子与父目录在沙箱规则中写保护，宿主机其余路径只读），cwd 直接指向运行工作区路径。续接仍然失败时（包括 seatbelt 跨模式 cwd 变化，或原生日志丢失、被服务商拒绝），每个阶段可以用完整对话上下文新建一次原生会话，模式切换后的新会话会被告知已处于哪个模式，不会为重做切换再切一次。Docker 工作区里 CLI 复用工作区现有容器，浏览器与准备脚本使用相同环境；native 工作区使用执行机器上已安装的 CLI。工作区模式的 CLI 按本轮发言人注入 Git Token（只对 github.com 应答的 askpass）、`GH_TOKEN` 与按主机绑定的 SSH 密钥，git 克隆、提交、推送和开 PR 都由 Agent 自己完成，详见 conversation-workspaces.md 的「Git 凭据」。
+
+工作区只提供模式切换、产物、浏览器及任务明确选择的 MCP 集成；开出的 GitHub PR 由平台在每轮结束时自动登记，不需要工具。平台管理和旧的文件操作工具既不出现在目录中，也不能通过直接调用执行。模式切换令牌在旧进程退出后更新，旧令牌失效；交接期间拒绝继续调用工具。切回平台模式保留工作区和原生会话，关闭文件侧栏只改变界面。
+
+模式切换由 Agent 按任务自动处理，界面不提供切换入口；内部控制静默完成；交接阶段的模型文字不写入展示流，不要求用户理解或确认进程重启。沙箱内的原生开发操作不产生审批卡，只有写入沙箱外系统的命令按审批模式处理（见下文）。
+
+原生 HOME 和工作目录路径在模式间保持稳定。配置、技能、可执行资产与二进制附件由平台准备；原生会话日志保留在执行机器，错误或取消后继续原会话。远程 Runner 通过已认证的控制连接同步资产、运行 CLI 和转发会话工具请求，不在持久任务行中保存进程输入或密钥。
+
+ZCode 恢复时通过官方会话协议应用当前选择的模型，再启动原生 prompt 命令；保留同一 session 和历史，不直接改写 CLI 数据库。协议不兼容或模型不可用时中止，保留日志供重试。
+
+工作区是独立沙箱，沙箱内的原生文件、补丁和命令（编辑、构建、测试等）在三种审批模式下都直接执行，不做人工确认或独立模型审查。越过沙箱、写入外部系统的命令才按审批模式处理：`git push`；`gh pr|issue|release|repo|… create/merge/close/comment/edit/review/delete…`；`gh api` 带写方法或 `-f/-F/--input`；`curl` 带 `-X POST/PUT/PATCH/DELETE`、`-d/--data*`、`-F/--form`、`-T`、`--json`，`wget --post-*`；`npm/pnpm/yarn/bun/poetry/cargo publish`、`twine upload`、`gem push`；`docker/podman push`；`kubectl apply/delete/…`、`helm install/upgrade/…`、`terraform apply/destroy`。识别看工具输入里的 `command/cmd/args/script` 等字段，与 CLI 的工具名无关。这是防误操作的护栏，不是安全边界：脚本自己联网写入不会被识别。
+
+- 完全权限：直接执行。
+- 帮我批准：只有批准和拒绝两种结果，不出审批卡，也不转人工批准。hook 第一次轮询时平台在后台启动独立审查模型，按本次命令和对话授权判断（审查预算 60 秒，每次 hook 请求最多等 10 秒，没出结果就返回 pending 继续轮询，同一调用只审查一次）；通过即执行，审查拒绝、审查不可用或超时都直接拒绝，Agent 收到原因（「操作未执行，不要换一种方式重试」）并告诉用户。
+- 请求批准：命令暂停，对话里出现「批准外部写入」卡片（显示识别出的类型与完整命令），只有本轮发言人能批准或拒绝；批准只对这一次调用有效。拒绝后 Agent 收到「用户拒绝了本次外部写入」，提示词要求它不换方式重试。停止回复、CLI 退出或模式交接时卡片失效；等待超过 9 分钟由平台自动拒绝（Kimi 的 hook 上限 600 秒，超时会放行，hook 自身也在 570 秒时拒绝）。
+
+批准状态记在本轮 generation 的 payload 里（`nativeApprovals`），任一 API 实例都能读写，不新增表。卡片通过 `GET /api/assistant/sessions/{id}/native-approvals` 每秒轮询，决定走 `POST …/native-approvals/{approvalId}`。平台配置写入沿用草稿审批：请求批准下提交草稿由用户确认，帮我批准经独立审查，完全权限直接执行。外部 MCP 写入指对话选中的、经平台网关代理的第三方 MCP 服务器（如 TAPD、自定义 MCP）的写工具，在 `agent_tool_mcp.go` 的网关分发处按读写分类处理：完全权限直接执行；帮我批准经独立审查，未通过即拒绝；请求批准下在同一轮显示「批准外部写入」卡片，包含 MCP 服务、工具和脱敏后的实际参数。本轮发言人批准时，网关执行该次调用并把结果返回给 CLI。拒绝、停止、切换模式或调用超时后，待批准的写入失效。系统最多等 9 分钟，CLI 可提前结束等待：CLI 断开请求，或按 MCP 规范发送 `notifications/cancelled`（例如它自己的工具调用超时），网关都会取消该次调用，卡片随之失效，之后再批准也不会写入；CLI 重试会生成新的卡片。Kimi 的 MCP 工具超时默认 60 秒，平台写入的 `mcp.json` 为每个服务配置 `toolTimeoutMs: 600000`（OpenCode、DeepSeek 同为 600 秒）。卡片参数按字段名（归一化后匹配 `*token`、`*secret`、`*password`、`*apikey`、`*credential(s)`、`authorization`、`cookie` 等后缀，`max_tokens` 这类计数不算）和常见密钥格式（Bearer、GitHub/GitLab/Slack/OpenAI/AWS 密钥、JWT、PEM 私钥）脱敏；`headers`、`credentials` 等对象只隐藏其中的密钥字段，其余内容照常显示，标题会注明「N 个字段已隐藏」及字段路径。远程执行机器需要支持取消单次 MCP 请求的 Runner。推送主分支、强推和合并 PR 另由提示词约束为只在用户明确要求时做。开启工作区与切回平台模式本身不触发审批。各 CLI 的 hook 同时检查本轮是否仍有效及平台模式限制；取消、CLI 退出或模式交接后拒绝旧阶段调用。平台网关连续 120 秒不可用时 hook 拒绝本次操作（等待批准期间网关可达，不计入），不等待 CLI 自身的 hook 超时（部分 CLI 超时即放行）；Kimi 使用其原生 hook 配置，hook 的非 2 退出码统一转为拒绝。配置与 hook 文件在 Docker、bwrap 中只读挂载，在 macOS seatbelt 中同样保持只读保护。
+
+Runner 需要 0.10.1 或以上版本，该版本支持取消后台导出并释放工作区锁。Docker 镜像优先使用已安装的 CLI；支持官方安装器的 CLI 缺失时自动安装。ZCode 没有独立 npm 包，须在执行机器及工作区镜像内预装官方 CLI 并加入 PATH，缺失时明确报错。原生工具调用围栏与进程生命周期管理依赖 Python3。每个 Docker 会话阶段使用独立的 Linux 子进程收养进程，结束或取消时回收其全部后代，包含另建进程组的原生命令；不影响容器里的其他命令。平台会在启动前检查依赖，固定安装步骤以容器 root 用户在 `/` 中运行，实际 CLI 保留工作区的容器用户；无法准备时中止，不降级绕过调用围栏。建议在受控工作区镜像中预安装 CLI 和依赖。
+
+个人执行机器可为 Codex 和 Claude Code 选择「账号登录」。Runner 0.10.2 起，对话按所绑定机器的认证设置启动 CLI。在运行 Runner 的系统账户下登录后，Codex 读取 `CODEX_HOME` 下的 `auth.json`，Claude Code 读取 `CLAUDE_CONFIG_DIR` 下的 `.credentials.json` 或 Runner 环境中的 `CLAUDE_CODE_OAUTH_TOKEN`。登录状态仅在该执行机器上使用。每次运行把登录文件复制进隔离的 CLI home，结束后删除；CLI 在运行中刷新了 token（Codex、Claude Code 的 refresh token 会轮换）时，删除前按内容做比较并交换写回 Runner 账户的原文件：原文件在此期间未被改动、且刷新后的文件仍是同一账号（顶层字段一致，Codex 的 `tokens.account_id` 相同）才写回，否则保留宿主机上的版本。仍需直接通过 CLI 管理登录和续期。仅存于系统钥匙串的登录需要改用 CLI 支持的文件式登录或 API Key。设置页在 CLI 行的「更多」菜单提供「测试」，按当前认证方式在该机器上发送一次短模型请求。
+
+SOP 的 native 和 Docker 沙箱也使用所选 Runner 的认证设置。每次 CLI 调用都在节点的独立 HOME 中使用临时登录文件，结束后清理该文件，会话可在同一节点续接。
+
+Runner 0.10.2 起，机器卡片可检查并手动安装平台提供的 Runner 构建。更新在机器空闲时应用。自行安装的 CLI 如提供非交互更新命令，可以在 CLI 菜单中直接执行更新。托管安装使用托管更新。如果 CLI 无法自更新，界面会提示按原安装方式更新。
+
+CLI 菜单中的「模型列表」与个人配置共用当前用户的模型目录。可以获取、筛选、添加、重命名和排序模型。保存后，AI 对话和角色编辑器使用该目录。API Key 模式通过个人配置里的 Key 与服务地址获取模型，留空地址时使用 CLI 的官方服务。Codex 和 Claude Code 的账号登录模式从所选机器查询，需要 Runner 0.10.2 或以上版本。
+
+其他 CLI 使用个人配置中保存的 API Key。Antigravity 将本机登录保存在系统凭据库中，LoopForge 沙箱目前无法复用。请在个人配置中填写 Gemini API Key，用量按 Gemini API 单独计费。详见 [Antigravity CLI 认证](https://antigravity.google/docs/install?tab=cli)和 [Gemini API 计费](https://ai.google.dev/gemini-api/docs/billing)。
+
+ZCode 可通过 GLM Coding Plan 的 API Key 和套餐专用端点使用订阅额度。Start Plan 的额度需要登录 ZCode 账号，无法通过 API Key 使用。详见 [ZCode 模型配置](https://zcode.z.ai/cn/docs/configuration)。
+
+原生会话的工具回调在执行机器上中继。宿主进程使用 Docker host gateway；通过 docker.sock 管理工作区的容器进程自动识别自身容器网络，工作区加入相同网络并访问该地址。自定义路由可通过 `AGENTFLOW_CONVERSATION_RELAY_HOST` 和 `AGENTFLOW_CONVERSATION_DOCKER_NETWORK` 显式指定工作区能访问的执行进程地址与 Docker 网络。会话目录会以相同路径挂进工作区，而 docker.sock 背后的 Docker 守护进程按自己所在主机解析挂载源，因此容器内的平台进程须把 `AGENTFLOW_CONVERSATION_DIR` 设在与宿主机同路径挂载的目录中；`compose.yaml` 将其设为 `${LOOPFORGE_DATA_DIR}/conversations`。Runner 不读该变量，原生会话目录固定在其工作区根目录的 `.conversations` 下，容器内运行 Runner 时须同路径挂载该工作区目录。未设置时会话目录位于 `AGENTFLOW_ASSISTANT_SESSION_DIR` 下，该目录在命名卷里时打开工作区会报 `mkdirat ... read-only file system`。附件等按用户保存的助手数据仍在 `AGENTFLOW_ASSISTANT_SESSION_DIR`，不挂进工作区。Docker 工作区直接在主容器中运行 SOP 脚本和 CLI。历史容器存在指令遮蔽挂载时，工作区下次取得执行权后会重建容器并保留工作区文件。标记为重建时运行的准备脚本随后在新容器补跑。
+
+模式交接时，交接工具要求模型只回复一句「好的。」再结束旧阶段，交接之后的展示由平台隐藏；不要求“不输出任何内容”，否则模型可能只产出推理、没有正文的回合，该回合写入原生日志后，续接时会被模型服务拒绝（如 `the conversation must end with a user message`）。交接工具成功后，旧阶段即使未输出 `type=result` 或异常退出，也继续完成交接。续接原生会话时，如果原生日志缺失，或模型服务在本阶段产生任何输出或工具调用之前就拒绝了续接（400/422、会话结构无效、无结果退出），平台用完整对话上下文新建一次原生会话重试；已有输出或工具调用的中断，以及鉴权、限流、额度、网络、执行机器不可用等原因，仍续接原会话或直接报错，不重复执行副作用。
+
+执行机器与运行模式记录在会话 payload 中，存量会话无需回填 SQL；不新增审批表或迁移。
+
+停止先写入持久取消状态，并立即通知本机执行上下文；跨实例通过心跳转发。立即中断原生进程及其后代，不展示「正在停止」中间态；确认退出后结束本轮并恢复发送。启动前分配进程编号，取消同时阻止迟到的启动请求；停止响应丢失时重试并确认实际退出，不把 RPC 超时当成成功退出；执行机器长时间不可达时，停止重试最多持续 30 秒，之后结束本轮并在诊断中记录 `cli.stop_abandoned`，由执行机器在控制连接或会话租约结束时回收进程。执行机器的请求槽位已满（429）时，平台按指数退避重发本次请求（共约 6 秒），不直接判定本轮失败。完成或取消时只将工作区租约移交后台存档，不等待压缩上传；下一轮可抢占存档，旧存档通过 token CAS 禁止覆盖新快照或释放新租约。后台失败保留原文件，记录补存重试，进程中断留下的待保存状态也由维护任务恢复。
+</code></pre></details><details id="case3-S4"><summary>S4 · docs/conversation-workspaces.md:41–57</summary><a href="https://github.com/Tencent/LoopForge/blob/e89cda9804643d3631e77652d1bca47a079adb69/docs/conversation-workspaces.md#L41-L57">查看该提交的原文 ↗</a><pre><code>## Native 沙箱
+
+会话工作区可以使用 native 沙箱（Linux 上解析为 bwrap，macOS 上解析为 seatbelt）：
+
+- **Linux (`bwrap`)**：与 Docker 布局一致：CLI 的 HOME 是 `&lt;会话根&gt;/home`，cwd 是 `&lt;会话根&gt;/ws`（挂的是运行工作区），审批钩子文件只读挂载；宿主文件系统其余部分只读，网络与宿主的 Docker 守护进程保持可达（可以在工作区里构建镜像、启动容器）。CLI 使用执行机器自己安装的版本。bwrap 需要创建 user/pid 命名空间并挂载 `/proc`，平台运行在默认权限的容器里（Compose 部署）时做不到：平台镜像不带 bwrap，即使装上，不开特权容器也建不了命名空间。Compose 部署请用 Docker 沙箱；要用 Linux native 沙箱，在原生安装的平台或执行机器（Runner）上运行。
+- **macOS (`seatbelt`)**：macOS 没有每进程挂载命名空间，`seatbelt` 沙箱保留 HOME 为 `&lt;会话根&gt;/home`，工作区模式下 cwd 直接指向运行工作区目录（不重映射到 `&lt;会话根&gt;/ws`）。`seatbelt` 策略放开运行工作区、临时目录与 `&lt;会话根&gt;/home` 写入，并在最后追加审批钩子及其父目录的 `file-write*` 拒绝规则以防止篡改或改名替换；宿主其余路径保持只读，回环端口（工具中继、本机浏览器 CDP）与本机网络/Docker 保持可达；未显式设置 `DOCKER_HOST` / `DOCKER_CONFIG` 时自动解析宿主当前 Docker context 端点注入 `DOCKER_HOST`，以便在隔离 HOME 下使用 Colima、OrbStack 或 Docker Desktop 等守护进程。CLI 使用执行机器自己安装的版本。
+
+Docker 与 bwrap 下两种模式的 CLI 都在 `&lt;会话根&gt;/ws` 运行（工作区模式下这里挂的是运行工作区），按 cwd 存放原生会话的 CLI（如 Claude Code、CodeBuddy）进出工作区、换环境都能续接。seatbelt 下由于平台模式与工作区模式的 cwd 不同，或任一环境原生日志确实不可用时，平台在当前阶段用完整对话上下文新建原生会话继续（`cli.resume_fallback`），每个阶段最多一次，并告诉新会话当前所处的模式。
+
+`PUT /api/assistant/sessions/{id}/sandbox` 接受 `{ &quot;sandboxProfileId&quot;: &quot;id 或空字符串&quot; }`，具备项目访问权限的会话参与者均可调用；生成期间和任务会话拒绝变更。已有工作区不受影响，新选择只用于之后新开的工作区。普通会话创建时也可以提交 `sandboxProfileId`，后续普通会话保存不能覆盖已保存的选择或伪造工作区绑定。
+
+对话工作区使用独立的 `Run.kind=workspace` 和 `conversation-workspace` 标识，不参与 SOP 调度或占用 SOP 配额；继续复用 Runner、沙箱、Git、终端、快照、租约和空闲回收。API 与 Runner 需一起升级，旧 Runner 对新工作区请求会收到明确的版本要求。
+
+旧群协作的邀请、角色派发、群 MCP、清单、自动跟进及切回 SOP 写入口退出，对话只有一种状态。手动 SQL 把会话 workspaceRunId 指向的历史临时工作区转为 workspace；其余未结束的群运行连同节点与 Runner 任务一并置为 cancelled，其群会话成为已结束任务的普通任务会话，历史消息与交接材料保留。已取消的群记录没有可续跑的 SOP 图，run 控制接口拒绝对它重试或恢复。
+
+部署时先停旧 API/Worker，手动执行 `migrations/020_conversation_workspaces.sql`，然后启动新版 API/Worker/Runner。不删除历史数据，也无需为项目配置对话环境。生产启动不执行数据迁移或 seed。
+</code></pre></details><details id="case3-S5"><summary>S5 · docs/conversation-workspaces.md:1–12</summary><a href="https://github.com/Tencent/LoopForge/blob/e89cda9804643d3631e77652d1bca47a079adb69/docs/conversation-workspaces.md#L1-L12">查看该提交的原文 ↗</a><pre><code># 对话工作区与项目沙箱
+
+普通对话中的 Main Bot 保持本地对话进程，需要看代码、改代码、跑命令、构建或访问 GitHub 时才调用 `workbench_workspace_open` 进入工作区模式。工作区是一个**运行环境**，不是一次检出：`workbench_workspace_open` 接收可选的 `sandboxProfileId` 与 `workspaceRunId`（其他参数一律报错），工具描述列出本项目和共享的可用沙箱（Docker，或执行机器的 native 轻量沙箱）以及项目登记的仓库地址供 clone 参考。不选环境时沿用当前工作区，还没有工作区时用会话设置或平台 `generic-docker`；任何情况下都不使用无隔离的宿主机（`local`）。所选环境不可用（被删除、`local`、跨项目私有、Dockerfile 缺失）时返回可操作错误，由 Main Bot 改选，不会被静默替换。
+
+传入 `workspaceRunId`（同项目的 SOP 运行 ID，或本对话之前开启过的可用工作区 ID；子 SOP 会自动定位到父工作区）时，要求目标工作区与当前对话在同一执行机器上（不在同一机器时如实报错并说明双方所在机器），直接将本对话绑定到该原工作区；已回收的快照会先原地恢复，且修改结果直接保留在原 SOP 工作区中，之后可直接在 SOP 上 `Retry` 重跑后续节点或 `runs_resume` 继续流程，删除普通对话也不会删除借用的 SOP 工作区。接入或进入 SOP 工作区与 SOP 自身的工作区编辑、终端、Retry、resume 一样需要项目写权限：本轮发言人是项目只读成员（viewer）时拒绝接入；共享对话已被其他成员绑定到 SOP 时，只读成员发言的那一轮以平台模式运行，不会继承该 SOP 工作区的写入能力。重新打开当前已绑定的工作区时若准备失败（租约被占用、执行机器暂时离线等），保留原绑定，稍后重试即可。执行机器比对使用运行实际所在的机器：没有冻结执行模式的旧运行按负责人默认执行机器计算。
+
+工作区默认新开时是空目录，平台不预先检出任何仓库、不建分支。交接给 CLI 后，Agent 用自己的 git `clone`、`checkout`、建分支、`commit`、`push`，需要时 `merge`，并自己开 PR（`gh` 或 `curl` 调 API；镜像里没有 `gh` 时由 Agent 自行安装，或在沙箱配置里预装）。推送到主分支、强推、合并 PR 只在用户明确要求时做。
+
+用户可在「高级设置 → 显示运行环境选择」中为会话指定环境。会话 `sandboxProfileId` 非空时，它优先于 Main Bot 的选择，工具描述也会告诉 Main Bot 不要再选。
+
+项目会话在入口统一校验项目访问权限。所有具备访问权限的成员（包括 viewer）都拥有同一会话的完整操作权限，可以继续讨论、编辑用户消息、停止任意成员发起的回复、选择运行环境、使用工作区和浏览器工具，以及归档或删除普通项目会话。内部不再按会话创建者、本轮发起人或项目编辑角色二次限制。会话的存储归属保持稳定，工作区绑定和历史对所有参与者一致；模型调用、Git 推送与 PR 仍使用**当前这一轮发言人**的个人凭据。
+</code></pre></details><details id="case3-S6"><summary>S6 · internal/runner/outputs.go:49–59</summary><a href="https://github.com/Tencent/LoopForge/blob/e89cda9804643d3631e77652d1bca47a079adb69/internal/runner/outputs.go#L49-L59">查看该提交的原文 ↗</a><pre><code>func lockInvocationWorkspace(workspace string) func() {
+	key := filepath.Clean(workspace)
+	if abs, err := filepath.Abs(key); err == nil {
+		key = abs
+	}
+	value, _ := invocationWorkspaceLocks.LoadOrStore(key, &amp;sync.Mutex{})
+	mu := value.(*sync.Mutex)
+	mu.Lock()
+	return mu.Unlock
+}
+</code></pre></details><details id="case3-S7"><summary>S7 · internal/engine/parallel_exec.go:69–72</summary><a href="https://github.com/Tencent/LoopForge/blob/e89cda9804643d3631e77652d1bca47a079adb69/internal/engine/parallel_exec.go#L69-L72">查看该提交的原文 ↗</a><pre><code>func (e *Engine) lockAgentInvocation(workspaceOwner, agentID string) func() {
+	return e.execLocks.lock(&quot;agent\x00&quot; + workspaceOwner + &quot;\x00&quot; + agentID)
+}
+</code></pre></details><details id="case3-S8"><summary>S8 · internal/engine/node_outputs.go:68–78</summary><a href="https://github.com/Tencent/LoopForge/blob/e89cda9804643d3631e77652d1bca47a079adb69/internal/engine/node_outputs.go#L68-L78">查看该提交的原文 ↗</a><pre><code>// reset forgets the previous invocation; the runner reports the full current
+// state of the workspace every time.
+func (r *reportedOutputs) reset() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.files = map[string]string{}
+	r.tooLarge = map[string]bool{}
+	r.patches = map[string]string{}
+	r.recovered = nil
+}
+</code></pre></details><details id="case3-S9"><summary>S9 · internal/runtime/materialize.go:38–102</summary><a href="https://github.com/Tencent/LoopForge/blob/e89cda9804643d3631e77652d1bca47a079adb69/internal/runtime/materialize.go#L38-L102">查看该提交的原文 ↗</a><pre><code>func materializeInvocationForDriver(workspace, invocationID string, ex domain.ExecutorDefinition, a domain.AgentDefinition, assets domain.AgentAssetBundle, options InvocationOptions, driver string) (compiledConfig, error) {
+	invocationID = safeID(invocationID)
+	if invocationID == &quot;&quot; {
+		return compiledConfig{}, fmt.Errorf(&quot;empty invocation id&quot;)
+	}
+	// Parallel branches materialize different Agents into one checkout; the
+	// shared rules/skills/mcp catalogs and git excludes are written one
+	// invocation at a time.
+	unlock := lockWorkspace(workspace)
+	defer unlock()
+	agentID := safeID(a.ID)
+	if agentID == &quot;&quot; {
+		return compiledConfig{}, fmt.Errorf(&quot;agent id is required for runtime isolation&quot;)
+	}
+	if reservedAgentID(agentID) {
+		return compiledConfig{}, fmt.Errorf(&quot;agent id %q conflicts with an AgentFlow control directory&quot;, agentID)
+	}
+	effectiveHookDefinitions, err := mergeAgentHookDefinitions(providerForKind(ex.Kind).SystemHooks(), a.Hooks)
+	if err != nil {
+		return compiledConfig{}, err
+	}
+	agentRel := filepath.Join(&quot;.agentflow&quot;, agentID)
+	runtimeRel := filepath.Join(&quot;.agentflow&quot;, &quot;runtime&quot;, invocationID)
+	compiled := compiledConfig{AgentRoot: filepath.ToSlash(agentRel), RuntimeRoot: filepath.ToSlash(runtimeRel), HasSkills: len(assets.Skills) &gt; 0, AgentID: agentID}
+	// run-context.json is a debugging artifact; keep binary skill payloads
+	// out of it (they travel with the bundle, not the workspace dump).
+	slimAssets := assets
+	slimAssets.SkillFiles = nil
+	slimAssets.MCPFiles = nil
+	pkg := map[string]any{&quot;agent&quot;: a, &quot;assets&quot;: slimAssets, &quot;executor&quot;: ex, &quot;compiledAt&quot;: time.Now().UTC()}
+	raw, _ := json.MarshalIndent(pkg, &quot;&quot;, &quot;  &quot;)
+	root, err := prepareRuntimeRoot(workspace, invocationID)
+	if err != nil {
+		return compiled, err
+	}
+	if err := os.WriteFile(filepath.Join(root, &quot;run-context.json&quot;), raw, 0o600); err != nil {
+		return compiled, err
+	}
+	if len(effectiveHookDefinitions) &gt; 0 || ex.Kind == &quot;codebuddy&quot; {
+		observationRoot := filepath.Join(root, &quot;observability&quot;)
+		if err := os.MkdirAll(observationRoot, 0o700); err != nil {
+			return compiled, err
+		}
+		compiled.HookFile = filepath.Join(observationRoot, &quot;hooks.ndjson&quot;)
+		compiled.HookOutput = filepath.ToSlash(filepath.Join(runtimeRel, &quot;observability&quot;, &quot;hooks.ndjson&quot;))
+	}
+	for _, dir := range []string{&quot;skills&quot;, &quot;rules&quot;, &quot;mcp&quot;, &quot;hooks&quot;, &quot;config&quot;, &quot;bindings&quot;} {
+		if _, err := EnsureControlDirectory(workspace, dir); err != nil {
+			return compiled, err
+		}
+	}
+	bindingRoot, err := resetControlDirectory(workspace, &quot;bindings&quot;, agentID)
+	if err != nil {
+		return compiled, err
+	}
+	configRoot, err := resetControlDirectory(workspace, &quot;config&quot;, agentID)
+	if err != nil {
+		return compiled, err
+	}
+	compiled.Hooks, err = materializeAgentHooks(workspace, configRoot, agentRel, ex.Kind, effectiveHookDefinitions)
+	if err != nil {
+		return compiled, err
+	}
+	agentRoot, err := resetControlDirectory(workspace, agentID)
+	if err != nil {</code></pre></details><details id="case3-S10"><summary>S10 · internal/runtime/materialize.go:34–37</summary><a href="https://github.com/Tencent/LoopForge/blob/e89cda9804643d3631e77652d1bca47a079adb69/internal/runtime/materialize.go#L34-L37">查看该提交的原文 ↗</a><pre><code>func materializeInvocation(workspace, invocationID string, ex domain.ExecutorDefinition, a domain.AgentDefinition, assets domain.AgentAssetBundle, options InvocationOptions) (compiledConfig, error) {
+	return materializeInvocationForDriver(workspace, invocationID, ex, a, assets, options, &quot;local&quot;)
+}
+</code></pre></details><details id="case3-S11"><summary>S11 · internal/runtime/materialize.go:30–33</summary><a href="https://github.com/Tencent/LoopForge/blob/e89cda9804643d3631e77652d1bca47a079adb69/internal/runtime/materialize.go#L30-L33">查看该提交的原文 ↗</a><pre><code>func materialize(workspace, invocationID string, ex domain.ExecutorDefinition, a domain.AgentDefinition, assets domain.AgentAssetBundle) (compiledConfig, error) {
+	return materializeInvocation(workspace, invocationID, ex, a, assets, InvocationOptions{})
+}
+</code></pre></details><details id="case3-S12"><summary>S12 · internal/runner/outputs.go:47–48</summary><a href="https://github.com/Tencent/LoopForge/blob/e89cda9804643d3631e77652d1bca47a079adb69/internal/runner/outputs.go#L47-L48">查看该提交的原文 ↗</a><pre><code>var invocationWorkspaceLocks sync.Map // cleaned absolute workspace -&gt; *sync.Mutex
+</code></pre></details></article></main></body></html>
