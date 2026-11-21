@@ -213,7 +213,8 @@ class HybridRetrieval:
             raise ValueError("不支持的检索方式。")
         scoped = [c for c in chunks if path_filter.lower() in c["path"].lower()]
         if mode == "bm25":
-            items = [{**c, "channels": ["bm25"]} for c in search(scoped, query, limit)]
+            lookup = rewrite_query(query, previous_question).semantic if previous_question else query
+            items = [{**c, "channels": ["bm25"]} for c in search(scoped, lookup, limit)]
             return RetrievalResult(items=items, requested=mode, actual=mode, warning="")
 
         rewrite = rewrite_query(query, previous_question)

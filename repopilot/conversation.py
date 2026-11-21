@@ -1,6 +1,7 @@
 """Compact older turns for use alongside the recent conversation window."""
 import re
 
+from .query_rewrite import FOLLOWUP
 from .retrieval import search
 
 RECENT_TURNS = 4
@@ -46,3 +47,65 @@ def summarize(turns, question):
         answer = matching[0]["text"] if matching else turn["answer"]
         topics.append({"question": excerpt(turn["question"], 240), "answer": excerpt(answer, 420)})
     return {"olderTurns": len(turns), "topics": topics}
+
+
+# Character budgets keep the checkpoint small for every model provider.
+TOPIC_LIMIT = 80
+FOCUS_LIMIT = 48
+PROGRESS_LIMIT = 88
+FILE_LIMIT = 64
+RESUME = re.compile(r"(?:继续(?:说|讲|解释)?|然后呢|展开(?:讲讲|说说)?|详细说说|go on|continue)[？?！!.。]*", re.I)
+GAP = re.compile(r"证据不足|尚未(?:确认|验证)|无法(?:确认|确定)|还需(?:核实|验证)|"
+                 r"insufficient evidence|could not verify|cannot confirm", re.I)
+
+
+def next_state(question, answer, sources, previous=None):
+    """Checkpoint a completed turn. The caller only supplies previous for a follow-up."""
+    topic = previous["topic"] if previous else excerpt(question, TOPIC_LIMIT)
+    state = {"topic": topic}
+    if previous:
+        focus = previous.get("focus", "") if RESUME.fullmatch(question.strip()) else question
+        if focus:
+            state["focus"] = excerpt(focus, FOCUS_LIMIT)
+
+    passages = [p.strip() for p in answer.splitlines() if p.strip() and not p.lstrip().startswith(("#", "```"))]
+    progress = next((p for p in passages if GAP.search(p)), "")
+    if not progress:
+        progress = next((p for p in passages if CITATION.search(p)), next(iter(passages), ""))
+    gap = GAP.search(progress)
+    if gap and gap.start() >= PROGRESS_LIMIT // 2:
+        # Keep a late qualification visible even in a long single-paragraph answer.
+        start = max(progress.rfind("。", 0, gap.start()) + 1, gap.start() - 16)
+        progress = progress[start:].lstrip()
+    if progress:
+        state["progress"] = excerpt(progress, PROGRESS_LIMIT)
+    paths = {s["id"]: s["path"] for s in sources if s.get("id") and s.get("path")}
+    for ref in CITATION.findall(progress) + CITATION.findall(answer):
+        path = paths.get(ref[1:-1])
+        if path and len(path) <= FILE_LIMIT:
+            state["file"] = path
+            break
+    return state
+
+
+def followup_search_hint(state):
+    # A follow-up may refer to a callee first named in the previous answer.
+    identifiers = re.findall(r"`([A-Za-z_$][A-Za-z0-9_.$:]{1,47})(?:\(\))?`", state.get("progress", ""))
+    parts = [state[k] for k in ("topic", "focus", "file") if state.get(k)]
+    return " ".join(dict.fromkeys([*parts, *identifiers[:2]]))
+
+
+def continuation_state(turns, question):
+    """Recover legacy turns lazily inside the already filtered history window."""
+    if not turns or not FOLLOWUP.search(question.strip()):
+        return None
+    latest = turns[-1]
+    checkpoint = latest.get("continuationState")
+    if checkpoint:
+        return checkpoint
+    # Older releases did not save checkpoints. Walk back only to the topic opener.
+    start = len(turns) - 1
+    while start and FOLLOWUP.search(turns[start]["question"].strip()):
+        start -= 1
+    topic = {"topic": excerpt(turns[start]["question"], TOPIC_LIMIT)} if start < len(turns)-1 else None
+    return next_state(latest["question"], latest["answer"], [], topic)

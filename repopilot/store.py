@@ -177,7 +177,15 @@ class Store:
                 AND (? IS NULL OR id<?)
             ORDER BY id DESC LIMIT ?
         """, (repo, session_id, version, before, before, limit)).fetchall()
-        return [dict(row) for row in reversed(rows)]
+        turns = [dict(row) for row in reversed(rows)]
+        if turns:
+            # Only the last eligible turn can hand off state, including on regeneration.
+            checkpoint, = self.db.execute(
+                "SELECT json_extract(payload, '$.continuationState') FROM chats WHERE id=?", (turns[-1]["id"],)
+            ).fetchone()
+            if checkpoint:
+                turns[-1]["continuationState"] = json.loads(checkpoint)
+        return turns
 
     def add_chat(self, repo, payload, session_id=None, replace_id=None):
         session = self.get_session(repo, session_id) if session_id else self.default_session(repo)

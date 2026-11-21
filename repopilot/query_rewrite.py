@@ -23,8 +23,13 @@ CONCEPTS = (
     (r"环境变量", "environ getenv"),
 )
 FOLLOWUP = re.compile(
-    r"^(?:那(?:么)?[，, ]*)?(?:它|它们|这个(?:函数|方法|类|模块|接口|文件|流程)|上述|刚才提到的)"
-    r"|^(?:(?:where|how|why|when|what)\s+(?:does|do|is|are|can)\s+(?:it|they|this|that)\b)",
+    r"^(?:那(?:么)?[，, ]*)?(?:它|这个(?:函数|方法|类|模块|接口|文件|流程)|上述|刚才提到的)"
+    r"|^(?:where|how|why|when|what)\s+(?:does|do|is|are|can)\s+(?:it|they|this|that)\b"
+    r"|^(?:那(?:么)?[，, ]*)?(?:继续(?:说|讲|解释)?|然后呢|接下来呢|还有呢|为什么|具体呢|"
+    r"举个例子|详细说说|展开(?:讲讲|说说)?|有测试(?:覆盖)?吗|测试呢|怎么验证|"
+    r"(?:如果|在)?失败(?:时|了|之后)?(?:呢|怎么办)|第[一二三四五六七八九十1-9]+(?:步|点|种)(?:呢|具体怎么做)?)"
+    r"[？?！!。.，,\s]*$"
+    r"|^(?:go on|continue|why|what happens next|give (?:me )?an example)[?.!\s]*$",
     re.IGNORECASE,
 )
 

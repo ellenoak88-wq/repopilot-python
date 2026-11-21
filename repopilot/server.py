@@ -20,7 +20,7 @@ from .embeddings import make_embedder
 from .evaluation import Evaluation
 from .hybrid import HybridRetrieval
 from .gap_retrieval import soft_search
-from .conversation import HISTORY_LIMIT, RECENT_TURNS, summarize
+from .conversation import HISTORY_LIMIT, RECENT_TURNS, continuation_state, followup_search_hint, next_state, summarize
 from .sections import SectionConflict, SectionService
 from .explorer import search_files, validate_search
 from .github import import_github, import_limits, parse_repo
@@ -214,6 +214,7 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
                                         HISTORY_LIMIT, before=replace_id)
         summary = summarize(context[:-RECENT_TURNS], question)
         recent = context[-RECENT_TURNS:]
+        handoff = continuation_state(context, question)
         config = select_model(body.get("model"), body.get("effort"))
         indexed_chunks = store.chunks(repo["id"])
 
@@ -222,7 +223,9 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
         symbols = load_index(data_dir, repo.get("indexVersion"))
 
         async def retrieve(query, limit):
-            previous = recent[-1]["question"] if recent and query == question else ""
+            previous = ""
+            if handoff and query == question:
+                previous = followup_search_hint(handoff)
             result = await hybrid.retrieve(repo, indexed_chunks, query, limit, mode=retrieval_mode,
                                            previous_question=previous, intent_query=question if query != question else "")
             return complete_sources(result)
@@ -238,6 +241,8 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
 
         kwargs: dict[str, Any] = dict(repo=repo, files=indexed_files, chunks=indexed_chunks, question=question, retriever=retrieve,
                       history=recent, summary=summary, config=config)
+        if handoff:
+            kwargs["continuation"] = handoff
         if retrieval_mode != "bm25":
             kwargs["gap_retriever"] = gap_retrieve
         if hints := auto_wiki.hints(repo, question):
@@ -246,6 +251,7 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
 
         def save(result):
             payload = {"question": question, **result, "createdAt": now()}
+            payload["continuationState"] = next_state(question, result["answer"], result.get("sources") or [], handoff)
             if summary:
                 payload["sessionSummary"] = summary
             saved = store.add_chat(repo["id"], payload, session["id"], replace_id)
