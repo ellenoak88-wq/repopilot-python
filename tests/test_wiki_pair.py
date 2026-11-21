@@ -9,10 +9,12 @@ def test_review_does_not_treat_missing_or_unanswerable_as_pass():
     ]
     rows.append(dict(id="y", arm="paths", error="failed"))
     assert aggregate(rows)["judgedPairs"] == 0
+    report: dict = dict(runs=rows)
     judged = apply_reviews(
-        dict(runs=rows),
+        report,
         {a: dict(correct=a == "facts", supported=False, reason="checked") for a in ("paths", "facts")},
     )["summary"]
+    assert isinstance(judged, dict)
     assert (
         judged["effects"]["correct"]["win"] == 1
         and judged["arms"]["paths"]["attempted"] == 2

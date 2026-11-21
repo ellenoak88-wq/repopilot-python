@@ -34,17 +34,20 @@ async def test_mixed_snapshot_prefers_named_methods_and_keeps_other_sources(tmp_
                 symbols=[dict(path=path, start=2, end=end, name=name)])), encoding="utf8")
         for name, path in [("Cache.fetch", "api.py"), ("Store.fetch", "lib.ts")]:
             match = await engine.retrieve(repo, chunks, name+"() 如何实现？")
-            assert match["priority"] == "serena" and match["items"][0]["path"] == path
-            assert "grep" in match["activeChannels"]
+            assert match.get("priority") == "serena" and match["items"][0]["path"] == path
+            assert "activeChannels" in match and "grep" in match["activeChannels"]
         behavior = await engine.retrieve(repo, chunks, "缓存失效后会返回什么？")
-        assert "serena" not in behavior["activeChannels"]
+        assert "activeChannels" in behavior and "serena" not in behavior["activeChannels"]
         symbols = load_index(tmp_path, version)
         sources = {f["path"]: f["content"] for f in files}
         for path in ("api.py", "lib.ts"):
             hits, added = complete([dict(path=path, start=3, end=3, text=sources[path].splitlines()[2])], sources, symbols)
             assert added > 0 and hits[0]["start"] == 2
-            assert hits[0]["text"] == "\n".join(sources[path].splitlines()[1:hits[0]["end"]])
+            end = hits[0]["end"]
+            assert isinstance(end, int)
+            assert hits[0]["text"] == "\n".join(sources[path].splitlines()[1:end])
         index_path(folder, version, "typescript").write_text("{}", encoding="utf8")
         assert set(load_index(tmp_path, version)) == {"api.py", "other.go"}
         fallback = await engine.retrieve(repo, chunks, "Store.fetch() 如何实现？")
+        assert "activeChannels" in fallback
         assert "serena" not in fallback["activeChannels"] and "grep" in fallback["activeChannels"]

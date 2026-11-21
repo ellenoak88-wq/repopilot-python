@@ -57,8 +57,9 @@ async def test_sidebar_api_validation_and_cleanup():
         assert (await c.get('/api/repos')).json()[0]['id']=='test/a'
         assert (await c.post('/api/repos/delete',json=dict(repo='test/a'))).status_code==409
         # Companion rows are removed atomically with the local repository.
-        store.db.execute('INSERT INTO checklists VALUES (?,?)',('test/a','{}'))
-        store.db.execute('INSERT INTO vector_indexes VALUES (?,?,?,?,?,?,?)',('test/a','sig','model',1,1,'now','{}'));store.db.commit()
+        with store.db:
+            store.db.execute('INSERT INTO checklists VALUES (?,?)',('test/a','{}'))
+            store.db.execute('INSERT INTO vector_indexes VALUES (?,?,?,?,?,?,?)',('test/a','sig','model',1,1,'now','{}'))
         repo = store.get('test/a')
         assert repo is not None
         assert (await c.post('/api/repos/delete',json=dict(repo='test/a',indexVersion=repo['indexVersion']))).status_code==200

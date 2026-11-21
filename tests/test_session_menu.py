@@ -18,7 +18,8 @@ def make_store(path=':memory:'):
 def test_pin_order_search_and_unpin_preserve_messages():
     store=make_store();old=store.default_session('a/b');new=store.create_session('a/b','较新会话')
     chat=store.add_chat('a/b',dict(question='pytest',answer='原回答'),old['id'])
-    store.db.execute('UPDATE sessions SET updated_at=? WHERE id=?',('2100-01-01',new['id']));store.db.commit()
+    with store.db:
+        store.db.execute('UPDATE sessions SET updated_at=? WHERE id=?',('2100-01-01',new['id']))
     assert store.sessions('a/b')[0]['id']==new['id']
     session = store.get_session('a/b',old['id'])
     assert session is not None
