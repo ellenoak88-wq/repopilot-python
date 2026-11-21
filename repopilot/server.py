@@ -32,7 +32,7 @@ from .wiki_author import write_articles
 
 ROOT = Path(__file__).resolve().parent.parent
 DEMO = json.loads((Path(__file__).parent / "demo.json").read_text(encoding="utf-8"))
-ASSETS = {"/": "index.html", **{f"/{name}": name for name in ("replays.html", "replays.css", "app.js", "style.css", "render.js", "sse.js", "reader.js", "model-order.js", "explorer.js", "checklist.js", "discovery.js", "retrieval.js", "wiki.js", "sections.js", "session-list.js", "sidebar.js", "vendor/marked.js", "vendor/purify.js")}}
+ASSETS = {"/": "index.html", **{f"/{name}": name for name in ("replays.html", "replays.css", "loopforge-license.txt", "app.js", "style.css", "render.js", "sse.js", "reader.js", "model-order.js", "explorer.js", "checklist.js", "discovery.js", "retrieval.js", "wiki.js", "sections.js", "session-list.js", "sidebar.js", "vendor/marked.js", "vendor/purify.js")}}
 SECURITY_HEADERS = {
     "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer", "Cache-Control": "no-store",
     "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
@@ -325,7 +325,7 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
         q = request.query_params
         if path in ASSETS:
             name = ASSETS[path]
-            media = "text/javascript" if name.endswith(".js") else "text/css" if name.endswith(".css") else "text/html"
+            media = "text/javascript" if name.endswith(".js") else "text/css" if name.endswith(".css") else "text/plain" if name.endswith(".txt") else "text/html"
             return FileResponse(ROOT / "public" / name, media_type=media)
         if path == "/api/health":
             return {"status": "ok"}
