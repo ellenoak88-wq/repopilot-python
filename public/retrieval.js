@@ -9,6 +9,7 @@ export function createRetrieval({setBusy, toast}) {
     $('retrieval-mode').disabled = busy;
     $('evaluation-run').disabled = busy || starting || !evaluation?.matched || evaluation?.job?.state === 'running';
     split.disabled = starting || evaluation?.job?.state === 'running';
+    $('evaluation-post-search').disabled = split.disabled;
   }
   async function request(path, body) {
     const response = await fetch(path, body === undefined ? {} : {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
@@ -51,7 +52,7 @@ export function createRetrieval({setBusy, toast}) {
     const id = repo.id;
     starting = true; sync();
     try {
-      const job = await request('/api/evaluation/run', {repo:id, split:split.value});
+      const job = await request('/api/evaluation/run', {repo:id, split:split.value, postSearch:$('evaluation-post-search').checked});
       if (repo?.id === id) showEvaluation({...evaluation, job});
     } catch (error) {
       if (repo?.id === id) $('evaluation-status').textContent = error.message;

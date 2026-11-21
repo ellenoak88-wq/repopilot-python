@@ -87,16 +87,17 @@ async def ask_agent(*, repo, files, chunks, question, history=None, config=None,
                 details.append(f"Serena 补全已定位的函数：增加 {result['serenaAddedLines']} 行")
             if result.get("warning"):
                 details.append(result["warning"])
-            record(label, "；".join(details))
             items = result["items"]
             if label == "检索仓库" and fact_hint:
                 items = combine(items, fact_hint, 5)
-            return [cite(c) for c in items]
+            found = [cite(c) for c in items]
+            record(label, "；".join(details), sourceIds=[c["id"] for c in found])
+            return found
         items = search(chunks, query, 5)
         if label == "检索仓库" and fact_hint:
             items = combine(items, fact_hint, 5)
         found = [cite(c) for c in items]
-        record(label, f"BM25 检索得到 {len(found)} 个片段")
+        record(label, f"BM25 检索得到 {len(found)} 个片段", sourceIds=[c["id"] for c in found])
         return found
 
     def anchored_search(anchor, names, query, kind, shown):

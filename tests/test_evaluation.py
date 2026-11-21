@@ -117,6 +117,8 @@ async def test_combined_report_is_atomic_and_holdout_is_aggregate_only(corpus, m
             assert all(word not in path.read_text("utf-8") for word in ("value test","PRIVATE FACT","a.py","ranks"))
         assert len(report["datasetSha256"])==64
     assert queries == [(f"value {s}",m) for s in ("dev","test") for m in ("bm25","hybrid")]
+    args = SimpleNamespace(db=folder/"live.db", split="test", mode="compare", output=None)
+    path = folder/"evaluations"/"loopforge-test-compare.json"
     previous=path.read_bytes()
     monkeypatch.setattr(HybridRetrieval,"status",lambda *a: {"state":"missing"})
     with pytest.raises(ValueError,match="索引"):
@@ -138,7 +140,9 @@ async def test_evaluation_routes_and_duplicate_run(corpus,monkeypatch):
         args={"repo":repo["id"],"split":"dev"}
         assert (await client.get("/api/evaluation/report",params=args)).status_code==404
         assert (await client.post("/api/evaluation/run",json={**args,"split":"other"})).status_code==400
-        assert (await client.post("/api/evaluation/run",json=args)).status_code==202
+        assert (await client.post("/api/evaluation/run",json={**args,"postSearch":"true"})).status_code==400
+        response = await client.post("/api/evaluation/run",json={**args,"postSearch":True})
+        assert response.status_code == 202 and response.json()["postSearch"] is True
         assert (await client.post("/api/evaluation/run",json=args)).status_code==409
         release.set()
         await asyncio.sleep(0)

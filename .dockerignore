@@ -35,6 +35,7 @@
 !eval/serena_symbols.py
 !eval/run_repoqa.py
 !eval/run_loopforge.py
+!eval/post_search.py
 !eval/README.md
 !tests/
 !tests/**

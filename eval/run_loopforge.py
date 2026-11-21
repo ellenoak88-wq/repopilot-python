@@ -190,8 +190,11 @@ async def run(args):
             validate(db, snapshot, cases)
         print(f"Validated {len(cases)} questions at {snapshot['repo_sha']}", flush=True)
         return
+    post_search = getattr(args, "post_search", False)
+    if post_search and args.mode not in ("hybrid", "compare"):
+        raise ValueError("补搜评测请选择 hybrid 或 compare。")
     modes = ["bm25", "hybrid"] if args.mode == "compare" else [args.mode]
-    with tempfile.TemporaryDirectory() as tmp:
+    with tempfile.TemporaryDirectory(dir=data_dir if post_search else None) as tmp:
         store = Store(Path(tmp) / "corpus.db")
         try:
             retriever = HybridRetrieval(store, make_embedder(data_dir), serena_dir=data_dir)
@@ -204,10 +207,17 @@ async def run(args):
             if "hybrid" in modes and retriever.status(store.get(snapshot["repo"]))["state"] != "ready":
                 raise ValueError("向量索引尚未就绪，请先完成构建。")
             results = [await evaluate(store, retriever, snapshot, cases, mode, args.split) for mode in modes]
+            if post_search:
+                from eval.post_search import evaluate as evaluate_post_search
+                agent_metrics = await evaluate_post_search(store, retriever, snapshot, cases, args.split, data_dir, src)
+            else:
+                agent_metrics = None
         finally:
             store.close()
     report = (dict(snapshot=snapshot, split=args.split, k=5, results={r["mode"]: r for r in results})
               if args.mode == "compare" else results[0])
+    if agent_metrics is not None:
+        report["postSearch"] = agent_metrics
     report.update(scoringVersion=3, cutoffs=list(CUTOFFS), chunkerVersion=CHUNKER_VERSION, datasetSha256=digest, completedAt=datetime.now(timezone.utc).isoformat(),
                   embeddingModel=retriever.embedder.identity if "hybrid" in modes else None)
     output = args.output or data_dir / "evaluations" / f"loopforge-{args.split}-{args.mode}.json"
@@ -223,6 +233,7 @@ def main():
     parser.add_argument("--db", type=Path, help="Explicit archived SQLite corpus; default: live PostgreSQL")
     parser.add_argument("--mode", choices=("validate", "bm25", "hybrid", "compare"), default="validate")
     parser.add_argument("--split", choices=("dev", "test"), default="dev")
+    parser.add_argument("--post-search", action="store_true", help="Run the configured model and score subsequent searches and reads")
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
     try:

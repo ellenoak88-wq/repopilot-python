@@ -477,7 +477,7 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
                     if not evaluation.supports(repo):
                         raise ApiError(404, "此项目没有配置评测数据集。")
                     try:
-                        job = evaluation.start(repo, body.get("split", "dev"))
+                        job = evaluation.start(repo, body.get("split", "dev"), body.get("postSearch", False))
                     except RuntimeError as exc:
                         raise ApiError(409, str(exc)) from exc
                     return JSONResponse(job, status_code=202)

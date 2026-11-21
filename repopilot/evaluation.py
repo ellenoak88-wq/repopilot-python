@@ -5,8 +5,11 @@ import json
 import logging
 import os
 import sys
+
 from contextlib import suppress
 from pathlib import Path
+
+from .chunking import CHUNKER_VERSION
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -47,7 +50,7 @@ class Evaluation:
         except (FileNotFoundError, json.JSONDecodeError):
             return False
         return (isinstance(saved, dict) and saved.get("split") == split
-                and (not self.snapshot.get("target_chunker") or saved.get("chunkerVersion") == self.snapshot["target_chunker"])
+                and (not self.snapshot.get("target_chunker") or saved.get("chunkerVersion") in (self.snapshot["target_chunker"], CHUNKER_VERSION))
                 and saved.get("snapshot") == self.snapshot and saved.get("datasetSha256") == self.digest)
 
     def matches(self, repo):
@@ -59,13 +62,15 @@ class Evaluation:
         return dict(matched=self.matches(repo), job=self.job,
                     reports=[split for split in ("dev", "test") if self.has_report(split)])
 
-    def start(self, repo, split):
+    def start(self, repo, split, post_search=False):
+        if type(post_search) is not bool:
+            raise ValueError("补搜评测选项必须是布尔值。")
         output = self.report(split)
         if not self.supports(repo) or not self.matches(repo):
             raise ValueError("当前项目快照与评测数据集不符。")
         if self.task and not self.task.done():
             raise RuntimeError("已有评测正在运行。")
-        self.job = dict(split=split, state="running", message="正在准备评测快照…")
+        self.job = dict(split=split, postSearch=post_search, state="running", message="正在准备评测快照…")
         self.task = asyncio.create_task(self._run(self.job, output))
         return self.job
 
@@ -74,14 +79,14 @@ class Evaluation:
         try:
             process = await asyncio.create_subprocess_exec(
                 sys.executable, "-m", "eval.run_loopforge", *(["--db", str(self.filename)] if self.filename else []), "--mode", "compare",
-                "--split", job["split"], "--output", str(output), cwd=ROOT,
+                *(["--post-search"] if job["postSearch"] else []), "--split", job["split"], "--output", str(output), cwd=ROOT,
                 env={**os.environ, "PYTHONIOENCODING":"utf-8"},
                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
             error = "评测失败，请检查索引状态与数据目录。"
             assert process.stdout is not None  # Created with stdout=PIPE above.
             async for raw in process.stdout:
                 line = raw.decode("utf-8", errors="replace").strip()
-                if line.startswith(("bm25 · ", "hybrid · ")):
+                if line.startswith(("bm25 · ", "hybrid · ", "post-search · ")):
                     job["message"] = line
                 elif line.startswith("评测失败："):
                     error = line if job["split"] == "dev" else "保留集评测失败，请检查快照、标注与向量索引。"
