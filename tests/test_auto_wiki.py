@@ -28,7 +28,8 @@ async def test_auto_wiki_lifecycle_across_sessions_and_sync(monkeypatch):
                 "mode": "agent", "trace": []}
     async def importer(value, progress):
         return {"meta": {**meta, "sha":"v2"}, "files": [f for f in files if f["path"] != "src/big.py"]}
-    app = create_app(store=store, wiki_author=author, agent=agent, importer=importer, port=3211)
+    app = create_app(store=store, wiki_author=author, agent=agent, importer=importer, port=3211,
+                     compaction_transport=httpx.MockTransport(lambda _: httpx.Response(503)))
     params = {"repo":repo["id"]}
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1:3211") as c:
         async def ready():

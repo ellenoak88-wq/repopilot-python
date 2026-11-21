@@ -1,11 +1,7 @@
 """Generate short, cited reference articles from a bounded packet of current source evidence."""
 import json
-import re
 
-import httpx
-
-from .models import DEEPSEEK_FLASH, uses_responses
-from .stream import consume_provider_stream
+from .model_json import request_json
 
 
 async def write_articles(packets, topics, config, transport=None):
@@ -35,35 +31,8 @@ async def write_articles(packets, topics, config, transport=None):
 
 
 async def request_articles(messages, config, transport):
-    model = config["model"]
-    responses = uses_responses(model)
-    if responses:
-        if model in ("gpt-6.2-sol", "gpt-6.2-astra"):
-            messages[0]["role"] = "developer"
-        endpoint = "responses"
-        body = dict(input=messages, store=False, max_output_tokens=6500)
-    else:
-        endpoint = "chat/completions"
-        budget_key = "max_tokens" if model == DEEPSEEK_FLASH else "max_completion_tokens"
-        body = {"messages": messages, budget_key: 6500}
-    async with httpx.AsyncClient(timeout=90, transport=transport) as client:
-        async with client.stream("POST", config["base"] + "/" + endpoint,
-                                 headers={"Authorization": "Bearer " + config["key"]},
-                                 json={**body, "model": model, "stream": True}) as response:
-            response.raise_for_status()
-            if "text/event-stream" in response.headers.get("content-type", ""):
-                data = await consume_provider_stream(response, responses, lambda delta: None)
-            else:
-                data = json.loads(await response.aread())
-    if responses:
-        if data.get("status") in ("failed", "incomplete"):
-            raise ValueError("模型输出未完成")
-        raw = "".join(part.get("text", "") for item in data.get("output", []) if item.get("type") == "message"
-                      for part in item.get("content", []) if part.get("type") == "output_text")
-    else:
-        raw = data["choices"][0]["message"]["content"]
-    raw = re.sub(r"^\s*```(?:json)?\s*|\s*```\s*$", "", raw, flags=re.I)
-    return json.loads(raw)["articles"]
+    document = await request_json(messages, config, transport, max_tokens=6500)
+    return document["articles"]
 
 
 def normalize_article(raw, sources, topics, key):

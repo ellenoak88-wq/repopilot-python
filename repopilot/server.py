@@ -20,7 +20,7 @@ from .embeddings import make_embedder
 from .evaluation import Evaluation
 from .hybrid import HybridRetrieval
 from .gap_retrieval import soft_search
-from .conversation import HISTORY_LIMIT, RECENT_TURNS, continuation_state, followup_search_hint, next_state, summarize
+from .conversation import HISTORY_LIMIT, RECENT_TURNS, compact_turn, continuation_state, followup_search_hint, summarize
 from .sections import SectionConflict, SectionService
 from .explorer import search_files, validate_search
 from .github import import_github, import_limits, parse_repo
@@ -98,7 +98,7 @@ class CancellableStream(StreamingResponse):
 
 
 def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None, discovery_transport=None, embedder=None,
-               wiki_author=write_articles):
+               wiki_author=write_articles, compaction_transport=None):
     port = port or int(os.getenv("PORT", "3211"))
     owned_store = store is None
     store = store or Store(Path(os.getenv("DATA_DIR", str(ROOT / "data"))) / "repopilot.db")
@@ -249,9 +249,21 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
             kwargs["wiki_hints"] = hints
         state["busy"] = True
 
+        async def answer_turn(on_event=None):
+            result = await agent(**kwargs, **({"on_event": on_event} if on_event else {}))
+            checkpoint, method = await compact_turn(
+                question, result["answer"], result.get("sources") or [], handoff, config, compaction_transport
+            )
+            step = {"label": "更新会话状态", "detail": (
+                "已由本轮模型压缩，供连续追问使用" if method == "model" else "本轮采用本地提取"
+            )}
+            if on_event:
+                on_event({"type": "step", **step})
+            return {**result, "trace": [*result.get("trace", []), step],
+                    "continuationState": checkpoint, "continuationStateMethod": method}
+
         def save(result):
             payload = {"question": question, **result, "createdAt": now()}
-            payload["continuationState"] = next_state(question, result["answer"], result.get("sources") or [], handoff)
             if summary:
                 payload["sessionSummary"] = summary
             saved = store.add_chat(repo["id"], payload, session["id"], replace_id)
@@ -259,7 +271,7 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
             return saved
 
         if not streaming:
-            task = asyncio.create_task(agent(**kwargs))
+            task = asyncio.create_task(answer_turn())
             watcher = asyncio.create_task(disconnected(request.receive))
             try:
                 done, _ = await asyncio.wait({task, watcher}, return_when=asyncio.FIRST_COMPLETED)
@@ -283,7 +295,7 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
 
             async def produce():
                 try:
-                    result = await agent(**kwargs, on_event=emit)
+                    result = await answer_turn(emit)
                     await queue.put({"type": "complete", "result": result})
                 except Exception as e:
                     await queue.put({"type": "error", "error": str(e) if isinstance(e, ValueError) else "模型响应处理失败，请重试。"})

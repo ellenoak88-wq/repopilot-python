@@ -4,6 +4,13 @@ import pytest
 from repopilot.agent import ask_agent
 
 
+@pytest.fixture(autouse=True)
+def isolate_model_credentials(monkeypatch):
+    # Unit tests supply their own mock provider when exercising authenticated calls.
+    for name in ("OPENAI_API_KEY", "DEEPSEEK_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
+
+
 @pytest.fixture
 def offline_agent():
     def provider(request):

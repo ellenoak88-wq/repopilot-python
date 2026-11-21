@@ -93,20 +93,32 @@ async def test_stream_error_is_not_saved_and_releases_lock(store):
 
 
 @pytest.mark.parametrize("streaming", [True, False])
-async def test_disconnect_cancels_agent_keeps_old_answer_and_unlocks(store, streaming):
+@pytest.mark.parametrize("stage", ["answer", "compaction"])
+async def test_disconnect_cancels_agent_keeps_old_answer_and_unlocks(store, streaming, stage, monkeypatch):
     started, cancelled = asyncio.Event(), asyncio.Event()
     sid = store.default_session(REPO)["id"]
     old = store.add_chat(REPO, {"question": "启动", "answer": "原回答"}, sid)
-    async def agent(**kwargs):
+    async def block():
         started.set()
         try:
-            if kwargs.get("on_event"):
-                kwargs["on_event"]({"type": "delta", "delta": "未完成"})
             await asyncio.sleep(30)
         except asyncio.CancelledError:
             cancelled.set()
             raise
-    app = create_app(store=store, agent=agent, port=3211)
+
+    async def agent(**kwargs):
+        if stage == "answer":
+            if kwargs.get("on_event"):
+                kwargs["on_event"]({"type": "delta", "delta": "未完成"})
+            await block()
+        return {"answer": "新的回答", "sources": [], "trace": []}
+
+    async def compressor_request(request):
+        await block()
+        return httpx.Response(503)
+
+    monkeypatch.setenv("OPENAI_API_KEY", "test")
+    app = create_app(store=store, agent=agent, port=3211, compaction_transport=httpx.MockTransport(compressor_request))
     incoming = asyncio.Queue()
     raw = json.dumps({"repo": REPO, "sessionId": sid, "regenerateId": old["id"]}).encode()
     incoming.put_nowait({"type": "http.request", "body": raw, "more_body": False})
