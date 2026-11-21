@@ -1,6 +1,6 @@
 # RepoPilot Python
 
-开源项目上手助手的独立 Python 版本。输入公开 GitHub 仓库后，检索代码和文档，让 Agent 生成带文件、行号引用的回答。后端为 **FastAPI + HTTPX + SQLite**；前端为原生 JavaScript，无需 Node.js 启动或构建。
+开源项目上手助手的独立 Python 版本。输入公开 GitHub 仓库后，检索代码和文档，让 Agent 在回答中直接给出关键代码、配置值或文档原句，并在旁边标注可点击的文件名和行号。后端为 **FastAPI + HTTPX + SQLite**；前端为原生 JavaScript，无需 Node.js 启动或构建。
 
 ## 功能
 
