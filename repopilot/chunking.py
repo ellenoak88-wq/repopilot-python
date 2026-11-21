@@ -147,7 +147,8 @@ def _tree_structure(ext, content, mark, soft):
             mark(_native_start(first) if grammar else first.start_point.row, kind, parent, comments=not grammar,
                  end=node.end_point.row + int(node.end_point.column > 0), enclosing=enclosing)
         # Descend only where another unit or a statement boundary can occur.
-        if node.named_child_count and (node.end_point.row > row or node.type in
+        if node.named_child_count and (node.end_point.row > row or
+                (grammar and node.type in ("translation_unit", "compilation_unit", "template_declaration")) or node.type in
                 ("source_file", "program", "document", "export_statement", "lexical_declaration", "variable_declaration")):
             if grammar == "c_sharp" and node == root:
                 children = []
