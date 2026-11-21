@@ -131,7 +131,7 @@ function renderAnswer(container, item) {
 }
 function answerEvidence(item, content) {
   const byId = new Map(item.sources.map(source => [source.id, source]));
-  const cited = new Set(Array.from(content.querySelectorAll('.citation'), button => button.textContent.slice(1, -1)));
+  const cited = new Set(Array.from(content.querySelectorAll('.citation'), button => button.dataset.sourceId));
   const ordered = new Set([...cited, ...byId.keys()]);
   const section = el('div', 'answer-evidence');
   const more = el('details', 'evidence-more');

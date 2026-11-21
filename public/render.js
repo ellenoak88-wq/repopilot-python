@@ -31,15 +31,23 @@ export function renderAnswer(container, answer, sources = [], onCitation = () =>
   while (walker.nextNode()) {
     if (!walker.currentNode.parentElement.closest('code, pre, a')) nodes.push(walker.currentNode);
   }
-  const known = new Set(sources.map(s => s.id));
+  const byId = new Map(sources.map(source => [source.id, source]));
   for (const node of nodes) {
     if (!/\[S\d+\]/.test(node.data)) continue;
     const fragment = document.createDocumentFragment();
     for (const part of node.data.split(/(\[S\d+\])/g)) {
       const id = part.slice(1, -1);
-      if (/^\[S\d+\]$/.test(part) && known.has(id)) {
+      const source = byId.get(id);
+      if (/^\[S\d+\]$/.test(part) && source) {
         const button = document.createElement('button');
-        button.type = 'button'; button.className = 'citation'; button.textContent = part;
+        const range = source.start === source.end ? source.start : `${source.start}–${source.end}`;
+        const file = source.path.split('/').pop();
+        button.type = 'button';
+        button.className = 'citation';
+        button.dataset.sourceId = id;
+        button.textContent = `${part} ${file}:${range}`;
+        button.title = `${source.path} · 来源片段第 ${range} 行`;
+        button.setAttribute('aria-label', `查看来源 ${id}，${button.title}`);
         button.addEventListener('click', () => onCitation(id)); fragment.append(button);
       } else fragment.append(document.createTextNode(part));
     }
