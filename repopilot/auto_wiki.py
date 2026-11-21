@@ -116,7 +116,7 @@ class AutoWiki:
     def packets(self, repo):
         rid = repo["id"]
         db = self.store.db
-        paths = [r[0] for r in db.execute("SELECT path FROM files WHERE repo=? ORDER BY length(path),path", (rid,))]
+        paths = [r[0] for r in db.execute(f"SELECT path FROM files WHERE repo=? ORDER BY length(path),{self.store.path_order}", (rid,))]
         focus = db.execute("SELECT path,start FROM wiki_focus WHERE repo=? ORDER BY rowid DESC", (rid,))
         paths_set = set(paths)
         selected = {k: [] for k in TOPICS}

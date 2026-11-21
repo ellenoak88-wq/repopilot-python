@@ -37,7 +37,9 @@ async def test_import_and_use_live_data(pg, tmp_path):
     rid = META['id']
     with closing(Store(src)) as old:
         install_schema(old)
-        repo = old.save_repository(META, FILES)
+        mixed = FILES + [dict(path="assets/config.json", content='{"version":2}'),
+                         dict(path="Zulu/setup.py", content="value = 3")]
+        repo = old.save_repository(META, mixed)
         sid = old.default_session(rid)['id']
         state = {'topic':'启动'}
         first = old.add_chat(rid, dict(question='怎么启动？', answer='运行 python。', continuationState=state), sid)
@@ -49,6 +51,7 @@ async def test_import_and_use_live_data(pg, tmp_path):
     assert migrate(src) is None
     with closing(Store()) as live:
         assert live.get(rid) == repo
+        assert [f["path"] for f in live.files(rid)] == sorted(f["path"] for f in mixed)
         assert live.default_session(rid)['id'] == sid
         assert live.sessions(rid, '运行')[0]['messageCount'] == 1
         assert live.context_history(rid,sid,repo['indexVersion'],4)[0]['continuationState'] == state
