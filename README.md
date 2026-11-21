@@ -1,6 +1,6 @@
 # RepoPilot Python
 
-开源项目上手助手的独立 Python 版本。输入公开 GitHub 仓库后，检索代码和文档，让 Agent 在回答中直接给出关键代码、配置值或文档原句，并在旁边标注可点击的文件名和行号。后端为 **FastAPI + HTTPX + SQLite**；前端为原生 JavaScript，无需 Node.js 启动或构建。
+开源项目上手助手的独立 Python 版本。输入公开 GitHub 仓库后，检索代码和文档，让 Agent 在回答中直接给出关键代码、配置值或文档原句，并在旁边标注可点击的文件名和行号。后端为 **FastAPI + HTTPX + PostgreSQL**；前端为原生 JavaScript，无需 Node.js 启动或构建。
 
 无需密钥：在首页打开 **真实案例回放**，查看三个实际问答的原始回答、补搜过程和源码。使用说明与评测命令见 [作品演示与回答质量评测](docs/portfolio.md)。
 
@@ -23,15 +23,15 @@
 - 项目上手清单：根据仓库证据生成任务，支持完成进度、持久化备注、源码依据跳转与 Markdown 导出；索引变化时提示过期。参见 [第三轮扩展说明](docs/upgrade-03.md)。
 - GitHub 项目发现：Trending 趋势榜与热门 Star 排行，语言/周期/主题筛选、手动刷新、缓存回退、一键导入与已有仓库直接打开。参见 [第四轮扩展说明](docs/upgrade-04.md)。
 - 保留会话的仓库增量同步；历史回答绑定索引版本，旧引用保留原始摘录。
-- 问答需要为所选模型配置 API Key，浏览源码和本地搜索可离线使用。SQLite 持久化，兼容 Node.js 版数据库及旧会话迁移。
+- 问答需要为所选模型配置 API Key，浏览源码和本地搜索可离线使用。PostgreSQL 持久化；已有 SQLite 数据可一次性迁入，包括问答、Wiki、分区和向量批次。
 
 ## 本地运行
 
-需要 Python 3.12+。推荐使用 uv：
+需要 Python 3.12+ 和可连接的 PostgreSQL（Docker 用户见下节）。先创建空数据库及其所有者，在 `.env` 填写 `DATABASE_URL`，或设置标准 `PGHOST`、`PGDATABASE`、`PGUSER`、`PGPASSWORD`。推荐使用 uv：
 
 ```powershell
 Copy-Item .env.example .env
-# 按需在 .env 配置 OPENAI_API_KEY、LLM_BASE_URL、LLM_MODEL
+# 配置 PostgreSQL 连接；模型密钥按需填写
 uv sync --frozen
 uv run python -m repopilot
 ```
@@ -50,23 +50,21 @@ GPT-6.2 使用现有的 `OPENAI_API_KEY` 与 `LLM_BASE_URL`，通过 Responses A
 
 ## Docker
 
+在 `.env` 设置随机的 `POSTGRES_PASSWORD`（数据库第一次初始化时使用）。Compose 会启动应用和仅在内部网络可访问的 PostgreSQL 17。
+
 ```powershell
 docker compose up -d --build --wait
 docker compose ps
 docker compose logs --tail 50
 ```
 
-容器名 `repopilot-python-app-1`，镜像 `repopilot-python:local`，默认端口 3211，与 Node.js 版 3210 独立。数据持久化到 `./data`。镜像构建时运行全部 Python 测试，生产镜像以非 root 用户启动，使用只读根文件系统。参见 [Docker 部署说明](docs/docker.md)。
+容器名 `repopilot-python-app-1`，镜像 `repopilot-python:local`，默认端口 3211，与 Node.js 版 3210 独立。关系数据和向量保存在 PostgreSQL 命名卷，模型缓存及报告保存在 `./data`。镜像构建时运行离线 Python 测试，生产镜像以非 root 用户启动，使用只读根文件系统。参见 [Docker 部署说明](docs/docker.md)。
 
-## 复制 Node.js 版数据
+## 数据迁移与备份
 
-Python 版使用独立数据库；不要让两个服务同时指向同一个数据库。目标文件必须不存在：
+旧 Python 版升级前先停止旧应用写入，保留整个 `data` 目录（包括 SQLite 的 WAL）。首次启动发现 `data/repopilot.db` 时，自动在一个 PostgreSQL 事务中导入并逐表核对行数。已完成的迁移不会重复；目标已有业务数据但没有迁移记录时拒绝合并。导入失败会回滚并阻止启动，不会悄悄切到空库。原 SQLite 文件不会被改写。Node.js 版可先用原有 `repopilot.migrate` 命令创建独立、一致的 SQLite 快照，再迁入。
 
-```powershell
-uv run python -m repopilot.migrate --source E:/repopilot/data/repopilot.db --destination data/repopilot.db
-```
-
-SQLite 在线备份包含 WAL 内已提交的数据，不需要停止原服务。复制后两个版本的数据独立变化。首次启动自动迁移旧版会话，保留历史回答。`.env`、数据库和本地索引不提交到 GitHub。
+容器的业务数据和向量写入 `pgdata` 命名卷，模型文件、Serena 符号索引和评测报告仍在 `data/`。备份、还原和回退见 [Docker 运维说明](docs/docker.md)。网页评测直接从 PostgreSQL 读取一致快照；以前的离线实验仍可用 `python -m repopilot.export_corpus Tencent/LoopForge --output corpus.db` 导出单仓库语料供 `--db` 使用，导出不包含对话或 Wiki。
 
 ## 开发与测试
 
