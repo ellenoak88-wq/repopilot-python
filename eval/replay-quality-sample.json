@@ -1,0 +1,42 @@
+{
+  "scope": "3 curated historical examples, not a random benchmark or an A/B test",
+  "review": "editorial claim-level check",
+  "correct": 2,
+  "supported": 1,
+  "total": 3,
+  "runs": [
+    {
+      "scenario": "frozen-sufficient",
+      "question": "Runner 写入工作区输入前会先加锁吗？函数返回时会释放吗？",
+      "answerHash": "4160e945a5d67b1ed66fbf8b249a18a53ee0f74285f5d607e345f274fbf5aaa1",
+      "correct": true,
+      "supported": false,
+      "reason": "机制正确，但写成了反引号中的 S1，没有给出可解析的 [S1] 引用。",
+      "toolCalls": 0,
+      "seconds": null,
+      "sourceReport": "definition-followup-round2"
+    },
+    {
+      "scenario": "live-LF-008",
+      "question": "我填了一个大于 65535 的 HTTP 端口，哪里会拒绝启动，有没有测试覆盖？",
+      "answerHash": "c007fe3c2c02ed76ec65cfab8a28413466cb6962926e16147fea97e495629def",
+      "correct": true,
+      "supported": true,
+      "reason": "S6 的范围检查与 S7 的 65536 单元测试分别支持拒绝启动和测试覆盖。",
+      "toolCalls": 3,
+      "seconds": null,
+      "sourceReport": "chat-metrics"
+    },
+    {
+      "scenario": "frozen-mechanism",
+      "question": "两个并行分支写同一工作区时，Runner 怎么保证它们拿到同一把锁？",
+      "answerHash": "e18f57897660169d333d092d7490ada0eb7b4526a67ad0a6b4f7c81e7b2d4950",
+      "correct": false,
+      "supported": false,
+      "reason": "锁复用依据正确，但回答写成先解锁再恢复产物。S1 的 defer 是注册调用，不是立即解锁。",
+      "toolCalls": 1,
+      "seconds": null,
+      "sourceReport": "chat-metrics"
+    }
+  ]
+}

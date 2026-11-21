@@ -35,6 +35,7 @@ async def ask_agent(*, repo, files, chunks, question, history=None, config=None,
     if not config["key"]:
         raise ValueError("请先为所选模型配置 API Key，再发送问题。")
     sources, trace = [], []
+    tool_calls = 0
     emit = on_event or (lambda _: None)
 
     def record(label, detail, **fields):
@@ -243,6 +244,7 @@ async def ask_agent(*, repo, files, chunks, question, history=None, config=None,
             messages.append(tool_message)
             shown = list(sources)  # Only evidence already sent to the model.
             for call in calls:
+                tool_calls += 1
                 try:
                     args = json.loads(call["function"].get("arguments") or "{}")
                     if not isinstance(args, dict):
@@ -296,4 +298,4 @@ async def ask_agent(*, repo, files, chunks, question, history=None, config=None,
     if not re.search(r"\[S\d+\]", answer):
         answer += "\n\n提示：本次回答缺少可核验的仓库引用。"
     record("完成回答", f"{len(sources)} 个可追溯来源")
-    return dict(answer=answer, sources=sources, trace=trace, mode="agent", model=config["model"], effort=config.get("effort", "default"))
+    return dict(answer=answer, sources=sources, toolCalls=tool_calls, trace=trace, mode="agent", model=config["model"], effort=config.get("effort", "default"))

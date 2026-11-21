@@ -11,6 +11,10 @@
 !eval/loopforge.dev-baseline.json
 !eval/loopforge.jsonl
 !eval/loopforge.snapshot.json
+!eval/build_replays.py
+!eval/replay_quality.py
+!eval/replay-quality-sample.json
+!eval/wiki_pair.py
 !eval/chat_metrics.py
 !eval/definition_followup.py
 !eval/holdout_soft.py
