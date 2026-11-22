@@ -343,6 +343,8 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
             return {"modelConfigured": bool(cfg["key"] or cfg["deepseek_key"]), "model": cfg["model"], "models": options, "backend": "python", "importLimits": import_limits()}
         if path == "/api/models":
             return {"models": await discover_models()}
+        if path == "/api/repos/search":
+            return await discovery.search(q.get("q", ""))
         if path == "/api/discover":
             if q.get("refresh", "0") not in ("0", "1"):
                 raise ApiError(400, "刷新参数无效。")

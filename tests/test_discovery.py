@@ -137,3 +137,32 @@ async def test_reuse_imports_new_repository_through_existing_job(store):
         job = (await client.get('/api/jobs/' + response.json()['id'])).json()
         assert job['state'] == 'done' and calls == ['demo/fieldnotes']
         assert store.get('demo/fieldnotes')['fileCount'] == len(DEMO['files'])
+
+async def test_search_repository_name(store):
+    def repo(name, stars, **attrs):
+        return dict(full_name=name, private=False, stargazers_count=stars, **attrs)
+    def upstream(request):
+        assert request.url.params['q'] == 'LoopForge in:name is:public fork:true'
+        assert (request.url.params['sort'], request.url.params['order']) == ('stars', 'desc')
+        return httpx.Response(200, json={'items': [repo('other/LoopForge', 2, fork=True),
+            repo('Tencent/LoopForge', 800), {'private': True}, repo('tencent/loopforge', 800)]})
+    app = create_app(store=store, discovery_transport=httpx.MockTransport(upstream))
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://127.0.0.1:3211') as client:
+        res = await client.get('/api/repos/search', params={'q':'LoopForge'})
+        assert res.status_code == 200
+        assert [(i['id'], i['stars']) for i in res.json()['items']] == [('Tencent/LoopForge', 800), ('other/LoopForge', 2)]
+        assert not store.list()
+        for invalid in ('', 'a'*101, 'a/b', 'abc is:private'):
+            assert (await client.get('/api/repos/search', params={'q':invalid})).status_code == 400
+
+
+@pytest.mark.parametrize('status,expected', [(200, 200), (429, 503)])
+async def test_search_empty_or_limited(store, status, expected):
+    app = create_app(store=store, discovery_transport=httpx.MockTransport(lambda _: httpx.Response(status, json={'items': []})))
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://127.0.0.1:3211') as client:
+        res = await client.get('/api/repos/search?q=project')
+        assert res.status_code == expected
+        if status == 200:
+            assert res.json()['items'] == []
+        else:
+            assert '限制' in res.json()['error']

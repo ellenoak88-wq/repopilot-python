@@ -345,3 +345,10 @@
 @media (max-width: 600px) {
   .message.assistant .message-content { font-size: 15px; }
 }
+#repo-search-status:not(:empty){margin-top:16px;font-size:13px;color:#42504c}
+#repo-search-results{padding:0;margin:0;list-style:none;max-height:26rem;overflow:auto}
+#repo-search-results li{display:flex;align-items:center;gap:14px;padding:12px 4px;border-bottom:1px solid #dce2df}
+#repo-search-results li div{min-width:0;flex:1;overflow-wrap:anywhere}
+#repo-search-results a{font-weight:600;color:inherit}
+#repo-search-results p{font-size:13px;margin:4px 0 0}
+.repo-stars{white-space:nowrap;font-size:13px;font-variant-numeric:tabular-nums}

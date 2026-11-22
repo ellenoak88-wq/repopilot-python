@@ -171,7 +171,15 @@ class DiscoveryService:
         return {**payload, "items": [{**item, "importedId": imported.get(item["id"].lower())} for item in payload["items"]],
                 "cached": cached, "stale": stale, "warning": warning}
 
-    async def fetch(self, source, language, since, topic):
+    async def search(self, name):
+        name = name.strip()
+        if not re.fullmatch(r"[\w.-]{1,100}", name) or not any(c.isalnum() for c in name):
+            raise ValueError("请输入 1–100 个字符的仓库名，可包含字母、数字、点、下划线和连字符。")
+        feed = await self.fetch("search", "", "", "", name=name)
+        items = sorted(feed["items"], key=lambda i: (-(i["stars"] or 0), i["id"].casefold()))
+        return {"items": items, "partial": feed["partial"]}
+
+    async def fetch(self, source, language, since, topic, *, name=None):
         headers = {"User-Agent": "RepoPilot-Python"}
         if source == "trending":
             from urllib.parse import quote
@@ -186,6 +194,8 @@ class DiscoveryService:
                 query += f" language:{language}"
             if topic:
                 query += f" topic:{topic}"
+            if name is not None:
+                query = f"{name} in:name is:public fork:true"
             url = "https://api.github.com/search/repositories?" + urlencode({"q": query, "sort": "stars", "order": "desc", "per_page": 30})
             source_url = "https://github.com/search?" + urlencode({"q": query, "type": "repositories", "s": "stars", "o": "desc"})
             headers.update({"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"})
@@ -195,7 +205,7 @@ class DiscoveryService:
             async with asyncio.timeout(30), httpx.AsyncClient(timeout=20, transport=self.transport, follow_redirects=False) as client:
                 async with client.stream("GET", url, headers=headers) as response:
                     if response.status_code in (403, 429):
-                        raise DiscoveryUnavailable("GitHub 请求被限制，请稍后重试；热门项目可配置 GITHUB_TOKEN 提高额度。")
+                        raise DiscoveryUnavailable("GitHub 请求被限制，请稍后重试；可配置 GITHUB_TOKEN 提高额度。")
                     response.raise_for_status()
                     raw = bytearray()
                     async for part in response.aiter_bytes():
@@ -212,7 +222,7 @@ class DiscoveryService:
                 partial = bool(result.get("incomplete_results"))
                 items, seen = [], set()
                 for rank, item in enumerate(result["items"][:30], 1):
-                    if item.get("private") is not False or item.get("archived") or item.get("fork"):
+                    if item.get("private") is not False or (name is None and (item.get("archived") or item.get("fork"))):
                         continue
                     repo = parse_repo(item.get("full_name"))
                     if repo.lower() in seen:

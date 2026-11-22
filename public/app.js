@@ -245,7 +245,46 @@ $('demo-button').onclick = async () => {
   if (busy) return; setBusy(true);
   try { const repo = await api('/api/demo', {}); setBusy(false); await openRepo(repo.id); } catch (e) { toast(e.message); } finally { setBusy(false); }
 };
-$('import-form').onsubmit = event => { event.preventDefault(); importRepository($('repo-url').value); };
+const repoInput = $('repo-url'), searchStatus = $('repo-search-status'), searchResults = $('repo-search-results');
+let searchVersion = 0;
+function resetRepoSearch() {
+  searchVersion++;
+  searchResults.replaceChildren(); searchStatus.textContent = '';
+  $('import-button').textContent = repoInput.value.includes('/') ? '导入并索引' : '搜索仓库';
+}
+repoInput.addEventListener('input', resetRepoSearch);
+$('import-form').onsubmit = async event => {
+  event.preventDefault();
+  if (busy) return;
+  const name = repoInput.value.trim();
+  if (name.includes('/')) { resetRepoSearch(); return importRepository(name); }
+  if (!name) { repoInput.focus(); return; }
+  if (searchStatus.dataset.pending === String(searchVersion)) return;
+  resetRepoSearch();
+  const version = searchVersion;
+  searchStatus.dataset.pending = String(version);
+  searchStatus.textContent = '正在搜索 GitHub…';
+  try {
+    const {items, partial} = await api('/api/repos/search?' + new URLSearchParams({q:name}));
+    if (version !== searchVersion) return;
+    searchStatus.textContent = (items.length ? `显示 ${items.length} 个候选 · 按 Star 从高到低排序` : '未找到匹配的公开仓库，请换个项目名。') + (partial ? ' GitHub 仅返回了部分结果。' : '');
+    for (const item of items) {
+      const row = el('li'), details = el('div');
+      const link = el('a', '', item.id);
+      link.href = item.url; link.target = '_blank'; link.rel = 'noopener noreferrer';
+      details.append(link, el('p', '', item.description || '暂无简介'));
+      const stars = el('span', 'repo-stars', item.stars == null ? 'Star 未知' : `★ ${item.stars.toLocaleString('zh-CN')}`);
+      const button = el('button', 'secondary', '打开或导入'); button.type = 'button';
+      button.setAttribute('aria-label', '打开或导入 ' + item.id);
+      button.onclick = () => importRepository(item.id, true);
+      row.append(details, stars, button); searchResults.append(row);
+    }
+  } catch (error) {
+    if (version === searchVersion) searchStatus.textContent = error.message;
+  } finally {
+    if (version === searchVersion) delete searchStatus.dataset.pending;
+  }
+};
 $('sync-button').onclick = () => { if (active && !active.demo) importRepository(active.id, false, true); };
 async function importRepository(url, reuseExisting = false, sync = false) {
   if (busy) return; setBusy(true); $('progress-panel').classList.remove('hidden'); $('progress-text').textContent = '准备导入…'; $('progress-bar').value = 0;
