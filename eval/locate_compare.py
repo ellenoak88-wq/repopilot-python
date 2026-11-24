@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import sqlite3
 import tempfile
+import hashlib
 import time
 
 from eval.run_loopforge import copy_corpus, evidence_counts, read_dataset, score, validate, write_report
@@ -35,6 +36,9 @@ async def run(args):
         validate(store.db,snapshot,cases)
         repo = store.get(rid)
         assert repo is not None
+        if args.all_answers and args.output.exists() and not args.resume:
+            raise ValueError('Report already exists; use --resume or choose a new output file')
+        print('Validated frozen corpus; preparing document index', flush=True)
         await docs.build(repo)
         if old.status(repo)['state'] != 'ready':
             raise ValueError('Expected matching legacy index')
@@ -55,6 +59,9 @@ async def run(args):
         answers = []
         report = dict(snapshot=snapshot,datasetSha256=digest,split='dev',questionCount=len(cases),
                       method='First evidence @5, no chat history or Wiki hints; answer replay uses the same model and tool-round cap. Citation coverage is not correctness.')
+        if args.all_answers:
+            await full_replay(args, cases, repo, files, chunks, locator, baseline, gap, empty, report)
+            return
         for mode,first in ([] if args.answers_only else [('routed',baseline),('locate',locator.retrieve),('agent_only',empty)]):
             metrics = []
             for c in cases:
@@ -79,6 +86,61 @@ async def run(args):
                 write_report(args.output,report)
 
 
+async def full_replay(args,cases,repo,files,chunks,locator,baseline,gap,empty,report):
+    """Fresh sessions; rotate arm order and checkpoint every completed arm."""
+    modes = {'routed': baseline, 'locate': locator.retrieve, 'agent_only': empty}
+    config = select_model(args.model)
+    if not config['key']:
+        raise ValueError('Missing model credentials')
+    protocol = dict(version=1,model=config['model'],effort=config['effort'],cases=[c['id'] for c in cases],
+                    dataset=report['datasetSha256'],snapshot=repo['indexVersion'],
+                    gatewayHash=hashlib.sha256(config['base'].encode()).hexdigest(),
+                    maxToolRounds=4,history=False,wiki=False)
+    if args.resume and args.output.exists():
+        prev = json.loads(args.output.read_text(encoding='utf-8'))
+        if prev.get('protocol') != protocol:
+            raise ValueError('Protocol mismatch')
+        report.update(prev)
+    report.update(protocol=protocol)
+    report.setdefault('errors',[])
+    answers = report['answerRuns']
+    done = {(a['id'],a['mode']) for a in answers}
+    gate = asyncio.Semaphore(args.workers)
+    async def trial(c,mode):
+        async with gate:
+            key = (c['id'], mode)
+            if key in done:
+                return
+            counts = {'warning': ''}
+            async def first(query,limit):
+                result = await modes[mode](query,limit)
+                counts['warning'] = result.get('warning','')
+                if counts['warning']:
+                    raise RuntimeError(counts['warning'])
+                return result
+            started = time.perf_counter()
+            try:
+                r = await ask_agent(repo=repo,files=files,chunks=chunks,question=c['question'],
+                    retriever=first,config=config,gap_retriever=gap,locator=None if mode=='routed' else locator)
+                stage = stages(r,c['evidence_groups'])
+                a = dict(id=c['id'],category=c.get('category'),mode=mode,model=config['model'],
+                         seconds=round(time.perf_counter()-started,2),tools=r['toolCalls'],usage=r['usage'],
+                         rounds=sum(s['label']=='模型分析' for s in r['trace']),
+                         groups={k:sorted(v[0]) for k,v in stage.items()},
+                         required=len(c['evidence_groups']),answer=r['answer'],sources=r['sources'],trace=r['trace'])
+                answers.append(a)
+                done.add(key)
+                print(f"{len(done)}/{len(cases)*3} {key}",flush=True)
+            except (ValueError,RuntimeError,OSError) as exc:
+                report['errors'].append(dict(id=key[0],mode=mode,error=str(exc),seconds=round(time.perf_counter()-started,2)))
+                print(f'ERROR {key}: {exc}',flush=True)
+            write_report(args.output,report)
+    order=list(modes)
+    await asyncio.gather(*(trial(c,mode) for i,c in enumerate(cases) for mode in order[i%3:]+order[:i%3]))
+    if len(done)!=len(cases)*3:
+        raise ValueError('Incomplete report: use --resume for missing arms')
+
+
 if __name__=='__main__':
     from dotenv import load_dotenv
     load_dotenv()
@@ -87,5 +149,8 @@ if __name__=='__main__':
     parser.add_argument('--output',type=Path,required=True)
     parser.add_argument('--answer-ids',nargs='*',default=[])
     parser.add_argument('--answers-only',action='store_true',help='Skip the full first-evidence replay for answer spot checks')
+    parser.add_argument('--all-answers',action='store_true')
+    parser.add_argument('--resume',action='store_true')
+    parser.add_argument('--workers',type=int,choices=range(1,9),default=4)
     parser.add_argument('--model',default='gpt-5.4-mini')
     asyncio.run(run(parser.parse_args()))
