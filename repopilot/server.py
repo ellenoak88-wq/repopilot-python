@@ -16,6 +16,7 @@ from .completion import complete, load_index
 from .agent import ask_agent
 from .checklist import ChecklistConflict, ChecklistService
 from .feed_cache import FeedCache
+from .session_updates import SessionUpdates
 from .discovery import DiscoveryService, DiscoveryUnavailable
 from .embeddings import make_embedder
 from .evaluation import Evaluation
@@ -33,7 +34,7 @@ from .wiki_author import write_articles
 
 ROOT = Path(__file__).resolve().parent.parent
 DEMO = json.loads((Path(__file__).parent / "demo.json").read_text(encoding="utf-8"))
-ASSETS = {"/": "index.html", **{f"/{name}": name for name in ("replays.html", "replays.css", "loopforge-license.txt", "app.js", "style.css", "render.js", "sse.js", "reader.js", "model-order.js", "explorer.js", "checklist.js", "discovery.js", "retrieval.js", "wiki.js", "sections.js", "session-list.js", "sidebar.js", "vendor/marked.js", "vendor/purify.js")}}
+ASSETS = {"/": "index.html", **{f"/{name}": name for name in ("replays.html", "replays.css", "loopforge-license.txt", "app.js", "style.css", "render.js", "sse.js", "reader.js", "model-order.js", "explorer.js", "checklist.js", "discovery.js", "retrieval.js", "wiki.js", "sections.js", "session-list.js", "session-sync.js", "sidebar.js", "vendor/marked.js", "vendor/purify.js")}}
 SECURITY_HEADERS = {
     "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer", "Cache-Control": "no-store",
     "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
@@ -109,6 +110,7 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
     sections = SectionService(store)
     cache_url = os.getenv("DISCOVERY_REDIS_URL", "").strip()
     cache = FeedCache(cache_url) if cache_url else None
+    updates = SessionUpdates(os.getenv("SESSION_REDIS_URL", cache_url).strip())
     discovery = DiscoveryService(store, transport=discovery_transport, cache=cache)
     data_dir = os.getenv("DATA_DIR", str(ROOT / "data"))
     hybrid = HybridRetrieval(store, embedder or make_embedder(data_dir), serena_dir=data_dir)
@@ -128,6 +130,7 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+        await updates.close()
         if cache:
             await cache.close()
         if owned_store:
@@ -267,11 +270,12 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
             return {**result, "trace": [*result.get("trace", []), step],
                     "continuationState": checkpoint, "continuationStateMethod": method}
 
-        def save(result):
+        async def save(result):
             payload = {"question": question, **result, "createdAt": now()}
             if summary:
                 payload["sessionSummary"] = summary
             saved = store.add_chat(repo["id"], payload, session["id"], replace_id)
+            await updates.publish(session["id"])
             auto_wiki.request(repo, saved.get("sources") or [])
             return saved
 
@@ -282,7 +286,7 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
                 done, _ = await asyncio.wait({task, watcher}, return_when=asyncio.FIRST_COMPLETED)
                 if watcher in done:
                     return Response(status_code=499)
-                return JSONResponse(save(await task))
+                return JSONResponse(await save(await task))
             finally:
                 task.cancel()
                 watcher.cancel()
@@ -315,7 +319,7 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
                         continue
                     if event["type"] == "complete":
                         await asyncio.sleep(0)  # Let pending disconnect cancellation run before committing.
-                        event = {"type": "done", "result": save(event["result"])}
+                        event = {"type": "done", "result": await save(event["result"])}
                     yield "data: " + json.dumps(event, ensure_ascii=False) + "\n\n"
                     if event["type"] in ("done", "error"):
                         break
@@ -425,6 +429,39 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
             return {"repo": repo, "session": session, "sessions": store.sessions(repo["id"]),
                     "files": [{"path": f["path"], "lines": len(f["content"].split("\n"))} for f in store.files(repo["id"])],
                     "history": store.history(repo["id"], session["id"])}
+        if path == "/api/sessions/updates":
+            repo_id = q.get("repo", "")
+            sid = q.get("session", "")
+            try:
+                revision, after = int(q["revision"]), int(q["after"])
+                if not (0 <= revision < 2**63 and 0 <= after < 2**63):
+                    raise ValueError
+            except (ValueError, KeyError):
+                raise ApiError(400, "会话同步游标无效。")
+
+            def changes():
+                session = store.get_session(repo_id, sid)
+                if not session:
+                    raise ApiError(404, "会话不存在或不属于当前仓库。")
+                current = session["history_revision"]
+                if current == revision:
+                    return None
+                items, more = store.history_changes(repo_id, sid, after)
+                return {"revision": current, "history": items, "more": more}
+
+            reader = asyncio.create_task(updates.wait(sid, changes))
+            watcher = asyncio.create_task(disconnected(request.receive))
+            try:
+                await asyncio.wait({reader, watcher}, return_when=asyncio.FIRST_COMPLETED)
+                if not reader.done():
+                    return Response(status_code=499)
+                result = reader.result()
+                headers = {"Cache-Control": "no-store"}
+                return JSONResponse(result, headers=headers) if result else Response(status_code=204, headers=headers)
+            finally:
+                reader.cancel()
+                watcher.cancel()
+                await asyncio.gather(reader, watcher, return_exceptions=True)
         if path == "/api/sessions":
             repo = get_repo(q.get("repo"))
             return store.sessions(repo["id"], q.get("q", "")[:200])

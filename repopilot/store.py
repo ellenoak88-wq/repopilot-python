@@ -51,6 +51,10 @@ class Store:
             CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, repo TEXT NOT NULL,
                 title TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, pinned INTEGER NOT NULL DEFAULT 0{self.order_column});
         """)
+        if self.postgres:
+            self.db.execute("ALTER TABLE sessions ADD COLUMN IF NOT EXISTS history_revision BIGINT NOT NULL DEFAULT 0")
+        elif "history_revision" not in [r[1] for r in self.db.execute("PRAGMA table_info(sessions)")]:
+            self.db.execute("ALTER TABLE sessions ADD COLUMN history_revision INTEGER NOT NULL DEFAULT 0")
         if not self.postgres:
             if "session_id" not in [r[1] for r in self.db.execute("PRAGMA table_info(chats)")]:
                 self.db.execute("ALTER TABLE chats ADD COLUMN session_id TEXT")
@@ -104,17 +108,17 @@ class Store:
         stamp = now()
         item = dict(id=str(uuid.uuid4()), repo=repo, title=title, created_at=stamp, updated_at=stamp, pinned=0)
         self.db.execute("INSERT INTO sessions(id,repo,title,created_at,updated_at,pinned) VALUES (?,?,?,?,?,?)", tuple(item.values()))
-        return item
+        return {**item, "history_revision": 0}
 
     def create_session(self, repo, title="新会话"):
         with self.db:
             return self._session(repo, title)
 
     def default_session(self, repo):
-        return self._one("SELECT id,repo,title,created_at,updated_at,pinned FROM sessions WHERE repo=? ORDER BY pinned DESC,updated_at DESC,rowid DESC LIMIT 1", (repo,)) or self._session(repo, "默认会话")
+        return self._one("SELECT id,repo,title,created_at,updated_at,pinned,history_revision FROM sessions WHERE repo=? ORDER BY pinned DESC,updated_at DESC,rowid DESC LIMIT 1", (repo,)) or self._session(repo, "默认会话")
 
     def get_session(self, repo, session_id):
-        return self._one("SELECT id,repo,title,created_at,updated_at,pinned FROM sessions WHERE repo=? AND id=?", (repo, session_id))
+        return self._one("SELECT id,repo,title,created_at,updated_at,pinned,history_revision FROM sessions WHERE repo=? AND id=?", (repo, session_id))
 
     def save_repository(self, meta, files):
         # Validate before any mutation. Duplicate paths must not silently overwrite.
@@ -199,6 +203,14 @@ class Store:
         rows = self.db.execute(f"SELECT id,session_id,{self.without('payload','memoriesUsed','contextMemoryRefs')} AS payload FROM chats WHERE repo=? AND session_id=? ORDER BY id DESC LIMIT 20", (repo, session_id)).fetchall()
         return [{**json.loads(payload), "id": cid, "sessionId": sid} for cid, sid, payload in reversed(rows)]
 
+    def history_changes(self, repo, session_id, after, limit=20):
+        # Include the last seen ID so regeneration replaces the visible answer.
+        rows = self.db.execute(f"""SELECT id,{self.without('payload','memoriesUsed','contextMemoryRefs')}
+            FROM chats WHERE repo=? AND session_id=? AND id>=? ORDER BY id LIMIT ?""",
+            (repo, session_id, after, limit + 1)).fetchall()
+        return ([{**json.loads(payload), "id": cid, "sessionId": session_id}
+                 for cid, payload in rows[:limit]], len(rows) > limit)
+
     def context_history(self, repo, session_id, version, limit, before=None):
         rows = self.db.execute(f"""
             SELECT id,
@@ -227,6 +239,11 @@ class Store:
         if not session:
             raise ValueError("会话不存在。")
         with self.db:
+            # Serialize writes in this session before allocating message IDs.
+            lock = " FOR UPDATE" if self.postgres else ""
+            if not self.db.execute("SELECT id FROM sessions WHERE repo=? AND id=?" + lock,
+                                   (repo, session["id"])).fetchone():
+                raise ValueError("会话不存在。")
             current = self.get(repo) or {}
             payload = {"repoSha": current.get("sha"), "indexVersion": current.get("indexVersion"), **payload}
             encoded = json.dumps(payload, ensure_ascii=False)
@@ -240,7 +257,7 @@ class Store:
                 inserted = self.db.execute("INSERT INTO chats(repo,payload,session_id) VALUES (?,?,?) RETURNING id", (repo, encoded, session["id"])).fetchone()
                 assert inserted is not None  # INSERT ... RETURNING produced a row.
                 chat_id = inserted[0]
-            self.db.execute("UPDATE sessions SET updated_at=? WHERE id=?", (now(), session["id"]))
+            self.db.execute("UPDATE sessions SET updated_at=?,history_revision=history_revision+1 WHERE id=?", (now(), session["id"]))
         return {**payload, "id": chat_id, "sessionId": session["id"]}
 
     def close(self):
