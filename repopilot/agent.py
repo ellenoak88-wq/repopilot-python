@@ -30,11 +30,12 @@ TOOLS = [
 ]
 
 
-async def ask_agent(*, repo, files, chunks, question, history=None, config=None, on_event=None, transport=None, retriever=None, gap_retriever=None, summary=None, wiki_hints=None, continuation=None):
+async def ask_agent(*, repo, files, chunks, question, history=None, config=None, on_event=None, transport=None, retriever=None, gap_retriever=None, summary=None, wiki_hints=None, continuation=None, locator=None):
     config = config or select_model()
     if not config["key"]:
         raise ValueError("请先为所选模型配置 API Key，再发送问题。")
     sources, trace = [], []
+    usage_totals = {"input": 0, "output": 0, "reportedRounds": 0}
     tool_calls = 0
     emit = on_event or (lambda _: None)
 
@@ -55,6 +56,11 @@ async def ask_agent(*, repo, files, chunks, question, history=None, config=None,
     fact_hint = next((h for h in wiki_hints or [] if h.get("evidence")), None)
 
     async def retrieve(query, label, kind=None):
+        if kind is not None and locator:
+            result = await locator.retrieve(query, 6, kind=kind, gap=True, shown=sources)
+            found = [cite(c) for c in result["items"]]
+            record(label, result["detail"], query=query, sourceIds=[s["id"] for s in found])
+            return found
         if kind is not None and gap_retriever:
             result = await gap_retriever(query, kind)
             detail = f"全库 BM25 补搜，文件类型软优先（{kind}），返回 {len(result['items'])} 个片段"
@@ -75,6 +81,8 @@ async def ask_agent(*, repo, files, chunks, question, history=None, config=None,
                     method += " · RRF"
                 if result["priority"] in active:
                     method += f"（优先{labels[result['priority']]}）"
+            if result.get("actual") == "locate":
+                method = result["detail"]
             details = [f"{method} 检索得到 {len(result['items'])} 个片段"]
             rewrite = result.get("rewrite", {})
             if rewrite.get("contextual"):
@@ -112,7 +120,7 @@ async def ask_agent(*, repo, files, chunks, question, history=None, config=None,
                     definitions.append(item)
         visible_sources = [*shown, *definitions]
         fill_query = question if resolved else query
-        ranked = soft_search(chunks, fill_query, kind, exclude=lambda hit: already_visible(hit, visible_sources))
+        ranked = [] if locator else soft_search(chunks, fill_query, kind, exclude=lambda hit: already_visible(hit, visible_sources))
         return definitions, (definitions + ranked)[:8], resolved
 
     initial = await retrieve(question, "检索仓库")
@@ -138,6 +146,8 @@ async def ask_agent(*, repo, files, chunks, question, history=None, config=None,
         "For onboarding, cover purpose, installation commands, entry points, reading order and first contribution ONLY when supported. "
         "Commands must come from source evidence. No invented file paths or citations. At most 4 tool rounds; all tools are read-only."
     )}]
+    if locator:
+        messages[0]["content"] += " For implementation or failure behavior verify the actual branch/result, not just docs. Use precise identifiers, literals or file paths with search_code; read_file for missing lines. Batch independent lookups. Stop as soon as the requested conditions and outcomes are supported."
     if fact_hint:
         ids = [s["id"] for s in initial if any((s["path"], s["start"], s["end"]) == (e["path"], e["start"], e["end"]) for e in fact_hint["evidence"])]
         record("核对 Wiki 事实", fact_hint["title"], sourceIds=ids)
@@ -213,6 +223,13 @@ async def ask_agent(*, repo, files, chunks, question, history=None, config=None,
                             result = response.json()
             except (httpx.HTTPError, TimeoutError) as e:
                 raise ValueError("无法连接模型服务或请求超时。请检查 LLM_BASE_URL 和网络。") from e
+            usage = result.get("usage") or {}
+            inputs = usage.get("input_tokens", usage.get("prompt_tokens"))
+            outputs = usage.get("output_tokens", usage.get("completion_tokens"))
+            if isinstance(inputs, int) and isinstance(outputs, int):
+                usage_totals["input"] += inputs
+                usage_totals["output"] += outputs
+                usage_totals["reportedRounds"] += 1
             if result.get("status") == "incomplete":
                 raise ValueError("模型推理或输出达到预算上限，请降低思考强度或缩小问题范围。")
             if result.get("error") or result.get("status") == "failed":
@@ -267,8 +284,13 @@ async def ask_agent(*, repo, files, chunks, question, history=None, config=None,
                                 raise ValueError("Provide source_id and one or two exact callee identifiers together")
                             anchor = next((s for s in shown if s["id"] == source_id), None)
                             defs, items, resolved = await asyncio.to_thread(anchored_search, anchor, names, query, kind, shown)
+                            if locator and not defs:
+                                extra = await locator.retrieve(query, 6, kind=kind, gap=True, shown=shown)
+                                items = extra["items"]
                             output = [cite(item) for item in items]
                             strategy = "原问题 BM25 补足候选" if resolved else "未定位同文件定义，改用工具查询词补搜"
+                            if locator:
+                                strategy = "读取同文件定义" if defs else "按命中行补搜"
                             record("补充检索", f"从 {source_id} 追踪 {', '.join(names)}，新增 {len(defs)} 个定义，{strategy}",
                                    sourceId=source_id, symbols=names, resolved=resolved, definitionIds=[s["id"] for s in output[:len(defs)]],
                                    sourceIds=[s["id"] for s in output], query=query)
@@ -299,4 +321,4 @@ async def ask_agent(*, repo, files, chunks, question, history=None, config=None,
     if not re.search(r"\[S\d+\]", answer):
         answer += "\n\n提示：本次回答缺少可核验的仓库引用。"
     record("完成回答", f"{len(sources)} 个可追溯来源")
-    return dict(answer=answer, sources=sources, toolCalls=tool_calls, trace=trace, mode="agent", model=config["model"], effort=config.get("effort", "default"))
+    return dict(answer=answer, sources=sources, toolCalls=tool_calls, usage=usage_totals, trace=trace, mode="agent", model=config["model"], effort=config.get("effort", "default"))

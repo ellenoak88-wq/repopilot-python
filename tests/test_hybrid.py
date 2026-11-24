@@ -175,7 +175,7 @@ async def test_hybrid_routes_job_search_and_chat_citations(state, offline_agent)
     app = create_app(store=store, embedder=embedder, agent=offline_agent)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),base_url='http://127.0.0.1:3211') as client:
         assert (await client.get('/api/retrieval/status',params={'repo':repo['id']})).json()['state'] == 'missing'
-        job = (await client.post('/api/retrieval/build',json={'repo':repo['id']})).json()
+        job = (await client.post('/api/retrieval/build',json={'repo':repo['id'],'scope':'legacy'})).json()
         await asyncio.sleep(0)
         assert (await client.get('/api/jobs/'+job['id'])).json()['state'] == 'done'
         response = await client.get('/api/search',params={'repo':repo['id'],'q':'怎样让服务可用','mode':'hybrid'})
