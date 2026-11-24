@@ -76,7 +76,9 @@ def main():
             for i in range(3):
                 text=invoke(client,PROMPT+(GREP if arm=="grep" else ""),context(),1200,str(i))
                 try:
-                    action=json.loads(text.removeprefix("```json").removesuffix("```").strip())
+                    # A provider may concatenate multiple JSON objects. Execute only the first
+                    # action, then ask for a fresh decision using the real tool result.
+                    action,_=json.JSONDecoder().raw_decode(text.removeprefix("```json").strip())
                 except ValueError:
                     action={}
                 if not isinstance(action,dict):
@@ -151,6 +153,8 @@ def main():
         summary[arm]={k:sum(len(v[k]) for v in values) for k in ("readable","cited","single")}
         summary[arm].update({k:sum(v[k] for v in values) for k in ("inputTokens","outputTokens","evidenceTokens")})
         summary[arm]["completeCited"]=sum(len(v["cited"])==v["required"] for v in values)
+    if not any(a.get("op")=="grep" for pair in rows.values() for a in pair["grep"]["steps"]):
+        raise RuntimeError("No line tool was exercised; comparison is invalid")
     write_report(ROOT/"loopforge-dev-line-search-pair.json",dict(snapshot=snap,datasetSha256=digest,model=cfg["model"],
                  effort=cfg["effort"],summary=summary,cases=rows))
     print(summary)
