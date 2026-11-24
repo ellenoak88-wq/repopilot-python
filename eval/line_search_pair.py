@@ -48,7 +48,7 @@ def main():
         assert frozen["cases"][cid]["question"]==question
         items=list(original["initial"])
         initial=len(items)
-        assert initial==5
+        assert 0 <= initial <= frozen["first"]
         notes=[]
         steps=[]
         matches=[]
@@ -91,7 +91,9 @@ def main():
                     names=action.get("symbols")
                     plan=dict(query=action["query"][:2000],kind=kind if kind in ("any","code","tests","docs","config") else "any",
                               source=action.get("source"),symbols=[v for v in names if isinstance(v,str)] if isinstance(names,list) else [])
-                    extra=baseline(question,plan,items[:5],files,chunks,symbols)[:3]
+                    if plan["source"] not in [f"S{n+1}" for n in range(initial)]:
+                        plan["source"]=None
+                    extra=baseline(question,plan,items[:initial],files,chunks,symbols)[:3]
                 elif op=="read" and isinstance(action.get("path"),str) and action["path"] in files:
                     path=action["path"]
                     lines=files[path].split("\n")
