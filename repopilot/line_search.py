@@ -8,7 +8,7 @@ def grep_lines(files, terms, glob="*", limit=10):
         return []
     matches=[]
     for path,content in files.items():
-        if not fnmatchcase(path,glob):
+        if not (fnmatchcase(path,glob) or (glob.startswith("**/") and fnmatchcase(path,glob[3:]))):
             continue
         best=[]
         for line_no,line in enumerate(content.split("\n"),1):

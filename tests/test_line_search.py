@@ -15,3 +15,8 @@ def test_bounded_results_include_matched_portion_of_long_line():
     hits = grep_lines(files, ["needle"], limit=2)
     assert len(hits) == 2 and hits[0][1] == 1 and "needle" in hits[0][2]
     assert all(len(line) <= 180 for _, _, line in hits)
+
+
+def test_leading_globstar_includes_root_files():
+    hits = grep_lines({"Makefile": "test:", "a/Makefile": "test:", "other": "test:"}, ["test:"], "**/Makefile")
+    assert {path for path, _, _ in hits} == {"Makefile", "a/Makefile"}
