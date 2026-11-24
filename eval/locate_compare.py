@@ -39,7 +39,16 @@ async def run(args):
         if args.all_answers and args.output.exists() and not args.resume:
             raise ValueError('Report already exists; use --resume or choose a new output file')
         print('Validated frozen corpus; preparing document index', flush=True)
-        await docs.build(repo)
+        if getattr(args,'doc_cache',None):
+            with closing(sqlite3.connect(store.filename.as_uri(),uri=True)) as dest:
+                dest.execute('ATTACH DATABASE ? AS cached', (args.doc_cache.resolve().as_uri()+'?mode=ro',))
+                with dest:
+                    for t in ('document_indexes','document_batches'):
+                        dest.execute(f'INSERT INTO {t} SELECT * FROM cached.{t} WHERE repo=?',(rid,))
+            if docs.status(repo)['state']!='ready':
+                raise ValueError('Document index fingerprint mismatch')
+        else:
+            await docs.build(repo)
         if old.status(repo)['state'] != 'ready':
             raise ValueError('Expected matching legacy index')
         files, chunks = store.files(rid), store.chunks(rid)
@@ -103,7 +112,7 @@ async def full_replay(args,cases,repo,files,chunks,locator,baseline,gap,empty,re
         report.update(prev)
     report.update(protocol=protocol)
     report.setdefault('errors',[])
-    answers = report['answerRuns']
+    answers = report.setdefault('answerRuns',[])
     done = {(a['id'],a['mode']) for a in answers}
     gate = asyncio.Semaphore(args.workers)
     async def trial(c,mode):
@@ -150,6 +159,7 @@ if __name__=='__main__':
     parser.add_argument('--answer-ids',nargs='*',default=[])
     parser.add_argument('--answers-only',action='store_true',help='Skip the full first-evidence replay for answer spot checks')
     parser.add_argument('--all-answers',action='store_true')
+    parser.add_argument('--doc-cache',type=Path,help='Optional SQLite copy of the matching document index')
     parser.add_argument('--resume',action='store_true')
     parser.add_argument('--workers',type=int,choices=range(1,9),default=4)
     parser.add_argument('--model',default='gpt-5.4-mini')
