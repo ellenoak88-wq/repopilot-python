@@ -1,4 +1,4 @@
-"""File-level search over the indexed snapshot. Each query has two independent BM25 rankings."""
+"""File-level search over the indexed snapshot. Each query has two independent weighted lexical rankings."""
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from math import log1p
@@ -45,7 +45,7 @@ class FileIndex:
     def files(self, question, rewrite):
         anchors = ENGLISH.findall(question) + QUOTES.findall(question)
         with ThreadPoolExecutor(max_workers=2) as pool:
-            ranks = pool.map(self.rank, (question, rewrite + " " + " ".join(anchors)))
+            ranks = pool.map(self.rank, (question, " ".join(ENGLISH.findall(rewrite) + anchors)))
             merged = defaultdict(float)
             for ranking in ranks:
                 for i, path in enumerate(ranking[:100]):
