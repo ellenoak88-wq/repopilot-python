@@ -38,6 +38,8 @@
 !eval/post_search.py
 !eval/locate_compare.py
 !eval/locate_summary.py
+!eval/routed_precise_pair.py
+!eval/routed_precise_summary.py
 !eval/README.md
 !tests/
 !tests/**
