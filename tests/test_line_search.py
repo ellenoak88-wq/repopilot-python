@@ -1,0 +1,17 @@
+from repopilot.line_search import grep_lines
+
+
+def test_literal_terms_filter_path_and_use_one_based_lines():
+    files = {"README.md": "addr[0]", "src/port.go": "noise\nreturn Addr[0] // 65535",
+             "src/test.go": "Addr0\n65535"}
+    assert grep_lines(files, ["addr[0]", "65535"], "src/*")[0] == (
+        "src/port.go", 2, "return Addr[0] // 65535")
+    assert grep_lines(files, ["addr[0]"], "src/test.go") == []
+    assert grep_lines(files, [], "*") == []
+
+
+def test_bounded_results_include_matched_portion_of_long_line():
+    files = {"p": "z"*300 + "needle\nneedle\nneedle\nneedle"}
+    hits = grep_lines(files, ["needle"], limit=2)
+    assert len(hits) == 2 and hits[0][1] == 1 and "needle" in hits[0][2]
+    assert all(len(line) <= 180 for _, _, line in hits)
