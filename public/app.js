@@ -1,4 +1,5 @@
 import { createSidebar } from './sidebar.js';
+import { createSessionSync } from './session-sync.js';
 import { createSessionList } from './session-list.js';
 import { createSections } from './sections.js';
 import { createWiki } from './wiki.js';
@@ -14,6 +15,16 @@ const $ = id => document.getElementById(id);
 let currentSession = null; let sessions = []; let sessionSearchVersion = 0;
 let chatController = null; let repoOpenVersion=0;
 let modelCatalog = []; let modelConfigured = false; let active = null; let files = []; let history = []; let busy = false; let toastTimer;
+const sessionSync = createSessionSync(applyChatUpdates, async session => {
+  sessionSync.close();
+  if (active?.id !== session.repo || currentSession?.id !== session.id) return;
+  try { await openRepo(session.repo); }
+  catch (error) { toast(error.message); }
+});
+window.addEventListener('pagehide', () => sessionSync.pause());
+window.addEventListener('offline', () => sessionSync.pause());
+window.addEventListener('online', () => { if (!chatController) sessionSync.resume(); });
+window.addEventListener('pageshow', () => { if (!chatController) sessionSync.resume(); });
 const openFile = createReader(message => toast(message));
 const explorer = createExplorer(openFile);
 const checklist = createChecklist(openFile);
@@ -70,7 +81,7 @@ function repoAction(action,repo){
   if(action==='pin'){sidebarMutation('/api/repos/pin',{repo:repo.id,pinned:!repo.pinned},repo.pinned?'已取消项目置顶。':'项目已在分区内置顶。');return;}
   if(action==='delete'&&confirm(`删除本地项目「${repo.id}」？将删除本地源码索引、该项目的全部会话、Wiki 专题、上手清单和向量索引。GitHub 仓库不受影响。`)){
     sidebarMutation('/api/repos/delete',{repo:repo.id,indexVersion:repo.indexVersion},'本地项目已删除。',()=>{
-      if(active?.id===repo.id){++repoOpenVersion;++sessionSearchVersion;active=null;currentSession=null;sessions=[];history=[];files=[];$('question').value='';showView('welcome');$('breadcrumb').textContent='仓库探索';}
+      if(active?.id===repo.id){sessionSync.close();++repoOpenVersion;++sessionSearchVersion;active=null;currentSession=null;sessions=[];history=[];files=[];$('question').value='';showView('welcome');$('breadcrumb').textContent='仓库探索';}
     });
   }
 }
@@ -180,11 +191,26 @@ function addMessage(item) {
   $('messages').append(user, assistant);
   return { assistant, content, label, steps, trace };
 }
+function applyChatUpdates(items) {
+  if (!items.length) return;
+  const byId = new Map(history.map(item => [item.id, item]));
+  for (const item of items) byId.set(item.id, item);
+  const messages = $('messages');
+  const nearBottom = messages.scrollHeight - messages.clientHeight - messages.scrollTop < 48;
+  const oldTop = messages.scrollTop;
+  history = [...byId.values()].sort((a, b) => a.id - b.id);
+  messages.replaceChildren();
+  history.forEach(addMessage);
+  messages.scrollTop = nearBottom ? messages.scrollHeight : oldTop;
+  renderSources(history.at(-1));
+  $('regenerate-button').disabled = busy || historical(history.at(-1));
+  refreshSessionList().catch(() => {});
+}
 async function openRepo(id, sessionId) {
   if (busy) return;
   const opening=++repoOpenVersion; ++sessionSearchVersion;
   const result = await api(`/api/repo?id=${encodeURIComponent(id)}${sessionId ? `&session=${encodeURIComponent(sessionId)}` : ''}`);
-  if(opening!==repoOpenVersion)return;
+  if(opening!==repoOpenVersion || chatController)return;
   active = result.repo; files = result.files; history = result.history; currentSession=result.session; sessions=result.sessions;
   $('session-search').value=''; renderSessions();
   showView('project');
@@ -200,7 +226,10 @@ async function openRepo(id, sessionId) {
   retrieval.setRepository(active);
   $('messages').replaceChildren();
   if (!history.length) { const empty = el('div', 'empty-chat'); empty.append(el('b', '', '从好奇，到理解。'), document.createTextNode('选择一个问题，或描述你想了解的代码。')); $('messages').append(empty); }
-  history.forEach(addMessage); renderSources(history.at(-1)); await refreshRepos();
+  history.forEach(addMessage); renderSources(history.at(-1));
+  sessionSync.open(active.id, currentSession.id, currentSession.history_revision, history.at(-1)?.id ?? 0);
+  await refreshRepos();
+  if (opening !== repoOpenVersion) return;
   $('regenerate-button').disabled=!history.length || historical(history.at(-1));
   $('sync-button').disabled=!!active.demo;
   $('question').focus();
@@ -303,6 +332,7 @@ async function submitQuestion(question, regenerateId) {
   if (!active || busy || !question.trim()) return;
   if (!modelConfigured) { toast('请先配置模型 API Key，再发送问题。'); return; }
   if (!/^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,127}$/.test(selectedModel())) { toast('请选择模型或输入有效的模型 ID。'); return; }
+  sessionSync.pause();
   chatController = new AbortController();
   setBusy(true); $('send-button').textContent = '生成中…'; $('toast').classList.add('hidden');
   $('messages').querySelector('.empty-chat')?.remove();
@@ -341,7 +371,7 @@ async function submitQuestion(question, regenerateId) {
     view.label.append(el('small', '', chatController.signal.aborted ? '已停止 · 未保存' : '失败 · 未保存'));
     if (!chatController.signal.aborted) toast(error.message);
   } finally {
-    chatController = null; setBusy(false); $('send-button').textContent = '发送 ↑';
+    chatController = null; sessionSync.resume(); setBusy(false); $('send-button').textContent = '发送 ↑';
     refreshSessionList().catch(e=>toast(e.message));
   }
 }

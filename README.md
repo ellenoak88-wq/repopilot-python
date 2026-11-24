@@ -117,3 +117,15 @@ Docker Compose 默认启用内部 Redis，原生启动时可选配置 `DISCOVERY
 
 **复测**：准备可连接的测试 PostgreSQL 和 Redis，设置 `REPOPILOT_TEST_PG_DSN`、`REPOPILOT_TEST_REDIS_URL` 及 `REPOPILOT_DISCOVERY_BENCH_REPORT=docs/discovery-redis-benchmark.json`，执行 `python -m pytest tests/test_feed_cache.py -q`。测试使用单独的数据库 schema 和随机 Redis key 前缀，结束时清理。查看[本次实测报告](docs/discovery-redis-benchmark.json)。每组 300 次预热后的顺序请求，两组交替；固定 30 个项目，统计 ASGI 接口响应耗时和每条 SQL 的实际执行次数。该基准不测公网 GitHub、并发吞吐或聊天接口。
 首页支持按项目名搜索公开仓库：输入 `LoopForge` 后回车，按 Star 数降序展示最多 30 个候选，包括完整的 `owner/repo`、简介和 GitHub 链接。选中后可导入，已导入的仓库会直接打开。输入完整仓库名或 GitHub 地址仍直接导入。
+
+## 多端会话同步
+
+连接同一个 RepoPilot 服务，打开同一仓库下的同一会话。在 A 端发送问题，回答保存后，B 端会自动显示完整回答和可点击的源码引用。重新生成会更新原回答。正在输入的草稿仅保存在当前页面。
+
+PostgreSQL 在同一事务中保存回答并递增会话修订号。Redis Pub/Sub 只传更新通知，客户端按修订号和最后一条消息编号从服务端分批补读。Redis 不可用时改为轮询数据库。关闭后重新打开会话按原有规则显示最近 20 轮，已打开的页面断线重连时可跨页补齐超过 20 轮的更新。Compose 默认复用内置 Redis，可通过 SESSION_REDIS_URL 指定连接地址，设为空字符串即可单独关闭会话通知的 Redis 通道。
+
+在另一台电脑使用时，连接运行同一服务的主机。默认部署仅监听本机，可在已配置 SSH 访问的另一台电脑上执行以下命令并保持连接，然后两端都打开 http://127.0.0.1:3211 并选择同一会话。将用户名和主机名替换为实际值。
+
+```shell
+ssh -N -L 3211:127.0.0.1:3211 USER@HOST
+```
