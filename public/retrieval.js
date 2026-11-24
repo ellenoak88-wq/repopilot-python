@@ -58,14 +58,12 @@ export function createRetrieval({setBusy, toast}) {
       if (repo?.id === id) $('evaluation-status').textContent = error.message;
     } finally { starting = false; sync(); }
   };
-  const scope = () => $('retrieval-mode').value === 'locate' ? 'documents' : 'legacy';
-  $('retrieval-mode').onchange = () => refresh();
   async function refresh() {
     if (!repo) return;
     const id = repo.id, revision = ++generation;
     loading = true; sync();
     try {
-      const result = await request(`/api/retrieval/status?scope=${scope()}&repo=${encodeURIComponent(id)}`);
+      const result = await request(`/api/retrieval/status?repo=${encodeURIComponent(id)}`);
       if (revision !== generation) return;
       showEvaluation(result.evaluation);
       const ready = result.state === 'ready';
@@ -82,7 +80,7 @@ export function createRetrieval({setBusy, toast}) {
     setBusy(true);
     $('retrieval-progress').classList.remove('hidden'); $('retrieval-progress').value = 0;
     try {
-      let job = await request('/api/retrieval/build', {repo:repo.id,force:true,scope:scope()});
+      let job = await request('/api/retrieval/build', {repo:repo.id,force:true});
       while (job.state === 'running') {
         $('retrieval-state').textContent = job.message;
         $('retrieval-progress').value = job.progress;

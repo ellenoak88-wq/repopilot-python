@@ -7,7 +7,6 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .locate import is_document
 from .database import Postgres
 from .chunking import CHUNKER_VERSION, chunk_file
 
@@ -157,13 +156,13 @@ class Store:
     def file(self, repo, path):
         return self._one("SELECT path,content FROM files WHERE repo=? AND path=?", (repo, path))
 
-    def chunks(self, repo, *, documents=False):
+    def chunks(self, repo):
         meta = self.get(repo)
         if not meta:
             return []
-        key = (repo, meta["indexVersion"], CHUNKER_VERSION, documents)
+        key = (repo, meta["indexVersion"], CHUNKER_VERSION)
         if key != self._chunk_key:
-            self._chunks = [c for f in self.files(repo) if not documents or is_document(f["path"]) for c in chunk_file(f["path"], f["content"])]
+            self._chunks = [c for f in self.files(repo) for c in chunk_file(f["path"], f["content"])]
             self._chunk_key = key
         return [chunk.copy() for chunk in self._chunks]
 

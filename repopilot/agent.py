@@ -30,7 +30,7 @@ TOOLS = [
 ]
 
 
-async def ask_agent(*, repo, files, chunks, question, history=None, config=None, on_event=None, transport=None, retriever=None, gap_retriever=None, summary=None, wiki_hints=None, continuation=None, locator=None):
+async def ask_agent(*, repo, files, chunks, question, history=None, config=None, on_event=None, transport=None, retriever=None, gap_retriever=None, summary=None, wiki_hints=None, continuation=None):
     config = config or select_model()
     if not config["key"]:
         raise ValueError("请先为所选模型配置 API Key，再发送问题。")
@@ -56,11 +56,6 @@ async def ask_agent(*, repo, files, chunks, question, history=None, config=None,
     fact_hint = next((h for h in wiki_hints or [] if h.get("evidence")), None)
 
     async def retrieve(query, label, kind=None):
-        if kind is not None and locator:
-            result = await locator.retrieve(query, 6, kind=kind, gap=True, shown=sources)
-            found = [cite(c) for c in result["items"]]
-            record(label, result["detail"], query=query, sourceIds=[s["id"] for s in found])
-            return found
         if kind is not None and gap_retriever:
             result = await gap_retriever(query, kind)
             detail = f"全库 BM25 补搜，文件类型软优先（{kind}），返回 {len(result['items'])} 个片段"
@@ -81,8 +76,6 @@ async def ask_agent(*, repo, files, chunks, question, history=None, config=None,
                     method += " · RRF"
                 if result["priority"] in active:
                     method += f"（优先{labels[result['priority']]}）"
-            if result.get("actual") == "locate":
-                method = result["detail"]
             details = [f"{method} 检索得到 {len(result['items'])} 个片段"]
             rewrite = result.get("rewrite", {})
             if rewrite.get("contextual"):
@@ -120,7 +113,7 @@ async def ask_agent(*, repo, files, chunks, question, history=None, config=None,
                     definitions.append(item)
         visible_sources = [*shown, *definitions]
         fill_query = question if resolved else query
-        ranked = [] if locator else soft_search(chunks, fill_query, kind, exclude=lambda hit: already_visible(hit, visible_sources))
+        ranked = soft_search(chunks, fill_query, kind, exclude=lambda hit: already_visible(hit, visible_sources))
         return definitions, (definitions + ranked)[:8], resolved
 
     initial = await retrieve(question, "检索仓库")
@@ -146,8 +139,6 @@ async def ask_agent(*, repo, files, chunks, question, history=None, config=None,
         "For onboarding, cover purpose, installation commands, entry points, reading order and first contribution ONLY when supported. "
         "Commands must come from source evidence. No invented file paths or citations. At most 4 tool rounds; all tools are read-only."
     )}]
-    if locator:
-        messages[0]["content"] += " For implementation or failure behavior verify the actual branch/result, not just docs. Use precise identifiers, literals or file paths with search_code; read_file for missing lines. Batch independent lookups. Stop as soon as the requested conditions and outcomes are supported."
     if fact_hint:
         ids = [s["id"] for s in initial if any((s["path"], s["start"], s["end"]) == (e["path"], e["start"], e["end"]) for e in fact_hint["evidence"])]
         record("核对 Wiki 事实", fact_hint["title"], sourceIds=ids)
@@ -284,13 +275,8 @@ async def ask_agent(*, repo, files, chunks, question, history=None, config=None,
                                 raise ValueError("Provide source_id and one or two exact callee identifiers together")
                             anchor = next((s for s in shown if s["id"] == source_id), None)
                             defs, items, resolved = await asyncio.to_thread(anchored_search, anchor, names, query, kind, shown)
-                            if locator and not defs:
-                                extra = await locator.retrieve(query, 6, kind=kind, gap=True, shown=shown)
-                                items = extra["items"]
                             output = [cite(item) for item in items]
                             strategy = "原问题 BM25 补足候选" if resolved else "未定位同文件定义，改用工具查询词补搜"
-                            if locator:
-                                strategy = "读取同文件定义" if defs else "按命中行补搜"
                             record("补充检索", f"从 {source_id} 追踪 {', '.join(names)}，新增 {len(defs)} 个定义，{strategy}",
                                    sourceId=source_id, symbols=names, resolved=resolved, definitionIds=[s["id"] for s in output[:len(defs)]],
                                    sourceIds=[s["id"] for s in output], query=query)

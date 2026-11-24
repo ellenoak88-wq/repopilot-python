@@ -13,7 +13,6 @@ from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 
 from .completion import complete, load_index
-from .document_search import DocumentSourceSearch
 from .agent import ask_agent
 from .checklist import ChecklistConflict, ChecklistService
 from .feed_cache import FeedCache
@@ -113,7 +112,6 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
     discovery = DiscoveryService(store, transport=discovery_transport, cache=cache)
     data_dir = os.getenv("DATA_DIR", str(ROOT / "data"))
     hybrid = HybridRetrieval(store, embedder or make_embedder(data_dir), serena_dir=data_dir)
-    doc_engine = HybridRetrieval(store, hybrid.embedder, serena_dir=data_dir, documents=True)
     jobs, tasks = {}, set()
     evaluation = Evaluation(store)
     state = {"busy": False}
@@ -183,9 +181,9 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
         finally:
             release()
 
-    async def vector_job(repo, job, force, engine):
+    async def vector_job(repo, job, force):
         try:
-            result = await engine.build(repo, lambda message, progress: job.update(message=message, progress=progress), force=force)
+            result = await hybrid.build(repo, lambda message, progress: job.update(message=message, progress=progress), force=force)
             job.update(state="done", progress=100, message="向量索引已就绪", index=result)
         except Exception as e:
             job.update(state="error", error=str(e) if isinstance(e, ValueError) else "向量索引建立失败，请检查模型下载网络、磁盘空间或服务端日志。")
@@ -214,8 +212,8 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
             raise ApiError(400, "请输入 1–2000 字的问题。")
         if body.get("mode", "agent") != "agent":
             raise ApiError(400, "当前仅支持模型问答，请更新客户端后重试。")
-        retrieval_mode = body.get("retrieval", "locate")
-        if retrieval_mode not in ("locate", "weighted", "hybrid", "bm25"):
+        retrieval_mode = body.get("retrieval", "hybrid")
+        if retrieval_mode not in ("weighted", "hybrid", "bm25"):
             raise ApiError(400, "检索方式无效。")
         context = store.context_history(repo["id"], session["id"], repo["indexVersion"],
                                         HISTORY_LIMIT, before=replace_id)
@@ -223,20 +221,16 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
         recent = context[-RECENT_TURNS:]
         handoff = continuation_state(context, question)
         config = select_model(body.get("model"), body.get("effort"))
-        indexed_chunks = store.chunks(repo["id"], documents=retrieval_mode == "locate")
+        indexed_chunks = store.chunks(repo["id"])
 
         indexed_files = store.files(repo["id"])
         source_text = {f["path"]: f["content"] for f in indexed_files}
         symbols = load_index(data_dir, repo.get("indexVersion"))
 
-        locator = DocumentSourceSearch(doc_engine, repo, indexed_chunks, indexed_files, symbols)
-
         async def retrieve(query, limit):
             previous = ""
             if handoff and query == question:
                 previous = followup_search_hint(handoff)
-            if retrieval_mode == "locate":
-                return await locator.retrieve(query, limit, previous=previous)
             result = await hybrid.retrieve(repo, indexed_chunks, query, limit, mode=retrieval_mode,
                                            previous_question=previous, intent_query=question if query != question else "")
             return complete_sources(result)
@@ -252,8 +246,6 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
 
         kwargs: dict[str, Any] = dict(repo=repo, files=indexed_files, chunks=indexed_chunks, question=question, retriever=retrieve,
                       history=recent, summary=summary, config=config)
-        if retrieval_mode == "locate":
-            kwargs["locator"] = locator
         if handoff:
             kwargs["continuation"] = handoff
         if retrieval_mode != "bm25":
@@ -372,7 +364,7 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
             return sections.repositories()
         if path == "/api/retrieval/status":
             repo = get_repo(q.get("repo"))
-            return {**(hybrid if q.get("scope") == "legacy" else doc_engine).status(repo), "evaluation": evaluation.status(repo)}
+            return {**hybrid.status(repo), "evaluation": evaluation.status(repo)}
         if path in ("/api/evaluation/status", "/api/evaluation/report"):
             repo = get_repo(q.get("repo"))
             if not evaluation.supports(repo):
@@ -508,7 +500,7 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
                     job = {"id": str(uuid.uuid4()), "state": "running", "progress": 0, "message": "准备建立向量索引"}
                     jobs[job["id"]] = job
                     state["busy"] = True
-                    task = asyncio.create_task(vector_job(repo, job, body.get("force", False), hybrid if body.get("scope") == "legacy" else doc_engine))
+                    task = asyncio.create_task(vector_job(repo, job, body.get("force", False)))
                     tasks.add(task)
                     task.add_done_callback(tasks.discard)
                     return JSONResponse(job, status_code=202)

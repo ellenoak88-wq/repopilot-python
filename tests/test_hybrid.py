@@ -175,16 +175,19 @@ async def test_hybrid_routes_job_search_and_chat_citations(state, offline_agent)
     app = create_app(store=store, embedder=embedder, agent=offline_agent)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),base_url='http://127.0.0.1:3211') as client:
         assert (await client.get('/api/retrieval/status',params={'repo':repo['id']})).json()['state'] == 'missing'
-        job = (await client.post('/api/retrieval/build',json={'repo':repo['id'],'scope':'legacy'})).json()
+        job = (await client.post('/api/retrieval/build',json={'repo':repo['id']})).json()
         await asyncio.sleep(0)
         assert (await client.get('/api/jobs/'+job['id'])).json()['state'] == 'done'
         response = await client.get('/api/search',params={'repo':repo['id'],'q':'怎样让服务可用','mode':'hybrid'})
         result = response.json()
         assert result['retrieval']['actual'] == 'hybrid' and result['results'][0]['preview'][0]['number'] == 1
         assert result['retrieval']['candidateCount'] >= len(result['results'])
-        answer = (await client.post('/api/chat',json={'repo':repo['id'],'question':'怎样让服务可用','retrieval':'hybrid'})).json()
+        answer = (await client.post('/api/chat',json={'repo':repo['id'],'question':'怎样让服务可用'})).json()
         assert answer['sources'][0]['path'] == 'README.md' and 'RRF' in answer['trace'][0]['detail']
         assert '融合后有' in answer['trace'][0]['detail']
+        for removed in ('locate', 'routed_precise'):
+            rejected = await client.post('/api/chat', json={'repo':repo['id'],'question':'x','retrieval':removed})
+            assert rejected.status_code == 400
         for params in ({'q':''},{'q':'test','mode':'bad'},{'q':'test','limit':'0'}):
             assert (await client.get('/api/search',params={'repo':repo['id'],**params})).status_code == 400
         assert (await client.post('/api/chat',json={'repo':repo['id'],'question':'x','retrieval':[]})).status_code == 400
