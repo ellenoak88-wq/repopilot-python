@@ -37,6 +37,7 @@
 !eval/run_loopforge.py
 !eval/post_search.py
 !eval/locate_compare.py
+!eval/locate_summary.py
 !eval/README.md
 !tests/
 !tests/**
