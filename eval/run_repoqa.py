@@ -58,7 +58,7 @@ async def run(args):
                 engine = HybridRetrieval(store, models)
                 chunks = store.chunks(rid)
                 print(f'{rid}: indexing {len(chunks)} chunks', flush=True)
-                state = {'vectorCount': 0} if args.bm25 else await engine.build(repo)
+                state = {'vectorCount': 0} if args.bm25 else await engine.build(repo,scope="full")
                 for i, needle in enumerate(source['needles'], 1):
                     q = rewrite_query(needle['description'])
                     if args.bm25:

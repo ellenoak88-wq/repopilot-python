@@ -16,7 +16,7 @@ from .hybrid import HybridRetrieval
 
 
 TABLES = ('repositories','files','sessions','chats','project_sections','repo_sections','repo_preferences',
-          'checklists','discovery_cache','wiki_pages','wiki_entries','wiki_editions','wiki_focus','vector_indexes','vector_batches')
+          'checklists','discovery_cache','wiki_pages','wiki_entries','wiki_editions','wiki_focus','vector_indexes','vector_batches','routed_vector_indexes','routed_vector_batches')
 ORDERED = {'repositories','sessions','project_sections','wiki_pages','wiki_focus'}
 MARK = 'sqlite-import-v1'
 

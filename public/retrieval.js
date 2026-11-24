@@ -2,9 +2,10 @@ export function createRetrieval({setBusy, toast}) {
   const $ = id => document.getElementById(id);
   let repo = null, busy = false, loading = false, generation = 0;
   let evaluation = null, evaluationTimer, starting = false;
+  let hasVectorInputs = false;
   const split = $('evaluation-split');
   function sync() {
-    $('retrieval-build').disabled = busy || loading || !repo;
+    $('retrieval-build').disabled = busy || loading || !repo || !hasVectorInputs;
     $('retrieval-refresh').disabled = busy || loading || !repo;
     $('retrieval-mode').disabled = busy;
     $('evaluation-run').disabled = busy || starting || !evaluation?.matched || evaluation?.job?.state === 'running';
@@ -58,18 +59,23 @@ export function createRetrieval({setBusy, toast}) {
       if (repo?.id === id) $('evaluation-status').textContent = error.message;
     } finally { starting = false; sync(); }
   };
+  const scope = () => $('retrieval-mode').value === 'weighted' ? 'full' : 'routed';
+  $('retrieval-mode').onchange = () => refresh();
   async function refresh() {
     if (!repo) return;
     const id = repo.id, revision = ++generation;
     loading = true; sync();
     try {
-      const result = await request(`/api/retrieval/status?repo=${encodeURIComponent(id)}`);
+      const result = await request(`/api/retrieval/status?scope=${scope()}&repo=${encodeURIComponent(id)}`);
       if (revision !== generation) return;
       showEvaluation(result.evaluation);
+      hasVectorInputs = result.chunkCount > 0;
       const ready = result.state === 'ready';
-      $('retrieval-state').textContent = ready ? '混合检索已就绪' : result.state === 'stale' ? '向量索引已过期 · 当前可用关键词和字面匹配' : '尚未建立向量索引 · 当前可用关键词和字面匹配';
+      $('retrieval-state').textContent = !hasVectorInputs ? '当前范围没有需要向量化的片段'
+        : result.usingFullFallback ? '正在使用已有全库索引检索文档与配置'
+        : ready ? '混合检索已就绪' : result.state === 'stale' ? '向量索引已过期 · 当前可用关键词和字面匹配' : '尚未建立向量索引 · 当前可用关键词和字面匹配';
       $('retrieval-build').textContent = result.state === 'missing' ? '建立向量索引' : '重建向量索引';
-      $('retrieval-info').textContent = `${result.model} · ${ready ? `${result.indexedChunks} 个片段 / ${result.vectorCount} 个向量窗口` : `${result.chunkCount} 个待索引片段 · 窗口上限 ${result.windowLimit.toLocaleString('zh-CN')}`}${result.builtAt ? ` · 上次建立 ${new Date(result.builtAt).toLocaleString('zh-CN',{hour12:false})}` : ''}`;
+      $('retrieval-info').textContent = `${result.scope === "full" ? "全库（含源码）" : "文档与配置（不含源码）"} · ${result.model} · ${ready ? `${result.indexedChunks} 个片段 / ${result.vectorCount} 个向量窗口` : `${result.chunkCount} 个待索引片段 · 窗口上限 ${result.windowLimit.toLocaleString('zh-CN')}`}${result.builtAt ? ` · 上次建立 ${new Date(result.builtAt).toLocaleString('zh-CN',{hour12:false})}` : ''}`;
     } catch (error) {
       if (revision === generation) $('retrieval-state').textContent = error.message;
     } finally { if (revision === generation) { loading = false; sync(); } }
@@ -80,7 +86,7 @@ export function createRetrieval({setBusy, toast}) {
     setBusy(true);
     $('retrieval-progress').classList.remove('hidden'); $('retrieval-progress').value = 0;
     try {
-      let job = await request('/api/retrieval/build', {repo:repo.id,force:true});
+      let job = await request('/api/retrieval/build', {repo:repo.id,force:true,scope:scope()});
       while (job.state === 'running') {
         $('retrieval-state').textContent = job.message;
         $('retrieval-progress').value = job.progress;

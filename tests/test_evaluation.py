@@ -120,7 +120,7 @@ async def test_combined_report_is_atomic_and_holdout_is_aggregate_only(corpus, m
     args = SimpleNamespace(db=folder/"live.db", split="test", mode="compare", output=None)
     path = folder/"evaluations"/"loopforge-test-compare.json"
     previous=path.read_bytes()
-    monkeypatch.setattr(HybridRetrieval,"status",lambda *a: {"state":"missing"})
+    monkeypatch.setattr(HybridRetrieval,"status",lambda *a, **kw: {"state":"missing"})
     with pytest.raises(ValueError,match="索引"):
         await runner.run(args)
     assert path.read_bytes()==previous

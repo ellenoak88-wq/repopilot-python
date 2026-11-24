@@ -80,7 +80,7 @@ def window_rankings(query, weighted):
 async def experiment(store, retriever, snapshot, cases, window=False):
     repo = store.get(snapshot['repo'])
     chunks = store.chunks(repo['id'])
-    if retriever.status(repo, chunks)['state'] != 'ready':
+    if retriever.status(repo, chunks, scope="full")['state'] != 'ready':
         raise ValueError('需要与快照匹配的本地向量索引。')
     final, raw = defaultdict(list), defaultdict(list)
     sizes = []

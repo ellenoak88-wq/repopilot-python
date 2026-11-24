@@ -53,7 +53,7 @@ class SectionService:
             current = self.store.get(repo['id'])
             if not current or expected_version != current['indexVersion']:
                 raise SectionConflict('项目索引已变化，请刷新后重新确认删除。')
-            for table in ('files','chats','sessions','repo_sections','repo_preferences','checklists','vector_indexes','vector_batches',
+            for table in ('files','chats','sessions','repo_sections','repo_preferences','checklists','vector_indexes','vector_batches','routed_vector_indexes','routed_vector_batches',
                           'wiki_entries','wiki_pages','wiki_editions','wiki_focus'):
                 if self.store.has_table(table):
                     self.store.db.execute(f'DELETE FROM {table} WHERE repo=?',(repo['id'],))

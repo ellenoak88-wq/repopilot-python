@@ -91,7 +91,7 @@ async def run():
                 raise ValueError("Repository missing from evaluation snapshot")
             chunks = store.chunks(repo["id"])
             index = {chunk_key(c): c for c in chunks}
-            if engine.status(repo, chunks)["state"] != "ready":
+            if engine.status(repo, chunks, scope="full")["state"] != "ready":
                 raise ValueError("Index not ready")
             async with httpx.AsyncClient(timeout=90) as client:
                 for j, case in enumerate(cases, 1):

@@ -92,6 +92,8 @@ async def test_stale_content_model_and_repository_isolation(state):
     assert service.status(repo)['state'] == 'stale'
     embedder.identity = 'test:1'
     changed = store.save_repository(META, [*FILES, {'path':'new.py','content':'new'}])
+    assert service.status(changed)['state'] == 'ready'  # Same SHA and unchanged embedding inputs.
+    changed = store.save_repository(META, [*FILES, {'path':'new.yaml','content':'x: true'}])
     assert service.status(changed)['state'] == 'stale'
     result = await service.retrieve(changed, store.chunks(repo['id']), 'Launch')
     assert result['actual'] == 'local' and '过期' in result['warning']
@@ -153,7 +155,7 @@ async def test_concurrent_build_and_incomplete_vectors(state):
     _, repo, embedder, service = state
     await asyncio.gather(service.build(repo), service.build(repo))
     assert embedder.document_calls == 1
-    async def partial(_): return [0], [[1., 0.]]
+    async def partial(_): return [], []
     embedder.documents = partial
     with pytest.raises(ValueError): await service.build(repo, force=True)
     assert service.status(repo)['state'] == 'ready'
@@ -211,11 +213,13 @@ async def test_agent_uses_same_retriever_in_initial_and_tool_search():
 async def test_preflight_limit_and_atomic_replacement(state):
     store, repo, embedder, service = state
     await service.build(repo)
-    previous = store.db.execute("SELECT payload FROM vector_indexes").fetchone()[0]
+    repo = store.save_repository(META, [*FILES, dict(path="setup.yaml", content="port: 8080")])
+    await service.build(repo)
+    previous = store.db.execute("SELECT payload FROM routed_vector_indexes").fetchone()[0]
     service.max_vectors = 1
     with pytest.raises(ValueError, match="预检需要 2"):
         await service.build(repo, force=True)
-    assert embedder.document_calls == 1
+    assert embedder.document_calls == 2
 
     service.max_vectors = 10
     async def broken(texts):
@@ -224,8 +228,8 @@ async def test_preflight_limit_and_atomic_replacement(state):
     embedder.document_batches = broken
     with pytest.raises(ValueError, match="batch interrupted"):
         await service.build(repo, force=True)
-    assert store.db.execute("SELECT payload FROM vector_indexes").fetchone()[0] == previous
-    assert store.db.execute("SELECT COUNT(DISTINCT generation) FROM vector_batches").fetchone()[0] == 1
+    assert store.db.execute("SELECT payload FROM routed_vector_indexes").fetchone()[0] == previous
+    assert store.db.execute("SELECT COUNT(DISTINCT generation) FROM routed_vector_batches").fetchone()[0] == 1
     assert (await service.retrieve(repo, store.chunks(repo['id']), 'subtotal'))["actual"] == "hybrid"
 
 
@@ -238,7 +242,7 @@ async def test_legacy_json_index_query_and_upgrade(state):
         store.db.execute("INSERT INTO vector_indexes VALUES (?,?,?,?,?,?,?)",
                          (repo["id"], fingerprint(repo,chunks,embedder.identity),embedder.identity,2,2,"old",payload))
     assert (await service.retrieve(repo,chunks,"怎样让服务可用"))["actual"] == "hybrid"
-    assert (await service.build(repo,force=True))["vectorCount"] == 2
+    assert (await service.build(repo,force=True,scope="full"))["vectorCount"] == 2
     assert "generation" in json.loads(store.db.execute("SELECT payload FROM vector_indexes").fetchone()[0])
 
 async def test_weighted_mode_uses_both_channels_across_file_types(state):
@@ -247,8 +251,66 @@ async def test_weighted_mode_uses_both_channels_across_file_types(state):
     fallback = await service.retrieve(repo, chunks, "subtotal", mode="weighted")
     assert fallback["warning"] and fallback["actual"] == "bm25"
     await service.build(repo)
+    fallback = await service.retrieve(repo, chunks, "subtotal", mode="weighted")
+    assert fallback["actual"] == "bm25" and "全库" in fallback["warning"]
+    await service.build(repo, scope="full")
     result = await service.retrieve(repo, chunks, "subtotal", mode="weighted")
     by_path = {item["path"]: item["channels"] for item in result["items"]}
     assert result["actual"] == "weighted"
     assert by_path["README.md"] == ["vector"]
     assert by_path["src/calc.py"] == ["bm25"]
+
+async def test_default_index_encodes_only_non_source_and_preserves_citation_coordinates(state, monkeypatch):
+    store, _, embedder, service = state
+    files = [
+        dict(path="00.py", content="def unique_source_marker():\n    return 1"),
+        dict(path="01.yaml", content="port: 3211"),
+        dict(path="02.go", content="package trace\nfunc UniqueGoMarker() {}"),
+        dict(path="README.md", content="# Guide\n\nLaunch the application"),
+    ]
+    repo = store.save_repository(META, files)
+    chunks = store.chunks(repo["id"])
+    preflight, encoded = [], []
+    original_counts, original_encode = embedder.window_counts, embedder.documents
+
+    async def count(texts):
+        preflight.extend(texts)
+        return await original_counts(texts)
+
+    async def encode(texts):
+        encoded.extend(texts)
+        return await original_encode(texts)
+
+    monkeypatch.setattr(embedder, "window_counts", count)
+    monkeypatch.setattr(embedder, "documents", encode)
+    expected = [c for c in chunks if c["path"] in ("01.yaml", "README.md")]
+    status = await service.build(repo)
+    assert preflight == encoded
+    assert len(encoded) == status["indexedChunks"] == len(expected)
+    assert all("unique_source_marker" not in text and "UniqueGoMarker" not in text for text in encoded)
+    for chunk in expected:
+        hits = await service._vector_candidates(repo, chunks, "启动", 10, chunk["path"], scope="routed")
+        if chunk["path"] == "01.yaml":
+            # The fake encoder maps configuration text to the second axis.
+            async def query_config(_):
+                return [0., 1.]
+            with monkeypatch.context() as patch:
+                patch.setattr(embedder, "query", query_config)
+                hits = await service._vector_candidates(repo, chunks, "端口", 10, chunk["path"], scope="routed")
+        assert any(all(hit[key] == chunk[key] for key in ("path", "start", "end", "text")) for hit in hits)
+    source = await service.retrieve(repo, chunks, "unique_source_marker", path_filter="00.py")
+    assert source["items"][0]["channels"] == ["grep"]
+    assert service.status(repo, scope="full")["state"] == "missing"
+    assert (await service.build(repo, scope="full"))["indexedChunks"] == len(chunks)
+    assert service.status(repo) == status
+
+
+async def test_source_only_repository_needs_no_default_vectors(state):
+    store, _, embedder, service = state
+    repo = store.save_repository(META, [FILES[1]])
+    assert service.status(repo)["chunkCount"] == 0
+    with pytest.raises(ValueError, match="没有需要向量化"):
+        await service.build(repo)
+    result = await service.retrieve(repo, store.chunks(repo["id"]), "subtotal")
+    assert result["items"][0]["path"] == "src/calc.py" and result["warning"] == ""
+    assert embedder.document_calls == embedder.query_calls == 0

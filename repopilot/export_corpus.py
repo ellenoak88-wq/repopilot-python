@@ -21,6 +21,9 @@ def copy_postgres_corpus(dest, repo_id, include_vectors=True):
         ]
     with read_snapshot() as db, dest:
         assert isinstance(db, Postgres)
+        if include_vectors and db.execute("SELECT 1 WHERE to_regclass('routed_vector_indexes') IS NOT NULL").fetchone():
+            queries += [(table.replace('vector_', 'routed_vector_'), cols, where.replace('vector_', 'routed_vector_'))
+                        for table, cols, where in queries if table.startswith('vector_')]
         for table, cols, where in queries:
             rows = db.iter_batches(f'SELECT {cols} {where}', (repo_id,))
             dest.executemany(f"INSERT INTO {table} VALUES ({','.join(['?']*len(cols.split(',')))})", rows)

@@ -90,9 +90,9 @@ async def run(db_path, output, candidate):
             copy_corpus(db, db_path.resolve(), repo_id, True)
         validate(store.db, snapshot, cases)
         repo = store.get(repo_id)
-        if repo is None or engines["grep"].status(repo)["state"] != "ready":
-            raise ValueError("Repository or frozen vector index unavailable")
         chunks = store.chunks(repo_id)
+        if repo is None or engines["grep"].routed_read_scope(repo, chunks)[1] != "ready":
+            raise ValueError("Repository or frozen vector index unavailable")
         source_paths = {c["path"] for c in chunks if file_kind(c["path"]) == "source"}
         docs, indexed = engines[candidate]._source_symbols(repo, source_paths)
         if not docs:

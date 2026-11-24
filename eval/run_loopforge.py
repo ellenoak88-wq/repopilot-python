@@ -133,12 +133,14 @@ def copy_corpus(db, source_db, repo_id, include_vectors):
             db.execute("INSERT INTO files SELECT * FROM src.files WHERE repo=?", (repo_id,))
             if include_vectors:
                 tables = {row[0] for row in db.execute("SELECT name FROM src.sqlite_master WHERE type='table'")}
-                if "vector_indexes" in tables:
-                    db.execute("INSERT INTO vector_indexes SELECT * FROM src.vector_indexes WHERE repo=?", (repo_id,))
-                if "vector_batches" in tables:
-                    db.execute("""INSERT INTO vector_batches SELECT b.* FROM src.vector_batches b
-                                  JOIN vector_indexes i ON i.repo=b.repo AND json_extract(i.payload,'$.generation')=b.generation
-                                  WHERE b.repo=?""", (repo_id,))
+                for prefix in ("", "routed_"):
+                    indexes, batches = prefix+"vector_indexes", prefix+"vector_batches"
+                    if indexes in tables:
+                        db.execute(f"INSERT INTO {indexes} SELECT * FROM src.{indexes} WHERE repo=?", (repo_id,))
+                    if batches in tables:
+                        db.execute(f"""INSERT INTO {batches} SELECT b.* FROM src.{batches} b
+                                      JOIN {indexes} i ON i.repo=b.repo AND json_extract(i.payload,'$.generation')=b.generation
+                                      WHERE b.repo=?""", (repo_id,))
     finally:
         db.execute("DETACH DATABASE src")
 
@@ -146,7 +148,7 @@ def copy_corpus(db, source_db, repo_id, include_vectors):
 async def evaluate(store, retriever, snapshot, cases, mode, split):
     repo = store.get(snapshot["repo"])
     chunks = store.chunks(repo["id"])
-    if mode == "hybrid" and retriever.status(repo, chunks)["state"] != "ready":
+    if mode == "hybrid" and retriever.routed_read_scope(repo, chunks)[1] != "ready":
         raise ValueError("此快照的向量索引未就绪。请完成构建后评估 hybrid。")
     selected = [case for case in cases if case["split"] == split]
     scored = [case for case in selected if case["answerable"]]
@@ -204,7 +206,7 @@ async def run(args):
                 else:
                     copy_postgres_corpus(dest, snapshot["repo"], "hybrid" in modes)
             validate(store.db, snapshot, cases)
-            if "hybrid" in modes and retriever.status(store.get(snapshot["repo"]))["state"] != "ready":
+            if "hybrid" in modes and retriever.routed_read_scope(store.get(snapshot["repo"]), store.chunks(snapshot["repo"]))[1] != "ready":
                 raise ValueError("向量索引尚未就绪，请先完成构建。")
             results = [await evaluate(store, retriever, snapshot, cases, mode, args.split) for mode in modes]
             if post_search:

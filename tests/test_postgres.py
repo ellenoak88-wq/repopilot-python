@@ -47,7 +47,7 @@ async def test_import_and_use_live_data(pg, tmp_path):
         page = wiki.save(repo, {**wiki.draft(repo, first['id']), 'title':'启动'}, merge=False)
         await HybridRetrieval(old, FakeEmbedder()).build(repo)
     counts = migrate(src)
-    assert counts and counts['vector_batches'] and counts['wiki_entries'] == 1
+    assert counts and counts['routed_vector_batches'] and counts['wiki_entries'] == 1
     assert migrate(src) is None
     with closing(Store()) as live:
         assert live.get(rid) == repo
@@ -72,7 +72,7 @@ async def test_import_and_use_live_data(pg, tmp_path):
             copy_postgres_corpus(offline.db,rid)
             assert offline.files(rid) == live.files(rid)
             assert offline._one('SELECT count(*) AS n FROM chats') == {'n': 0}
-            assert offline._one('SELECT vectors FROM vector_batches') == live._one('SELECT vectors FROM vector_batches')
+            assert offline._one('SELECT vectors FROM routed_vector_batches') == live._one('SELECT vectors FROM routed_vector_batches')
 
 
 def test_refuses_populated_target(pg,tmp_path):

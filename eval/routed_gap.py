@@ -55,7 +55,7 @@ async def run():
             if repo is None:
                 raise ValueError("Repository missing from evaluation snapshot")
             chunks = store.chunks(repo["id"])
-            if engine.status(repo, chunks)["state"] != "ready":
+            if engine.routed_read_scope(repo, chunks)[1] != "ready":
                 raise ValueError("Vector index is not ready")
             for plan in observations:
                 if not plan["query"]:

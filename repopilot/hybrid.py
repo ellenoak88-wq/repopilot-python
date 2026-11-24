@@ -88,6 +88,20 @@ def dense_scores(vectors, query, owners, allowed):
     return sorted(((i, s) for i, s in best.items() if s > 0), key=lambda pair: (-pair[1], pair[0]))
 
 
+def index_tables(scope):
+    # Historical tables always contain the complete corpus (including source).
+    if scope == "full":
+        return "vector_indexes", "vector_batches"
+    if scope == "routed":
+        return "routed_vector_indexes", "routed_vector_batches"
+    raise ValueError("不支持的向量索引范围。")
+
+
+def vector_chunks(chunks, scope):
+    # Use exactly the same classification used to route semantic candidates.
+    return chunks if scope == "full" else [c for c in chunks if file_kind(c["path"]) != "source"]
+
+
 class HybridRetrieval:
     def __init__(self, store, embedder, *, serena_dir=None, source_backend="auto"):
         if source_backend not in ("auto", "grep", "serena"):
@@ -101,33 +115,46 @@ class HybridRetrieval:
             raise ValueError("REPO_MAX_VECTOR_WINDOWS 必须为正整数。")
         self.db_file = store.filename
         self.serena_dir = Path(serena_dir) if serena_dir is not None else store.data_dir
-        with store.db:
-            blob = "BYTEA" if store.postgres else "BLOB"
-            store.db.execute(f"""CREATE TABLE IF NOT EXISTS vector_batches (
-                repo TEXT NOT NULL, generation TEXT NOT NULL, seq INTEGER NOT NULL,
-                owners {blob} NOT NULL, vectors {blob} NOT NULL,
-                PRIMARY KEY(repo,generation,seq))""")
-            store.db.execute("""CREATE TABLE IF NOT EXISTS vector_indexes (
-                repo TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, model TEXT NOT NULL,
-                chunk_count INTEGER NOT NULL, vector_count INTEGER NOT NULL,
-                built_at TEXT NOT NULL, payload TEXT NOT NULL)""")
+        for scope in ("routed", "full"):
+            indexes, batches = index_tables(scope)
+            with store.db:
+                blob = "BYTEA" if store.postgres else "BLOB"
+                store.db.execute(f"""CREATE TABLE IF NOT EXISTS {batches} (
+                    repo TEXT NOT NULL, generation TEXT NOT NULL, seq INTEGER NOT NULL,
+                    owners {blob} NOT NULL, vectors {blob} NOT NULL,
+                    PRIMARY KEY(repo,generation,seq))""")
+                store.db.execute(f"""CREATE TABLE IF NOT EXISTS {indexes} (
+                    repo TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, model TEXT NOT NULL,
+                    chunk_count INTEGER NOT NULL, vector_count INTEGER NOT NULL,
+                    built_at TEXT NOT NULL, payload TEXT NOT NULL)""")
 
-    def status(self, repo, chunks=None):
+    def status(self, repo, chunks=None, *, scope="routed"):
+        indexes, _ = index_tables(scope)
         chunks = self.store.chunks(repo["id"]) if chunks is None else chunks
-        row = self.store.db.execute("SELECT fingerprint,model,chunk_count,vector_count,built_at FROM vector_indexes WHERE repo=?", (repo["id"],)).fetchone()
+        chunks = vector_chunks(chunks, scope)
+        row = self.store.db.execute(f"SELECT fingerprint,model,chunk_count,vector_count,built_at FROM {indexes} WHERE repo=?", (repo["id"],)).fetchone()
         valid = bool(row and row["fingerprint"] == fingerprint(repo, chunks, self.embedder.identity))
-        return dict(state="ready" if valid else "stale" if row else "missing", model=self.embedder.name,
+        return dict(scope=scope, state="ready" if valid else "stale" if row else "missing", model=self.embedder.name,
                     chunkCount=len(chunks), windowLimit=self.max_vectors, indexedChunks=row["chunk_count"] if row else 0,
                     vectorCount=row["vector_count"] if row else 0, builtAt=row["built_at"] if row else None)
 
-    async def build(self, repo, progress=lambda *_: None, *, force=False):
+    def routed_read_scope(self, repo, chunks):
+        state = self.status(repo, chunks)["state"]
+        if state != "ready" and self.status(repo, chunks, scope="full")["state"] == "ready":
+            return "full", "ready"  # Older full indexes remain usable before a routed build.
+        return "routed", state
+
+    async def build(self, repo, progress=lambda *_: None, *, force=False, scope="routed"):
+        indexes, batches = index_tables(scope)
         async with self.build_lock:
-            chunks = self.store.chunks(repo["id"])
+            chunks = vector_chunks(self.store.chunks(repo["id"]), scope)
             if not chunks:
+                if scope == "routed":
+                    raise ValueError("没有需要向量化的文档或配置。源码仍可检索。")
                 raise ValueError("当前仓库没有可建立向量索引的片段。")
             signature = fingerprint(repo, chunks, self.embedder.identity)
-            if not force and self.status(repo, chunks)["state"] == "ready":
-                return self.status(repo, chunks)
+            if not force and self.status(repo, chunks, scope=scope)["state"] == "ready":
+                return self.status(repo, chunks, scope=scope)
             counts = []
             for start in range(0, len(chunks), 128):
                 progress(f"预检窗口：{start:,}/{len(chunks):,} 个片段", int(8 * start / len(chunks)))
@@ -142,28 +169,28 @@ class HybridRetrieval:
             progress(f"预检通过：{total:,} 个窗口，上限 {self.max_vectors:,}，开始分批写入", 8)
             repo_id = repo["id"]
             generation = uuid.uuid4().hex
-            row = self.store.db.execute("SELECT payload FROM vector_indexes WHERE repo=?", (repo_id,)).fetchone()
+            row = self.store.db.execute(f"SELECT payload FROM {indexes} WHERE repo=?", (repo_id,)).fetchone()
             active = json.loads(row[0]).get("generation", "") if row else ""
             # Recover abandoned staging batches after a process restart (single build worker).
             with self.store.db:
-                self.store.db.execute("DELETE FROM vector_batches WHERE repo=? AND generation<>?", (repo_id, active))
+                self.store.db.execute(f"DELETE FROM {batches} WHERE repo=? AND generation<>?", (repo_id, active))
             try:
-                dimension = await self._write_batches(repo_id, generation, chunks, counts, total, progress)
+                dimension = await self._write_batches(repo_id, generation, chunks, counts, total, progress, batches)
                 current = self.store.get(repo_id)
-                if not current or fingerprint(current, self.store.chunks(repo_id), self.embedder.identity) != signature:
+                if not current or fingerprint(current, vector_chunks(self.store.chunks(repo_id), scope), self.embedder.identity) != signature:
                     raise ValueError("仓库索引已变化，请重新建立向量索引。")
                 payload = json.dumps(dict(generation=generation, dimension=dimension))
                 with self.store.db:
-                    self.store.db.execute("INSERT INTO vector_indexes VALUES (?,?,?,?,?,?,?) ON CONFLICT(repo) DO UPDATE SET fingerprint=excluded.fingerprint,model=excluded.model,chunk_count=excluded.chunk_count,vector_count=excluded.vector_count,built_at=excluded.built_at,payload=excluded.payload",
+                    self.store.db.execute(f"INSERT INTO {indexes} VALUES (?,?,?,?,?,?,?) ON CONFLICT(repo) DO UPDATE SET fingerprint=excluded.fingerprint,model=excluded.model,chunk_count=excluded.chunk_count,vector_count=excluded.vector_count,built_at=excluded.built_at,payload=excluded.payload",
                                           (repo_id, signature, self.embedder.identity, len(chunks), total, now(), payload))
-                    self.store.db.execute("DELETE FROM vector_batches WHERE repo=? AND generation<>?", (repo_id, generation))
+                    self.store.db.execute(f"DELETE FROM {batches} WHERE repo=? AND generation<>?", (repo_id, generation))
             except BaseException:
                 with self.store.db:
-                    self.store.db.execute("DELETE FROM vector_batches WHERE repo=? AND generation=?", (repo_id, generation))
+                    self.store.db.execute(f"DELETE FROM {batches} WHERE repo=? AND generation=?", (repo_id, generation))
                 raise
-            return self.status(repo, chunks)
+            return self.status(repo, chunks, scope=scope)
 
-    async def _write_batches(self, repo, generation, chunks, counts, total, progress):
+    async def _write_batches(self, repo, generation, chunks, counts, total, progress, batches):
         import numpy as np
 
         written = dimension = 0
@@ -186,7 +213,7 @@ class HybridRetrieval:
                     raise ValueError("向量长度无效。")
                 positions = np.asarray([start + owner for owner in owners], dtype="<i4")
                 with self.store.db:
-                    self.store.db.execute("INSERT INTO vector_batches VALUES (?,?,?,?,?)",
+                    self.store.db.execute(f"INSERT INTO {batches} VALUES (?,?,?,?,?)",
                                           (repo, generation, written, positions.tobytes(), (values / norms).astype("<f4", copy=False).tobytes()))
                 written += len(owners)
                 progress(f"已写入 {written:,}/{total:,} 个向量窗口", 8 + int(89 * written / total))
@@ -223,7 +250,7 @@ class HybridRetrieval:
             lexical = search(scoped, rewrite.lexical, 150)
             dense, warning = [], ""
             channels = ["bm25"]
-            if scoped and self.status(repo, chunks)["state"] == "ready":
+            if scoped and self.status(repo, chunks, scope="full")["state"] == "ready":
                 try:
                     dense = await self._vector_candidates(repo, chunks, rewrite.semantic, 150, path_filter)
                 except Exception:
@@ -231,7 +258,7 @@ class HybridRetrieval:
                 else:
                     channels.append("vector")
             elif scoped:
-                warning = "向量索引尚未就绪，本次使用 BM25。"
+                warning = "全库向量索引未就绪，加权模式本次仅使用 BM25。"
             items = fuse(lexical, dense, limit, priority="vector", priority_weight=2)
             return RetrievalResult(items=items, requested=mode, actual="weighted" if "vector" in channels else "bm25",
                         activeChannels=channels, priority="vector", warning=warning,
@@ -269,11 +296,11 @@ class HybridRetrieval:
             active.append("serena")
         actual, warning = "local", ""
         if dense_paths:
-            state = self.status(repo, chunks)["state"]
+            scope, state = self.routed_read_scope(repo, chunks)
             if state == "ready":
                 try:
                     semantic = await self._vector_candidates(repo, chunks, rewrite.semantic, pool_size,
-                                                             path_filter, eligible_paths=dense_paths)
+                                                             path_filter, eligible_paths=dense_paths, scope=scope)
                 except Exception:
                     warning = "本地向量检索暂不可用。"
                 else:
@@ -290,7 +317,9 @@ class HybridRetrieval:
                     warning=warning, candidateCount=len(candidates), activeChannels=active,
                     priority=priority, rewrite=dict(terms=list(rewrite.terms), contextual=rewrite.contextual))
 
-    async def _vector_candidates(self, repo, chunks, query, limit, path_filter, *, eligible_paths=None):
+    async def _vector_candidates(self, repo, chunks, query, limit, path_filter, *, eligible_paths=None, scope="full"):
+        indexes, batches = index_tables(scope)
+        chunks = vector_chunks(chunks, scope)
         vector = await self.embedder.query(query)
         allowed = {i for i, chunk in enumerate(chunks) if path_filter.lower() in chunk["path"].lower()
                    and (eligible_paths is None or chunk["path"] in eligible_paths)}
@@ -298,7 +327,7 @@ class HybridRetrieval:
         def read(db):
             import numpy as np
 
-            row = db.execute("SELECT fingerprint,payload FROM vector_indexes WHERE repo=?", (repo["id"],)).fetchone()
+            row = db.execute(f"SELECT fingerprint,payload FROM {indexes} WHERE repo=?", (repo["id"],)).fetchone()
             if not row or row[0] != fingerprint(repo, chunks, self.embedder.identity):
                 raise ValueError("向量索引已变化。")
             index = json.loads(row[1])
@@ -310,7 +339,7 @@ class HybridRetrieval:
             allowed_mask[list(allowed)] = True
             q = np.asarray(q, dtype=np.float32)
             scan = db.iter_batches if self.store.postgres else db.execute
-            for owners, block in scan("SELECT owners,vectors FROM vector_batches WHERE repo=? AND generation=? ORDER BY seq",
+            for owners, block in scan(f"SELECT owners,vectors FROM {batches} WHERE repo=? AND generation=? ORDER BY seq",
                                             (repo["id"], index["generation"])):
                 matrix = np.frombuffer(block, dtype="<f4").reshape(-1, len(q))
                 owner_ids = np.frombuffer(owners, dtype="<i4")

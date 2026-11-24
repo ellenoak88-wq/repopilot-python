@@ -181,9 +181,9 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
         finally:
             release()
 
-    async def vector_job(repo, job, force):
+    async def vector_job(repo, job, force, scope):
         try:
-            result = await hybrid.build(repo, lambda message, progress: job.update(message=message, progress=progress), force=force)
+            result = await hybrid.build(repo, lambda message, progress: job.update(message=message, progress=progress), force=force, scope=scope)
             job.update(state="done", progress=100, message="向量索引已就绪", index=result)
         except Exception as e:
             job.update(state="error", error=str(e) if isinstance(e, ValueError) else "向量索引建立失败，请检查模型下载网络、磁盘空间或服务端日志。")
@@ -364,7 +364,14 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
             return sections.repositories()
         if path == "/api/retrieval/status":
             repo = get_repo(q.get("repo"))
-            return {**hybrid.status(repo), "evaluation": evaluation.status(repo)}
+            scope = q.get("scope", "routed")
+            if scope not in ("routed", "full"):
+                raise ApiError(400, "不支持的向量索引范围。")
+            chunks = store.chunks(repo["id"])
+            status = hybrid.status(repo, chunks, scope=scope)
+            status["usingFullFallback"] = (scope == "routed" and status["state"] != "ready"
+                                           and bool(status["chunkCount"]) and hybrid.status(repo, chunks, scope="full")["state"] == "ready")
+            return {**status, "evaluation": evaluation.status(repo)}
         if path in ("/api/evaluation/status", "/api/evaluation/report"):
             repo = get_repo(q.get("repo"))
             if not evaluation.supports(repo):
@@ -493,6 +500,9 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
                 if path == "/api/retrieval/build":
                     idle()
                     repo = get_repo(body.get("repo"))
+                    scope = body.get("scope", "routed")
+                    if scope not in ("routed", "full"):
+                        raise ApiError(400, "不支持的向量索引范围。")
                     if "force" in body and type(body["force"]) is not bool:
                         raise ApiError(400, "重建参数必须为布尔值。")
                     if len(jobs) >= 30:
@@ -500,7 +510,7 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
                     job = {"id": str(uuid.uuid4()), "state": "running", "progress": 0, "message": "准备建立向量索引"}
                     jobs[job["id"]] = job
                     state["busy"] = True
-                    task = asyncio.create_task(vector_job(repo, job, body.get("force", False)))
+                    task = asyncio.create_task(vector_job(repo, job, body.get("force", False), scope))
                     tasks.add(task)
                     task.add_done_callback(tasks.discard)
                     return JSONResponse(job, status_code=202)
