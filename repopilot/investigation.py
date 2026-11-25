@@ -6,6 +6,7 @@ import json
 import httpx
 import re
 from fnmatch import fnmatchcase
+from typing import TypedDict
 
 from .line_search import grep_lines
 from .model_json import request_json
@@ -82,6 +83,12 @@ def short_text(value, limit):
     return value.strip()
 
 
+class ReviewedFact(TypedDict):
+    fact: int
+    finding: str
+    evidence: list[dict[str, str]]
+
+
 class Investigation:
     def __init__(self, files, cite, record):
         self.files = {f["path"]: f["content"] for f in files}
@@ -90,8 +97,8 @@ class Investigation:
         self.record = record
         self.facts = []
         self.opened = {}
-        self.findings = []
-        self.checked = {}
+        self.findings: list[ReviewedFact] = []
+        self.checked: dict[int, ReviewedFact] = {}
 
     @property
     def tools(self):
@@ -230,9 +237,7 @@ class Investigation:
             evidence = row.get("evidence")
             if not isinstance(evidence, list) or len(evidence) > 8:
                 raise ValueError("Invalid evidence list")
-            self.checked[i] = dict(
-                fact=i, finding=finding, evidence=[self.resolve_proof(p, i) for p in evidence]
-            )
+            self.checked[i] = ReviewedFact(fact=i, finding=finding, evidence=[self.resolve_proof(p, i) for p in evidence])
         missing = [f"{i}: {fact}" for i, fact in enumerate(self.facts, 1) if i not in self.checked]
         if missing:
             raise ValueError(
@@ -287,7 +292,7 @@ class Investigation:
             "Use the user's language. Keep the finding direct. Cite the smallest decisive expressions."
         )
         facts = [{"fact": i, "question": fact} for i, fact in enumerate(self.facts, 1)]
-        audited: dict[int, dict] = {}
+        audited: dict[int, ReviewedFact] = {}
         self.record("复核调用关系", f"用 {len(evidence)} 段已读原文独立核对调用方和执行对象")
         try:
             result = await request_json(
@@ -315,7 +320,7 @@ class Investigation:
                 try:
                     verified = [self.resolve_proof(p, i) for p in proofs]
                     if all(p["source"] in shown for p in verified):
-                        audited[i] = dict(fact=i, finding=short_text(row["finding"], 900), evidence=verified)
+                        audited[i] = ReviewedFact(fact=i, finding=short_text(row["finding"], 900), evidence=verified)
                 except (TypeError, ValueError, KeyError):
                     continue
         except (httpx.HTTPError, TimeoutError, ValueError, KeyError, IndexError, TypeError):
@@ -324,7 +329,7 @@ class Investigation:
             i = row["fact"]
             replacement = audited.get(i)
             if replacement is None:
-                replacement = dict(fact=i, finding="已读片段未通过本轮独立核验。", evidence=[]) if row["evidence"] else row
+                replacement = ReviewedFact(fact=i, finding="已读片段未通过本轮独立核验。", evidence=[]) if row["evidence"] else row
             self.findings[i - 1] = replacement
             self.record(
                 "复核通过" if replacement["evidence"] else "复核证据不足",
