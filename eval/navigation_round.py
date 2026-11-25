@@ -14,7 +14,7 @@ import tempfile
 import httpx
 from dotenv import load_dotenv
 
-from eval.broad_followup import ANSWER, BROAD, FOLLOW, append_hits, call, centered, packet, proposal, score, tokens
+from eval.broad_followup import ANSWER, BROAD, FOLLOW, SearchPlan, append_hits, call, centered, packet, score, tokens
 from eval.chunk_gold_audit import inputs
 from eval.file_first import ROOT, SOURCE
 from eval.graphify_pair import preview
@@ -82,7 +82,8 @@ async def hold_initial(snap, cases, files, syms):
             store.close()
 
 
-def main(stage, split):
+def main(stage, split, middle=False):
+    budgets = (4800,) if middle else BUDGETS
     snap, digest, dev, frozen, files = inputs()
     _, all_cases, _ = read_dataset()
     cases = {c["id"]: c for c in all_cases if c["answerable"] and c["split"] == split}
@@ -96,7 +97,10 @@ def main(stage, split):
     assert cfg["model"] == plans["model"]
     initial = ({cid: frozen["cases"][cid]["arms"]["chunks"]["initial"] for cid in cases} if split == "dev"
                else asyncio.run(hold_initial(snap,list(cases.values()),files,syms)))
-    ranks = read(WORK / "swe-ranks.json") if stage == "swe" else {}
+    function_search = stage in ("swe","swe-en")
+    ranking_file = "swe-ranks-en.json" if stage=="swe-en" else "swe-ranks.json"
+    ranks = read(WORK / ranking_file) if function_search else {}
+    translations = read(WORK/"swe-english.json")["rows"] if stage=="swe-en" else {}
     if ranks:
         assert ranks["revision"] == MODELSHA and ranks["snapshot"] == snap and ranks["dataset"] == digest
 
@@ -115,25 +119,43 @@ def main(stage, split):
                 reply = call(client,cfg,prompt,q,context,cap,cid+slot)
                 return reply["text"], usage(reply["usage"])
 
+            def ask_obj(prompt, context, slot, cap=900):
+                text, spent = ask(prompt,context,slot,cap)
+                try:
+                    return obj(text),[spent]
+                except json.JSONDecodeError:
+                    retry = prompt+"\n请重新输出合法 JSON。字符串里的引号必须转义；可以选用不含引号的短检索词。"
+                    fixed, second = ask(retry,context,slot+"-json-retry",cap)
+                    return obj(fixed),[spent,second]
+
+            def search_plan(prompt, context, slot):
+                value, spent = ask_obj(prompt,context,slot,1200)
+                if not isinstance(value.get("terms"),list):
+                    raise ValueError(f"Invalid search terms in {slot}")
+                terms = list(dict.fromkeys(t.strip() for t in value["terms"] if isinstance(t,str) and 0<len(t.strip())<=160))[:5]
+                if not terms and (prompt==BROAD or value.get("missing")):
+                    raise ValueError(f"Missing search terms in {slot}")
+                return SearchPlan(terms=terms,glob=str(value.get("glob") or "*"),missing=str(value.get("missing") or "")),spent
+
             def trajectory(seed, tag):
-                terms, u = proposal(client,cfg,BROAD,q,packet(seed),cid+tag+"-broad-plan")
+                terms, u = search_plan(BROAD,packet(seed),tag+"-broad-plan")
                 anchors = [a or b for a,b in re.findall(r"`([^`]+)`|(?<!\w)([0-9]+)(?![0-9])",q)]
                 broad = list(dict.fromkeys(anchors+terms["terms"]))[:5]
                 hits = grep_lines(files,broad,limit=100)
                 first = append_hits(seed,hits,lines,4,3600)
-                plan,v = proposal(client,cfg,FOLLOW,q,packet(first),cid+tag+"-follow-plan")
+                plan,v = search_plan(FOLLOW,packet(first),tag+"-follow-plan")
                 more = grep_lines(files,plan["terms"],plan["glob"],100)
                 final = append_hits(first,more,lines,4,3600)
-                return final, hits, more, [usage(u),usage(v)], broad + plan["terms"]
+                return final, hits, more, u+v, broad + plan["terms"]
 
-            tag = "-swe" if stage == "swe" else ""
+            tag = "-"+stage if function_search else ""
             seed = initial[cid]
             dense_top = []
-            if stage == "swe":
+            if function_search:
                 coords = ranks["ranks"][cid]
                 dense_top = [dict(path=p,start=a,end=b,text="\n".join(lines[p][a-1:b])) for p,a,b in coords]
                 seed = [preview(s) for s in dense_top[:5]]
-            if split == "dev" and stage != "swe":
+            if split == "dev" and not function_search:
                 saved = plans["cases"][cid]
                 arm = saved["arms"]["follow"]
                 base = arm["sources"]
@@ -146,10 +168,12 @@ def main(stage, split):
                 common = [[arm["inputTokens"]-final_cost[0],arm["outputTokens"]-final_cost[1]],[0,0]]
             else:
                 base, hits, more, common, terms = trajectory(seed,tag)
+            if translations:
+                common.append([translations[cid]["input"],translations[cid]["output"]])
             arms = {}
             def record(name, extra, costs):
                 arms[name] = {}
-                for cap in BUDGETS:
+                for cap in budgets:
                     items = context_at(base,extra,cap)
                     tok = len(tokens(packet(items)))
                     answer_text, final_usage = ask(ANSWER,packet(items),"-broad-final",1700)
@@ -173,12 +197,12 @@ def main(stage, split):
                 if not coords:
                     return [],costs
                 labels = "\n".join(f"{i}. {p}:{n} {menu[p,n]}" for i,(p,n) in enumerate(coords,1))
-                text,u = ask(PICK,packet(base)+"\n候选位置：\n"+labels,desc)
-                ids = obj(text)["ids"]
+                selected,spent = ask_obj(PICK,packet(base)+"\n候选位置：\n"+labels,desc)
+                ids = selected["ids"]
                 if not isinstance(ids,list):
                     raise ValueError("Invalid navigation selection")
                 chosen = [coords[i-1] for i in dict.fromkeys(i for i in ids if type(i) is int and 1<=i<=len(coords))][:6]
-                return windows(chosen),costs+[u]
+                return windows(chosen),costs+spent
 
             combined = more + hits
             # Spread candidates over files; reserve room for several per file.
@@ -207,17 +231,18 @@ def main(stage, split):
                         structured[p,a]=(name+" "+lines[p][a-1].strip())[:135]
                 picks,u = choose(structured,"-nav-read",[])
                 record("reponav",picks,u)
-            elif stage == "swe":
-                record("swerank_seed_only",[],[])
-                record("swerank", [preview(s,390) for s in dense_top[5:11]],[])
+            elif function_search:
+                label = "swerank_en" if translations else "swerank"
+                record(label+"_seed_only",[],[])
+                record(label, [preview(s,390) for s in dense_top[5:11]],[])
             else:
-                repeat, repeat_usage = proposal(client,cfg,FOLLOW,q,packet(base),cid+"-repeat-follow")
+                repeat, repeat_usage = search_plan(FOLLOW,packet(base),"-repeat-follow")
                 repeat_hits = grep_lines(files,repeat["terms"],repeat["glob"],45)
                 repeat_menu = {(p,n):t.strip()[:135] for p,n,t in repeat_hits}
-                extra, repeat_cost = choose(repeat_menu,"-repeat-read",[usage(repeat_usage)])
+                extra, repeat_cost = choose(repeat_menu,"-repeat-read",repeat_usage)
                 record("repeat",extra,repeat_cost)
-                text,u = ask(SCOUT,packet(base),"-independent-scout",1100)
-                queries = obj(text)["queries"]
+                plan,spent = ask_obj(SCOUT,packet(base),"-independent-scout",1100)
+                queries = plan["queries"]
                 if not isinstance(queries,list):
                     raise ValueError("Invalid scout search plan")
                 lists = []
@@ -231,7 +256,7 @@ def main(stage, split):
                         if len(ranked)>rank:
                             p,n,t = ranked[rank]
                             scout_menu[p,n]=t.strip()[:135]
-                picks,cost = choose(scout_menu,"-scout-read",[u])
+                picks,cost = choose(scout_menu,"-scout-read",spent)
                 record("scout",picks,cost)
             return dict(required=len(groups),arms=arms, initial=score(groups,seed,"")["visible"],
                         rawTop50=score(groups,dense_top,"")["visible"] if dense_top else None)
@@ -246,20 +271,22 @@ def main(stage, split):
     summary = {}
     for name in next(iter(rows.values()))["arms"]:
         summary[name] = {}
-        for key in map(str,BUDGETS):
+        for key in map(str,budgets):
             vals = [r["arms"][name][key] for r in rows.values()]
             summary[name][key] = {k:sum(len(v[k]) for v in vals) for k in ("visible","single","cited")}
             summary[name][key].update({k:sum(v[k] for v in vals) for k in ("evidenceTokens","calls","inputTokens","outputTokens")})
             summary[name][key]["complete"] = sum(len(r["arms"][name][key]["visible"])==r["required"] for r in rows.values())
     report = dict(snapshot=snap,dataset=digest,split=split,model=cfg["model"],effort=cfg["effort"],stage=stage,
                   required=sum(r["required"] for r in rows.values()),summary=summary,cases=rows)
-    write_report(ROOT/f"loopforge-{split}-navigation-{stage}.json",report)
+    suffix = "-4800" if middle else ""
+    write_report(ROOT/f"loopforge-{split}-navigation-{stage}{suffix}.json",report)
     print(summary,flush=True)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("stage",choices=["nav","swe","scout"])
+    parser.add_argument("stage",choices=["nav","swe","scout","swe-en"])
     parser.add_argument("split",choices=["dev","test"])
+    parser.add_argument("--middle",action="store_true",help="Replay the same cached plans at 4,800 evidence tokens.")
     args = parser.parse_args()
-    main(args.stage,args.split)
+    main(args.stage,args.split,args.middle)
