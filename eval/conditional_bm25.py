@@ -65,7 +65,11 @@ def main():
             elif plan["terms"]:
                 check=call(client,cfg,CHECK,q,"待核实事实："+gap+"\n"+packet(control),1200,cid+"-fallback-check")
                 cost=check["usage"]["input_tokens"]+check["usage"]["output_tokens"]
-                verdict,_=json.JSONDecoder().raw_decode(check["text"].strip().removeprefix("```json").lstrip())
+                payload=check["text"].strip().removeprefix("```json").lstrip()
+                # The judge sometimes emits source IDs like [S3,S5] instead of [3,5].
+                payload=re.sub(r'("keep"\s*:\s*\[)([\sS0-9,"]+)(\])',
+                               lambda m: m[1]+re.sub(r'"?S(\d+)"?',r"\1",m[2])+m[3],payload,count=1)
+                verdict,_=json.JSONDecoder().raw_decode(payload)
                 if type(verdict.get("sufficient"))!=bool or not isinstance(verdict.get("keep"),list):
                     raise ValueError(f"Invalid evidence verdict for {cid}")
                 use=not verdict["sufficient"]
