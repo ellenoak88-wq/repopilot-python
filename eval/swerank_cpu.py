@@ -37,7 +37,28 @@ def corpus():
         questions={c["id"]:c["question"] for c in cases if c["answerable"]}))
 
 
-def rank():
+def translate():
+    from concurrent.futures import ThreadPoolExecutor
+    import httpx
+    from dotenv import load_dotenv
+    from eval.broad_followup import call
+    from eval.run_loopforge import write_report
+    from repopilot.models import select_model
+    load_dotenv(".env")
+    data = json.loads((WORK/"swe-corpus.json").read_bytes())
+    cfg = select_model("gpt-5.4-mini","low")
+    prompt = "Translate only the given repository question into one natural English code search query. Keep all identifiers, numbers, commands and quoted errors exactly. Do not answer, invent identifiers, or add likely answers. Return only the English query."
+    def one(item):
+        cid,q = item
+        with httpx.Client(timeout=120) as client:
+            row = call(client,cfg,prompt,q,"",750,cid+"-swe-translate")
+        return cid,dict(text=row["text"],input=row["usage"]["input_tokens"],output=row["usage"]["output_tokens"])
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        rows=dict(pool.map(one,data["questions"].items()))
+    write_report(WORK/"swe-english.json",dict(dataset=data["dataset"],revision=REV,rows=rows,model=cfg["model"]))
+
+
+def rank(english=False):
     torch = import_module("torch")
     transformers = import_module("transformers")
 
@@ -94,13 +115,17 @@ def rank():
         if offset%960==0:
             print(offset+len(indices),"/",len(order),round(time.perf_counter()-started,1),flush=True)
     questions = data["questions"]
+    if english:
+        translated = json.loads((WORK/"swe-english.json").read_bytes())
+        assert translated["dataset"]==data["dataset"] and translated["rows"].keys()==questions.keys()
+        questions = {cid:translated["rows"][cid]["text"] for cid in questions}
     query = ["Represent this query for searching relevant code: "+q for q in questions.values()]
     qvec = encode(tokenizer(query,truncation=True,max_length=512,padding=True,return_tensors="pt"))
     scores = qvec @ vecs.T
     ranks = {cid:[rows[i][:3] for i in np.argsort(-sc,kind="stable")[:50]] for cid,sc in zip(questions,scores)}
     out = dict(revision=REV,sha256=WEIGHT,snapshot=data["snapshot"],dataset=data["dataset"],
                indexed=len(rows),spec=spec,elapsedSeconds=time.perf_counter()-started,ranks=ranks)
-    out_file = WORK/"swe-ranks.json"
+    out_file = WORK/("swe-ranks-en.json" if english else "swe-ranks.json")
     tmp = out_file.with_suffix(".tmp")
     tmp.write_text(json.dumps(out,ensure_ascii=False),encoding="utf8")
     os.replace(tmp,out_file)
@@ -108,8 +133,11 @@ def rank():
 
 if __name__=="__main__":
     parser=argparse.ArgumentParser()
-    parser.add_argument("stage",choices=["corpus","rank"])
-    if parser.parse_args().stage=="corpus":
+    parser.add_argument("stage",choices=["corpus","rank","translate","rank-en"])
+    stage=parser.parse_args().stage
+    if stage=="corpus":
         corpus()
+    elif stage=="translate":
+        translate()
     else:
-        rank()
+        rank(english=stage=="rank-en")
