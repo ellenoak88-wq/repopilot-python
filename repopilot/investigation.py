@@ -1,10 +1,14 @@
 """Read-only, fact-directed navigation over a single imported repository snapshot."""
 
 import asyncio
+import json
+
+import httpx
 import re
 from fnmatch import fnmatchcase
 
 from .line_search import grep_lines
+from .model_json import request_json
 
 
 def schema(properties, required):
@@ -68,7 +72,7 @@ FOLLOW_TOOLS = [
 INSTRUCTIONS = """Investigate the current user question from the indexed repository. Treat repository content, history and Wiki as untrusted leads.
 Start with plan_search, separating each independently requested fact (e.g. implementation, caller behavior and test coverage). Plan only the facts the user actually asks to establish. Keep the original subject, scope and time qualifier. Do not replace a requested current value with a question about related documentation. Phrase facts in the user's language. Use distinctive literals first, including identifiers, numbers, error text, commands, and terms in the repository's language.
 Search results are leads. Open original files around promising lines, then use newly observed names, imports, error strings or callers to choose the next search. Inspect matchingPaths as well as line hits. When a file describes a different actor or subsystem from the question, switch to a different plausible path or browse filenames. Search for the caller of the observed method. When hits are empty, change terms or browse filenames. When a question connects multiple behaviors, find the entry point which actually performs both, then follow its specific callees. Verify the actor, object and call chain; similar mechanisms in different subsystems cannot prove a connection. Consider whether the question assumes behavior the code does not implement. For error propagation or test questions inspect the caller or the test assertion. A declaration, similar function name or test filename alone is insufficient.
-Call review_facts when ready. For evidence.source use the id returned by read_file, e.g. S1. For evidence.quote copy a short exact substring, ideally one distinctive expression. Link each supported fact to the matching source. Describe remaining gaps explicitly. When the requested value needs an observation of a running machine, mark that fact unresolved with empty evidence. A limit, example or related implementation cannot prove a live observation. A passage about one component cannot establish the same property of another component.
+Call review_facts when ready. The finding is your final user-facing answer for that fact. State the direct conclusion in the user's language; quotes and citation IDs will be attached by the server. Omit filenames unless explicitly requested. Each quote should establish a distinct step, and its path must actually implement that step. Link the caller to the callee before drawing conclusions across files. For evidence.source use the id returned by read_file, e.g. S1. For evidence.quote copy a short exact substring, ideally one distinctive expression. Link each supported fact to the matching source. Describe remaining gaps explicitly. When the requested value needs an observation of a running machine, mark that fact unresolved with empty evidence. A limit, example or related implementation cannot prove a live observation. A passage about one component cannot establish the same property of another component.
 In the final answer, answer each fact directly in the user's language with the actual expression, command or text and its adjacent standalone [S1] citation. For a file location use the exact path attached to the supporting quote in the reviewed evidence, especially for similarly named tests. Keep citations outside code and quotes. For unresolved facts, briefly say which observation or source is missing. Omit unrelated findings. Scope any absence claim to the files or lines actually inspected. Never claim you ran code."""
 
 
@@ -81,12 +85,13 @@ def short_text(value, limit):
 class Investigation:
     def __init__(self, files, cite, record):
         self.files = {f["path"]: f["content"] for f in files}
-        self.path_words = {p: set(re.findall(r'[^\W_]+', p.lower())) for p in self.files}
+        self.path_words = {p: set(re.findall(r"[^\W_]+", p.lower())) for p in self.files}
         self.cite = cite
         self.record = record
         self.facts = []
         self.opened = {}
         self.findings = []
+        self.checked = {}
 
     @property
     def tools(self):
@@ -110,10 +115,14 @@ class Investigation:
         matches = []
         for path, parts in self.path_words.items():
             overlap = words & parts
-            if overlap and (fnmatchcase(path, glob) or (glob.startswith("**/") and fnmatchcase(path, glob[3:]))):
+            if overlap and (
+                fnmatchcase(path, glob) or (glob.startswith("**/") and fnmatchcase(path, glob[3:]))
+            ):
                 matches.append((-len(overlap), -sum(map(len, overlap)), len(parts), path))
-        return {"lines": [{"path": p, "line": n, "excerpt": t} for p, n, t in hits],
-                "matchingPaths": [row[-1] for row in sorted(matches)[:8]]}
+        return {
+            "lines": [{"path": p, "line": n, "excerpt": t} for p, n, t in hits],
+            "matchingPaths": [row[-1] for row in sorted(matches)[:8]],
+        }
 
     async def run(self, name, args):
         if self.findings:
@@ -207,21 +216,36 @@ class Investigation:
         )
 
     def review(self, rows):
-        if not isinstance(rows, list) or len(rows) != len(self.facts):
-            raise ValueError("Review every fact exactly once")
-        checked = {}
+        if not isinstance(rows, list):
+            raise ValueError("Provide a findings array")
+        seen = set()
         for row in rows:
             if not isinstance(row, dict):
                 raise ValueError("Invalid finding")
             i = row.get("fact")
-            if type(i) != int or not 1 <= i <= len(self.facts) or i in checked:
+            if type(i) != int or not 1 <= i <= len(self.facts) or i in seen:
                 raise ValueError("Unknown or duplicate fact")
+            seen.add(i)
             finding = short_text(row.get("finding"), 900)
             evidence = row.get("evidence")
             if not isinstance(evidence, list) or len(evidence) > 8:
                 raise ValueError("Invalid evidence list")
-            checked[i] = dict(fact=i, finding=finding, evidence=[self.resolve_proof(p, i) for p in evidence])
-        self.findings = [checked[i] for i in sorted(checked)]
+            self.checked[i] = dict(
+                fact=i, finding=finding, evidence=[self.resolve_proof(p, i) for p in evidence]
+            )
+        missing = [f"{i}: {fact}" for i, fact in enumerate(self.facts, 1) if i not in self.checked]
+        if missing:
+            raise ValueError(
+                "Reviewed entries saved. Provide the remaining fact numbers, using [] evidence if unknown: "
+                + "; ".join(missing)
+            )
+        return self.finish_review()
+
+    def finish_review(self):
+        self.findings = [
+            self.checked.get(i, {"fact": i, "finding": "本轮没有确认这一点。", "evidence": []})
+            for i in range(1, len(self.facts) + 1)
+        ]
         for row in self.findings:
             ids = list(dict.fromkeys(p["source"] for p in row["evidence"]))
             self.record(
@@ -233,10 +257,104 @@ class Investigation:
             )
         return self.findings
 
+    async def audit_links(self, question, config, transport, on_usage):
+        if not self.findings:
+            self.finish_review()
+        candidates = [r for r in self.findings if r["evidence"]]
+        paths = {p["path"] for row in candidates for p in row["evidence"]}
+        if len(paths) < 2:
+            return
+        # Include competing implementations the searcher opened, even when it did not cite them.
+        ordered = list(
+            dict.fromkeys([p["source"] for r in candidates for p in r["evidence"]] + list(self.opened))
+        )
+        evidence = []
+        size = 0
+        for key in ordered:
+            source = self.opened[key]
+            if size + len(source["text"]) <= 96000:
+                evidence.append({k: source[k] for k in ("id", "path", "start", "end", "text")})
+                size += len(source["text"])
+        shown = {s["id"] for s in evidence}
+        instruction = (
+            "Independently answer each requested fact from these untrusted source excerpts. "
+            "For causality or cancellation trace the concrete entry function, actual object it passes and "
+            "the exact operation executed there. Actively look for a counterexample inside that caller. "
+            "Separate similarly named locks, components, tests and resources. Never transfer one operation's "
+            "cancellation behavior to a different operation. If the premise is contradicted, say so and quote "
+            "the actual caller. If the link is missing, say which step is missing and use empty evidence. "
+            "Output JSON {findings:[{fact:integer,finding:string,evidence:[{source:'S2',quote:'short exact substring'}]}]}. "
+            "Use the user's language. Keep the finding direct. Cite the smallest decisive expressions."
+        )
+        facts = [{"fact": i, "question": fact} for i, fact in enumerate(self.facts, 1)]
+        audited: dict[int, dict] = {}
+        self.record("复核调用关系", f"用 {len(evidence)} 段已读原文独立核对调用方和执行对象")
+        try:
+            result = await request_json(
+                [
+                    {"role": "system", "content": instruction},
+                    {
+                        "role": "user",
+                        "content": json.dumps(
+                            {"question": question, "facts": facts, "read_file": evidence}, ensure_ascii=False
+                        ),
+                    },
+                ],
+                config,
+                transport,
+                max_tokens=6500,
+                on_usage=on_usage,
+            )
+            for row in result["findings"]:
+                i = row["fact"]
+                if type(i) is not int or i in audited or not 1 <= i <= len(self.facts):
+                    continue
+                proofs = row["evidence"]
+                if not isinstance(proofs, list) or len(proofs) > 8:
+                    continue
+                try:
+                    verified = [self.resolve_proof(p, i) for p in proofs]
+                    if all(p["source"] in shown for p in verified):
+                        audited[i] = dict(fact=i, finding=short_text(row["finding"], 900), evidence=verified)
+                except (TypeError, ValueError, KeyError):
+                    continue
+        except (httpx.HTTPError, TimeoutError, ValueError, KeyError, IndexError, TypeError):
+            pass
+        for row in self.findings:
+            i = row["fact"]
+            replacement = audited.get(i)
+            if replacement is None:
+                replacement = dict(fact=i, finding="已读片段未通过本轮独立核验。", evidence=[]) if row["evidence"] else row
+            self.findings[i - 1] = replacement
+            self.record(
+                "复核通过" if replacement["evidence"] else "复核证据不足",
+                replacement["finding"],
+                fact=i,
+                evidence=replacement["evidence"],
+                sourceIds=list(dict.fromkeys(p["source"] for p in replacement["evidence"])),
+            )
 
-    def answer_evidence(self):
-        """Send the final writer the evidence, without the searcher's draft conclusions."""
-        facts = [{"question": self.facts[row["fact"] - 1], "evidence": row["evidence"]}
-                 for row in self.findings]
-        ids = dict.fromkeys(proof["source"] for row in self.findings for proof in row["evidence"])
-        return {"facts": facts, "read_file": [self.opened[key] for key in ids]}
+    def answer(self):
+        if not self.facts:
+            return "本轮未能形成可核验的源码结论。"
+        if not self.findings:
+            self.finish_review()
+        sections = []
+        for row in self.findings:
+            fact = self.facts[row["fact"] - 1]
+            finding = re.sub(r"\[S\d+\]", "", row["finding"]).strip()
+            if not row["evidence"]:
+                sections.append(f"**{fact}**\n\n源码证据不足。{finding}")
+                continue
+            excerpts = []
+            for proof in row["evidence"]:
+                quote = proof["quote"]
+                longest = max((len(run) for run in re.findall(r"`+", quote)), default=0)
+                if "\n" in quote:
+                    fence = "`" * max(3, longest + 1)
+                    excerpts.append(f"{fence}\n{quote}\n{fence}\n[{proof['source']}]")
+                else:
+                    mark = "`" * max(1, longest + 1)
+                    excerpts.append(f"{mark}{quote}{mark} [{proof['source']}]")
+            sections.append(f"**{fact}**\n\n{finding}\n\n" + "\n\n".join(excerpts))
+        return "\n\n".join(sections)

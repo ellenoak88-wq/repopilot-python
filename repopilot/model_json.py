@@ -8,7 +8,7 @@ from .models import DEEPSEEK_FLASH, uses_responses
 from .stream import consume_provider_stream
 
 
-async def request_json(messages, config, transport=None, *, max_tokens, timeout=90):
+async def request_json(messages, config, transport=None, *, max_tokens, timeout=90, on_usage=None):
     model = config["model"]
     responses = uses_responses(model)
     if responses:
@@ -29,6 +29,8 @@ async def request_json(messages, config, transport=None, *, max_tokens, timeout=
                 data = await consume_provider_stream(response, responses, lambda delta: None)
             else:
                 data = json.loads(await response.aread())
+    if on_usage:
+        on_usage(data.get("usage") or {})
     if responses:
         if data.get("status") in ("failed", "incomplete"):
             raise ValueError("模型输出未完成")

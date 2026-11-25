@@ -60,10 +60,9 @@ async def test_chat_follows_a_name_from_the_opened_caller(monkeypatch):
     def provider(request):
         body = json.loads(request.content)
         messages = body["messages"]
-        if body["tool_choice"] == "none":
-            message = {
-                "content": "启动调用 check_limit(value) [S1]，条件是 value <= 16 [S2]。实际部署值未知。"
-            }
+        if "tools" not in body:
+            assert "actual object" in messages[0]["content"]
+            message = {"content": json.dumps({"findings": [calls[-1][1]["findings"][0]]})}
         else:
             name, args = next(replies)
             if name == "plan_search":
@@ -106,8 +105,12 @@ async def test_chat_follows_a_name_from_the_opened_caller(monkeypatch):
         assert response.status_code == 200
         result = response.json()
         assert [s["path"] for s in result["sources"]] == ["service.py", "policy.py"]
-        assert [t["label"] for t in result["trace"] if "fact" in t][-2:] == ["核对事实", "证据不足"]
-        assert "value <= 16 [S2]" in result["answer"]
+        assert [t["label"] for t in result["trace"] if t["label"] in ("核对事实", "证据不足")][-2:] == [
+            "核对事实",
+            "证据不足",
+        ]
+        assert "`value <= 16` [S2]" in result["answer"]
+        assert "源码证据不足" in result["answer"]
     finally:
         store.close()
 
@@ -139,3 +142,27 @@ async def test_read_ranges_only_cover_delivered_lines_and_snapshot_paths():
     proof["evidence"][0]["source"] = "a#L1"
     await inquiry.run("review_facts", {"findings": [proof]})
     assert inquiry.findings[0]["evidence"] == [{"source": "S1", "path": "a", "quote": "first"}]
+
+
+async def test_partial_review_retains_verified_facts_when_budget_ends():
+    inquiry = Investigation(
+        [{"path": "recipe", "content": "run myapp"}],
+        lambda source: {"id": "S1", **source},
+        lambda *args, **kwargs: None,
+    )
+    await inquiry.run(
+        "plan_search",
+        {"facts": [{"fact": "启动命令", "terms": ["run"]}, {"fact": "当前内存", "terms": ["memory"]}]},
+    )
+    await inquiry.run("read_file", {"fact": 1, "path": "recipe", "start": 1})
+    with pytest.raises(ValueError, match="2: 当前内存"):
+        await inquiry.run(
+            "review_facts",
+            {
+                "findings": [
+                    {"fact": 1, "finding": "执行 myapp", "evidence": [{"source": "S1", "quote": "run myapp"}]}
+                ]
+            },
+        )
+    answer = inquiry.answer()
+    assert "`run myapp` [S1]" in answer and "当前内存" in answer and "源码证据不足" in answer
