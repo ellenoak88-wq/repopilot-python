@@ -29,7 +29,7 @@ MODEL_OPTIONS = [
 def model_config():
     key = os.getenv("OPENAI_API_KEY", "")
     deepseek_key = os.getenv("DEEPSEEK_API_KEY", "")
-    default_model = DEEPSEEK_FLASH if deepseek_key and not key else "gpt-5.4-mini"
+    default_model = DEEPSEEK_FLASH if deepseek_key and not key else "gpt-6.2-sol"
     return {"key": key, "base": os.getenv("LLM_BASE_URL", "https://api.openai.com/v1").rstrip("/"),
             "model": os.getenv("LLM_MODEL") or default_model, "deepseek_key": deepseek_key}
 
