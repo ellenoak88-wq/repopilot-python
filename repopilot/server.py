@@ -215,8 +215,8 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
             raise ApiError(400, "请输入 1–2000 字的问题。")
         if body.get("mode", "agent") != "agent":
             raise ApiError(400, "当前仅支持模型问答，请更新客户端后重试。")
-        retrieval_mode = body.get("retrieval", "hybrid")
-        if retrieval_mode not in ("weighted", "hybrid", "bm25"):
+        retrieval_mode = body.get("retrieval", "investigate")
+        if retrieval_mode not in ("investigate", "weighted", "hybrid", "bm25"):
             raise ApiError(400, "检索方式无效。")
         context = store.context_history(repo["id"], session["id"], repo["indexVersion"],
                                         HISTORY_LIMIT, before=replace_id)
@@ -224,11 +224,12 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
         recent = context[-RECENT_TURNS:]
         handoff = continuation_state(context, question)
         config = select_model(body.get("model"), body.get("effort"))
-        indexed_chunks = store.chunks(repo["id"])
+        investigate = retrieval_mode == "investigate"
+        indexed_chunks = [] if investigate else store.chunks(repo["id"])
 
         indexed_files = store.files(repo["id"])
-        source_text = {f["path"]: f["content"] for f in indexed_files}
-        symbols = load_index(data_dir, repo.get("indexVersion"))
+        source_text = {} if investigate else {f["path"]: f["content"] for f in indexed_files}
+        symbols = {} if investigate else load_index(data_dir, repo.get("indexVersion"))
 
         async def retrieve(query, limit):
             previous = ""
@@ -251,7 +252,9 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
                       history=recent, summary=summary, config=config)
         if handoff:
             kwargs["continuation"] = handoff
-        if retrieval_mode != "bm25":
+        if investigate:
+            kwargs["investigate"] = True
+        elif retrieval_mode != "bm25":
             kwargs["gap_retriever"] = gap_retrieve
         if hints := auto_wiki.hints(repo, question, evidence=os.getenv("REPOPILOT_WIKI_EVIDENCE", "0") == "1"):
             kwargs["wiki_hints"] = hints

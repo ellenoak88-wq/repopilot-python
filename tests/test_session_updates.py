@@ -22,7 +22,7 @@ async def test_committed_changes_include_citations_and_replace_regeneration(tmp_
             params = dict(repo=repo, session=sid, revision=0, after=0)
             waiting = asyncio.create_task(client.get(uri, params=params))
             await asyncio.sleep(0.05)
-            payload = dict(repo=repo, sessionId=sid, question="安装启动")
+            payload = dict(repo=repo, sessionId=sid, question="安装启动", retrieval="bm25")
             msg = (await client.post("/api/chat", json=payload)).json()
             batch = (await asyncio.wait_for(waiting, 5)).json()
             assert batch["revision"] == 1 and batch["history"] == [msg] and msg["sources"]

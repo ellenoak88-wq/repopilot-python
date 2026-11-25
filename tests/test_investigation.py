@@ -1,0 +1,141 @@
+import json
+
+import httpx
+import pytest
+
+from repopilot.agent import ask_agent
+from repopilot.investigation import Investigation
+from repopilot.server import create_app
+from repopilot.store import Store
+
+
+async def test_chat_follows_a_name_from_the_opened_caller(monkeypatch):
+    store = Store(":memory:")
+    files = [
+        {"path": "service.py", "content": "def launch(value):\n    return check_limit(value)"},
+        {"path": "policy.py", "content": "def check_limit(value):\n    return value <= 16"},
+    ]
+    repo = store.save_repository({"id": "test/project", "sha": "abc", "demo": True}, files)
+    calls = [
+        (
+            "plan_search",
+            {
+                "facts": [
+                    {"fact": "启动时允许的最大值", "terms": ["def launch"]},
+                    {"fact": "部署的实际值", "terms": ["deployment"]},
+                ]
+            },
+        ),
+        ("read_file", {"fact": 1, "path": "service.py", "start": 1}),
+        ("search_lines", {"fact": 1, "terms": ["def check_limit"]}),
+        ("read_file", {"fact": 1, "path": "policy.py", "start": 1}),
+        (
+            "review_facts",
+            {
+                "findings": [
+                    {"fact": 1, "finding": "最多 16", "evidence": [{"source": "S2", "quote": "value < 16"}]},
+                    {"fact": 2, "finding": "缺少部署数据", "evidence": []},
+                ]
+            },
+        ),
+        (
+            "review_facts",
+            {
+                "findings": [
+                    {
+                        "fact": 1,
+                        "finding": "最多 16",
+                        "evidence": [
+                            {"source": "S1", "quote": "return check_limit(value)"},
+                            {"source": "S2", "quote": "value <= 16"},
+                        ],
+                    },
+                    {"fact": 2, "finding": "缺少部署数据", "evidence": []},
+                ]
+            },
+        ),
+    ]
+    replies = iter(calls)
+
+    def provider(request):
+        body = json.loads(request.content)
+        messages = body["messages"]
+        if body["tool_choice"] == "none":
+            message = {
+                "content": "启动调用 check_limit(value) [S1]，条件是 value <= 16 [S2]。实际部署值未知。"
+            }
+        else:
+            name, args = next(replies)
+            if name == "plan_search":
+                assert [t["function"]["name"] for t in body["tools"]] == ["plan_search"]
+            elif name == "search_lines":
+                assert "return check_limit(value)" in messages[-1]["content"]
+            elif name == "read_file":
+                assert args["path"] in messages[-1]["content"]
+                assert '"id": "S' not in messages[-1]["content"]
+            elif args["findings"][0]["evidence"][0]["source"] == "S1":
+                assert "verbatim" in messages[-1]["content"]
+            message = {
+                "tool_calls": [
+                    {
+                        "id": str(len(messages)),
+                        "type": "function",
+                        "function": {"name": name, "arguments": json.dumps(args)},
+                    }
+                ]
+            }
+        return httpx.Response(200, json={"choices": [{"message": message}]})
+
+    async def agent(**kwargs):
+        assert kwargs["investigate"] and not kwargs["chunks"]
+        kwargs["config"] = {"key": "fixture", "model": "gpt-4.1-mini", "base": "https://model.test"}
+        return await ask_agent(**kwargs, transport=httpx.MockTransport(provider))
+
+    def unexpected_chunks(*_):
+        pytest.fail("The default chat accessed the chunk index")
+
+    monkeypatch.setattr(store, "chunks", unexpected_chunks)
+    try:
+        app = create_app(store=store, agent=agent)
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://localhost:3211"
+        ) as client:
+            response = await client.post(
+                "/api/chat", json={"repo": repo["id"], "question": "启动的上限和实际部署值是多少？"}
+            )
+        assert response.status_code == 200
+        result = response.json()
+        assert [s["path"] for s in result["sources"]] == ["service.py", "policy.py"]
+        assert [t["label"] for t in result["trace"] if "fact" in t][-2:] == ["核对事实", "证据不足"]
+        assert "value <= 16 [S2]" in result["answer"]
+    finally:
+        store.close()
+
+
+async def test_read_ranges_only_cover_delivered_lines_and_snapshot_paths():
+    inquiry = Investigation(
+        [{"path": "a", "content": "first\n" + "x" * 9001}],
+        lambda source: {"id": "S1", **source},
+        lambda *args, **kwargs: None,
+    )
+    await inquiry.run("plan_search", {"facts": [{"fact": "定位文本", "terms": ["first"]}]})
+    source = await inquiry.run("read_file", {"fact": 1, "path": "a", "start": 1, "end": 300})
+    assert isinstance(source, dict)
+    assert (source["text"], source["end"]) == ("first", 1)
+    with pytest.raises(ValueError, match="snapshot"):
+        await inquiry.run("read_file", {"fact": 1, "path": "../elsewhere", "start": 1})
+    with pytest.raises(ValueError, match="verbatim"):
+        await inquiry.run(
+            "review_facts",
+            {
+                "findings": [
+                    {"fact": 1, "finding": "看到了第二行", "evidence": [{"source": "S1", "quote": "xxxx"}]}
+                ]
+            },
+        )
+    proof = {"fact": 1, "finding": "找到了文本", "evidence": [{"source": "a#L2", "quote": "first"}]}
+    with pytest.raises(ValueError, match="verbatim"):
+        await inquiry.run("review_facts", {"findings": [proof]})
+    proof["evidence"][0]["source"] = "a#L1"
+    await inquiry.run("review_facts", {"findings": [proof]})
+    assert inquiry.findings[0]["evidence"] == [{"source": "S1", "path": "a", "quote": "first"}]
