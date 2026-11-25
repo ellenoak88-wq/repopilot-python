@@ -1,5 +1,6 @@
 """Fixed-budget broad line search, followed by at most one evidence-driven lookup."""
 from concurrent.futures import ThreadPoolExecutor, as_completed
+import argparse
 import hashlib
 import json
 import re
@@ -95,12 +96,26 @@ def score(groups,items,answer):
                 cited=sorted(covered_groups(groups,[s for i,s in enumerate(items,1) if str(i) in ids])))
 
 
-def main():
+def main(follow_model=None):
     snap,digest,dev,frozen,files=inputs()
     lines={p:s.split("\n") for p,s in files.items()}
     load_dotenv()
     cfg=select_model(frozen["model"],frozen["effort"])
+    follow_cfg=select_model(follow_model or cfg["model"], frozen["effort"])
     budget=frozen["evidenceTokens"]
+    baseline_path=ROOT/"loopforge-dev-broad-followup.json"
+    comparison = follow_cfg["model"] != cfg["model"]
+    output = baseline_path
+    baseline = {}
+    if comparison:
+        if not re.fullmatch(r"[A-Za-z0-9._-]+", follow_cfg["model"]):
+            raise ValueError("Choose a filesystem-safe follow-up model ID")
+        baseline = json.loads(baseline_path.read_bytes())
+        assert (baseline["snapshot"], baseline["datasetSha256"], baseline["model"], baseline["effort"],
+                baseline["frozenSha256"], baseline["evidenceBudget"]) == (
+            snap, digest, cfg["model"], cfg["effort"], hashlib.sha256(SOURCE.read_bytes()).hexdigest(), budget)
+        assert baseline["cases"].keys() == dev.keys()
+        output=ROOT/f"loopforge-dev-broad-followup-{follow_cfg['model']}.json"
     def run(cid):
         case=dev[cid]
         q=case["question"]
@@ -113,7 +128,11 @@ def main():
             pool=grep_lines(files,terms,limit=100)
             first=append_hits(initial,pool,lines,4,budget)
             control=append_hits(first,pool,lines,4,budget)
-            plan,v=proposal(client,cfg,FOLLOW,q,packet(first),cid+"-follow-plan")
+            if comparison:
+                saved=baseline["cases"][cid]
+                assert saved["firstPlan"]==terms and saved["arms"]["broad"]["sources"]==control
+                assert saved["arms"]["follow"]["sources"][:len(first)]==first
+            plan,v=proposal(client,follow_cfg,FOLLOW,q,packet(first),cid+"-follow-plan")
             extra=grep_lines(files,plan["terms"],plan["glob"],limit=100) if plan["terms"] else []
             follow=append_hits(first,extra,lines,4,budget)
             row: dict[str, Any]=dict(firstPlan=terms,followPlan=plan,broadHits=len(pool),followHits=len(extra),
@@ -141,9 +160,19 @@ def main():
         summary[name]["completeCited"]=sum(len(r["arms"][name]["cited"])==r["required"] for r in rows.values())
     report=dict(snapshot=snap,datasetSha256=digest,frozenSha256=hashlib.sha256(SOURCE.read_bytes()).hexdigest(),
                 model=cfg["model"],effort=cfg["effort"],evidenceBudget=budget,summary=summary,cases=rows)
-    write_report(ROOT/"loopforge-dev-broad-followup.json",report)
+    report["followModel"]=follow_cfg["model"]
+    if comparison:
+        report["baselineSha256"]=hashlib.sha256(baseline_path.read_bytes()).hexdigest()
+        paired={}
+        for metric in ("visible","cited"):
+            changes=[(set(r["arms"]["follow"][metric]),set(baseline["cases"][cid]["arms"]["follow"][metric])) for cid,r in rows.items()]
+            paired[metric]=dict(gained=sum(len(a-b) for a,b in changes),lost=sum(len(b-a) for a,b in changes))
+        report["pairedAgainstBaseline"]=paired
+    write_report(output,report)
     print(summary)
 
 
 if __name__=="__main__":
-    main()
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--follow-model", help="Change only the follow-up planner, comparing against the saved default run.")
+    main(parser.parse_args().follow_model)
