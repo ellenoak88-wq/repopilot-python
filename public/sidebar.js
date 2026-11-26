@@ -15,6 +15,16 @@ function icon(name) {
   return svg;
 }
 
+function showUpstream(badge, repo) {
+  const status = repo.upstream;
+  badge.textContent = status?.available ? '有更新' : status?.error ? '检查失败' : '';
+  badge.hidden = !badge.textContent;
+  badge.parentElement?.setAttribute('aria-label', `打开项目：${repo.id}${badge.textContent ? '，' + badge.textContent : ''}`);
+  const button = badge.parentElement;
+  if (button) button.title = status ? `${repo.id} · ${status.available ? '有更新' : status.error ? '检查失败' : '已是最新'} · ${new Date(status.checkedAt).toLocaleString()}` : repo.id;
+  badge.title = status ? `最近检查 ${new Date(status.checkedAt).toLocaleString()} · ${status.error || status.remoteSha?.slice(0, 8)}` : '';
+}
+
 export function createSidebar({root,onOpen,onRepoAction,onSectionAction,onMove}) {
   let busy=false,opened=null,dragging=null,serial=0;
   const expanded=new Map();
@@ -49,6 +59,13 @@ export function createSidebar({root,onOpen,onRepoAction,onSectionAction,onMove})
   document.addEventListener('dragend',clearDrag);
   return {
     setBusy(value){busy=value;if(value){close();clearDrag();}for(const b of root.querySelectorAll('button'))b.disabled=value;for(const b of root.querySelectorAll('.repo-item'))b.draggable=!value;},
+    updateUpstream(repos) {
+      const byId = new Map(repos.map(repo => [repo.id, repo]));
+      for (const row of root.querySelectorAll('.repo-row')) {
+        const repo = byId.get(row.dataset.repo);
+        if (repo && repo.indexVersion === row.dataset.version) showUpstream(row.querySelector('.repo-update'), repo);
+      }
+    },
     render(sections,repos,active){
       close();clearDrag();
       root.replaceChildren(...[...sections,{id:null,name:'未分区'}].map(section=>{
@@ -77,9 +94,11 @@ export function createSidebar({root,onOpen,onRepoAction,onSectionAction,onMove})
           const button = make('button', undefined, 'repo-item');
           button.type = 'button';
           button.append(make('span', repo.id, 'sidebar-label'));
+          row.dataset.version = repo.indexVersion;
+          const badge = make('span', undefined, 'repo-update');
+          button.append(badge);
+          showUpstream(badge, repo);
           if (repo.pinned) button.append(icon('pin'));
-          button.title = repo.id;
-          button.setAttribute('aria-label', `打开项目：${repo.id}`);
           if (repo.pinned) button.setAttribute('aria-description', '已置顶');
           if (active?.id === repo.id) button.setAttribute('aria-current', 'true');
           button.draggable = !busy;
@@ -87,6 +106,7 @@ export function createSidebar({root,onOpen,onRepoAction,onSectionAction,onMove})
           button.ondragstart=e=>{if(busy){e.preventDefault();return;}close();dragging={...repo};row.classList.add('dragging');e.dataTransfer.effectAllowed='move';e.dataTransfer.setData('application/x-repopilot-repo',repo.id);e.dataTransfer.setData('text/plain',repo.id);};
           button.ondragend=clearDrag;
           row.append(button,trigger(`项目菜单：${repo.id}`,[
+            ...(repo.demo ? [] : [{label:'同步源码',run:()=>onRepoAction('sync',repo)}]),
             {label:repo.pinned?'取消置顶':'置顶项目',run:()=>onRepoAction('pin',repo)},
             {label:'移动到分区…',run:()=>onRepoAction('move',repo)},
             {label:'删除本地项目',danger:true,run:()=>onRepoAction('delete',repo)}

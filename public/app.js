@@ -66,6 +66,12 @@ async function refreshRepos() {
   discovery.setImported(repos); sectionsUI.setData(sections,repos,active);
   sidebarUI.render(sections,repos,active);
 }
+async function refreshUpstreamBadges() {
+  if (document.hidden || busy) return;
+  try { sidebarUI.updateUpstream(await api('/api/repos')); } catch { /* Keep the last known state. */ }
+}
+setInterval(refreshUpstreamBadges, 60_000);
+document.addEventListener('visibilitychange', refreshUpstreamBadges);
 async function sidebarMutation(path,body,success,after) {
   if(busy)return;setBusy(true);
   try{await api(path,body);if(after)after();await refreshRepos();toast(success);}
@@ -77,6 +83,7 @@ function moveRepo(repo,sectionId){
 }
 function repoAction(action,repo){
   if(busy)return;
+  if(action==='sync'){importRepository(repo.id, false, true);return;}
   if(action==='move'){sectionsUI.open(repo.id);return;}
   if(action==='pin'){sidebarMutation('/api/repos/pin',{repo:repo.id,pinned:!repo.pinned},repo.pinned?'已取消项目置顶。':'项目已在分区内置顶。');return;}
   if(action==='delete'&&confirm(`删除本地项目「${repo.id}」？将删除本地源码索引、该项目的全部会话、Wiki 专题、上手清单和向量索引。GitHub 仓库不受影响。`)){
@@ -318,7 +325,7 @@ $('sync-button').onclick = () => { if (active && !active.demo) importRepository(
 async function importRepository(url, reuseExisting = false, sync = false) {
   if (busy) return; setBusy(true); $('progress-panel').classList.remove('hidden'); $('progress-text').textContent = '准备导入…'; $('progress-bar').value = 0;
   try {
-    const sessionId = sync ? currentSession?.id : undefined;
+    const sessionId = sync && active?.id === url ? currentSession?.id : undefined;
     let job = await api(sync ? '/api/repo/sync' : '/api/import', sync ? {repo: url} : { url, reuseExisting });
     while (job.state === 'running') {
       $('progress-text').textContent = job.message; $('progress-bar').value = job.progress;

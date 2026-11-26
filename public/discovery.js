@@ -76,11 +76,15 @@ export function createDiscovery(onImport) {
       if (revision === version) { loading = false; sync(); }
     }
   }
+  setInterval(() => {
+    if (!document.hidden && !$('discover').classList.contains('hidden') && !busy && !loading &&
+        data && Date.now() - Date.parse(data.fetchedAt) >= 3600_000) load();
+  }, 60_000);
   controls.forEach(id => $(id).onchange = () => load());
   $('discover-refresh').onclick = () => load(true);
   sync();
   return {
-    show() { if (!data && !loading) load(); },
+    show() { if (!loading) load(); },
     setBusy(value) { busy = value; sync(); },
     setImported(repos) { imported = new Map(repos.map(repo => [repo.id.toLowerCase(), repo.id])); renderCards(); },
   };

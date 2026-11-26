@@ -140,3 +140,9 @@ Compose 默认复用内置 Redis。`SESSION_REDIS_URL` 可指定会话通知使�
 ```shell
 ssh -N -L 3211:127.0.0.1:3211 USER@HOST
 ```
+
+### 后台更新
+
+Docker Compose 的 beat 按北京时间派发任务。每小时整点刷新 GitHub Trending 综合日榜，以及曾在推荐页加载过的语言日榜。每两小时的第 5 分钟检查所有已导入的真实仓库。项目旁出现「有更新」后，可在项目菜单点击「同步源码」。检查失败时会保留上次已知的远端提交，已有问答继续使用本地源码。
+
+原有 Redis 继续负责榜单缓存和会话通知。Celery 的 worker 和 beat 连接独立的 celery-redis，队列启用 AOF 并保存在 celery-queue 卷。检查时间、远端提交和请求 ETag 保存在 PostgreSQL。运行 `docker compose up -d --build` 启动这些服务；可用 `docker compose logs worker beat` 查看执行记录。

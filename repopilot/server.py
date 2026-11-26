@@ -16,6 +16,7 @@ from .completion import complete, load_index
 from .agent import ask_agent
 from .checklist import ChecklistConflict, ChecklistService
 from .feed_cache import FeedCache
+from .upstream import add_upstream_status
 from .session_updates import SessionUpdates
 from .discovery import DiscoveryService, DiscoveryUnavailable
 from .embeddings import make_embedder
@@ -368,7 +369,7 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
         if path == "/api/sections":
             return sections.list()
         if path == "/api/repos":
-            return sections.repositories()
+            return add_upstream_status(store, sections.repositories())
         if path == "/api/retrieval/status":
             repo = get_repo(q.get("repo"))
             scope = q.get("scope", "routed")

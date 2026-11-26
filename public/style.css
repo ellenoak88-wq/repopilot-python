@@ -352,3 +352,4 @@
 #repo-search-results a{font-weight:600;color:inherit}
 #repo-search-results p{font-size:13px;margin:4px 0 0}
 .repo-stars{white-space:nowrap;font-size:13px;font-variant-numeric:tabular-nums}
+.repo-update { flex: none; font-size: .75em; font-weight: 600; color: #276044; }
