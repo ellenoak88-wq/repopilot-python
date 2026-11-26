@@ -66,9 +66,36 @@ async function refreshRepos() {
   discovery.setImported(repos); sectionsUI.setData(sections,repos,active);
   sidebarUI.render(sections,repos,active);
 }
+let visibleNote = null, noteRevision = 0;
+function renderUpdateNote(note) {
+  ++noteRevision;
+  visibleNote = note && note.base === active?.sha ? note : null;
+  $('update-note').classList.toggle('hidden', !visibleNote);
+  if (!visibleNote) return;
+  $('update-note-title').textContent = note.count > 0 ? `项目更新 · ${note.count} 个提交` : '项目更新';
+  $('update-note-summary').textContent = note.summary;
+  $('update-note-summary').title = note.summary;
+  $('update-note-diff').href = note.url;
+}
+async function refreshUpdateNote() {
+  if (!active || !currentSession || active.demo) return;
+  const revision = ++noteRevision;
+  const params = new URLSearchParams({repo: active.id, session: currentSession.id});
+  const result = await api('/api/session/update-note?' + params);
+  if (revision === noteRevision) renderUpdateNote(result.note);
+}
+$('update-note-dismiss').onclick = async () => {
+  if (!visibleNote || busy) return;
+  const repo = active.id, session = currentSession.id, {base, head} = visibleNote;
+  try {
+    await api('/api/session/update-note/dismiss', {repo, session, base, head});
+    if (active?.id === repo && currentSession?.id === session && visibleNote?.head === head) renderUpdateNote(null);
+  } catch (error) { toast(error.message); }
+};
+$('update-note-sync').onclick = () => { if (visibleNote && !busy) importRepository(active.id, false, true); };
 async function refreshUpstreamBadges() {
   if (document.hidden || busy) return;
-  try { sidebarUI.updateUpstream(await api('/api/repos')); } catch { /* Keep the last known state. */ }
+  try { sidebarUI.updateUpstream(await api('/api/repos')); await refreshUpdateNote(); } catch { /* Keep the last known state. */ }
 }
 setInterval(refreshUpstreamBadges, 60_000);
 document.addEventListener('visibilitychange', refreshUpstreamBadges);
@@ -219,6 +246,7 @@ async function openRepo(id, sessionId) {
   const result = await api(`/api/repo?id=${encodeURIComponent(id)}${sessionId ? `&session=${encodeURIComponent(sessionId)}` : ''}`);
   if(opening!==repoOpenVersion || chatController)return;
   active = result.repo; files = result.files; history = result.history; currentSession=result.session; sessions=result.sessions;
+  renderUpdateNote(result.updateNote);
   $('session-search').value=''; renderSessions();
   showView('project');
   $('breadcrumb').textContent = active.id; $('project-name').textContent = active.name; $('project-description').textContent = active.description;

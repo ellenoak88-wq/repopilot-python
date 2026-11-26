@@ -86,7 +86,12 @@
             </div>
             <button id="stop-button" class="secondary hidden" type="button">停止 ■</button>
             <button id="send-button" class="primary" type="submit">发送 ↑</button>
-          </div></form></section><aside class="evidence-panel"><section class="repository-browser" aria-label="仓库导航与搜索">
+          </div></form>
+          <section id="update-note" class="update-note hidden" aria-label="项目更新">
+            <div class="update-note-title"><strong id="update-note-title">项目更新</strong><button id="update-note-dismiss" type="button" aria-label="删除本会话的更新简介" title="删除本会话的更新简介">×</button></div>
+            <p id="update-note-summary"></p>
+            <div class="update-note-actions"><a id="update-note-diff" target="_blank" rel="noopener noreferrer">查看差异 ↗</a><button id="update-note-sync" type="button">同步源码</button></div>
+          </section></section><aside class="evidence-panel"><section class="repository-browser" aria-label="仓库导航与搜索">
   <div class="explorer-tabs" role="tablist" aria-label="仓库浏览方式">
     <button id="explorer-tab-files" type="button" role="tab" aria-selected="true" aria-controls="explorer-panel-files">项目文件 <span id="file-count"></span></button>
     <button id="explorer-tab-search" type="button" role="tab" aria-selected="false" aria-controls="explorer-panel-search" tabindex="-1">代码搜索</button>

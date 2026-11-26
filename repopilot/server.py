@@ -17,6 +17,7 @@ from .agent import ask_agent
 from .checklist import ChecklistConflict, ChecklistService
 from .feed_cache import FeedCache
 from .upstream import add_upstream_status
+from .update_note import dismiss, session_note
 from .session_updates import SessionUpdates
 from .discovery import DiscoveryService, DiscoveryUnavailable
 from .embeddings import make_embedder
@@ -432,7 +433,14 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
             auto_wiki.request(repo)
             return {"repo": repo, "session": session, "sessions": store.sessions(repo["id"]),
                     "files": [{"path": f["path"], "lines": len(f["content"].split("\n"))} for f in store.files(repo["id"])],
+                    "updateNote": session_note(store, repo, session["id"]),
                     "history": store.history(repo["id"], session["id"])}
+        if path == "/api/session/update-note":
+            repo = get_repo(q.get("repo"))
+            sid = q.get("session", "")
+            if not store.get_session(repo["id"], sid):
+                raise ApiError(404, "会话不存在或不属于当前仓库。")
+            return {"note": session_note(store, repo, sid)}
         if path == "/api/sessions/updates":
             repo_id = q.get("repo", "")
             sid = q.get("session", "")
@@ -527,6 +535,13 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
                 return await handle_get(request, path)
             else:
                 body = await body_json(request)
+                if path == "/api/session/update-note/dismiss":
+                    repo = get_repo(body.get("repo"))
+                    sid = body.get("session")
+                    if not isinstance(sid, str) or not store.get_session(repo["id"], sid):
+                        raise ApiError(404, "会话不存在或不属于当前仓库。")
+                    dismiss(store, repo, sid, body.get("base"), body.get("head"))
+                    return {"ok": True}
                 if path == "/api/evaluation/run":
                     repo = get_repo(body.get("repo"))
                     if not evaluation.supports(repo):
