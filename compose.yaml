@@ -10,6 +10,54 @@ services:
       interval: 10s
       timeout: 2s
       retries: 3
+  celery-redis:
+    image: redis:7.4-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory-policy", "noeviction"]
+    volumes:
+      - celery-queue:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+  worker:
+    image: repopilot-python:local
+    restart: unless-stopped
+    init: true
+    command: ["celery", "-A", "repopilot.scheduled:app", "worker", "--loglevel=INFO", "--concurrency=1"]
+    environment:
+      CELERY_BROKER_URL: redis://celery-redis:6379/0
+      DISCOVERY_REDIS_URL: "${DISCOVERY_REDIS_URL-redis://redis:6379/0}"
+      PGHOST: db
+      PGUSER: repopilot
+      PGDATABASE: repopilot
+      PGPASSWORD: "${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}"
+      GITHUB_TOKEN: "${GITHUB_TOKEN:-}"
+      HTTP_PROXY: "${DOCKER_HTTP_PROXY:-}"
+      HTTPS_PROXY: "${DOCKER_HTTPS_PROXY:-}"
+      NO_PROXY: "localhost,127.0.0.1,redis,celery-redis,db"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      celery-redis: {condition: service_healthy}
+      app: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD-SHELL", "celery -A repopilot.scheduled:app inspect ping -d celery@$$HOSTNAME --timeout=5 | grep -q pong"]
+      interval: 60s
+      timeout: 12s
+      retries: 3
+  beat:
+    image: repopilot-python:local
+    restart: unless-stopped
+    command: ["celery", "-A", "repopilot.scheduled:app", "beat", "--loglevel=INFO", "--schedule=/app/data/beat-schedule"]
+    environment:
+      CELERY_BROKER_URL: redis://celery-redis:6379/0
+    volumes:
+      - beat-state:/app/data
+    depends_on:
+      celery-redis: {condition: service_healthy}
+    healthcheck: {disable: true}
   db:
     image: public.ecr.aws/docker/library/postgres:17-bookworm@sha256:837bed18782820fe967067cb5328b02b0d9992c1be9a37ee0c9c492cfc03af3b
     restart: unless-stopped
@@ -75,4 +123,6 @@ services:
     cap_drop:
       - ALL
 volumes:
+  celery-queue:
+  beat-state:
   pgdata:

@@ -1,0 +1,66 @@
+"""Celery jobs for feed snapshots and read-only repository checks."""
+import asyncio
+import json
+import os
+from contextlib import closing
+
+from celery import Celery
+from celery.schedules import crontab
+
+from .discovery import DiscoveryService, DiscoveryUnavailable, LANGUAGES
+from .feed_cache import FeedCache
+from .store import Store
+from .upstream import check_upstream
+
+
+app = Celery("repopilot", broker=os.getenv("CELERY_BROKER_URL", "redis://celery-redis:6379/0"))
+app.conf.update(timezone="Asia/Shanghai", task_ignore_result=True, worker_prefetch_multiplier=1,
+                task_serializer="json", accept_content=["json"], beat_schedule={
+    "hourly-trending": {"task": "repopilot.trending", "schedule": crontab(minute=0)},
+    "repository-heads": {"task": "repopilot.check_all", "schedule": crontab(minute=5, hour="*/2")},
+})
+
+
+@app.task(name="repopilot.trending")
+def enqueue_trending():
+    with closing(Store(upgrade_existing=False)) as store:
+        DiscoveryService(store)
+        languages = {""}
+        for key, in store.db.execute("SELECT key FROM discovery_cache"):
+            source, language, since, _ = json.loads(key)
+            if source == "trending" and since == "daily" and language in LANGUAGES:
+                languages.add(language)
+        for language in sorted(languages):
+            app.send_task("repopilot.refresh_trending", args=[language], expires=3500)
+
+
+@app.task(name="repopilot.refresh_trending", autoretry_for=(RuntimeError, DiscoveryUnavailable), retry_backoff=60,
+          retry_kwargs={"max_retries": 2})
+def refresh_trending(language):
+    async def refresh():
+        url = os.getenv("DISCOVERY_REDIS_URL")
+        cache = FeedCache(url) if url else None
+        try:
+            with closing(Store(upgrade_existing=False)) as store:
+                result = await DiscoveryService(store, cache=cache).get(language=language, refresh=True)
+                if result["stale"]:
+                    raise RuntimeError(result["warning"])
+                return len(result["items"])
+        finally:
+            if cache:
+                await cache.close()
+    return asyncio.run(refresh())
+
+
+@app.task(name="repopilot.check_all")
+def enqueue_checks():
+    with closing(Store(upgrade_existing=False)) as store:
+        for repo in store.list():
+            if not repo.get("demo"):
+                app.send_task("repopilot.check_repository", args=[repo["id"]], expires=7000)
+
+
+@app.task(name="repopilot.check_repository", rate_limit="20/m")
+def check_repository(repo_id):
+    with closing(Store(upgrade_existing=False)) as store:
+        return asyncio.run(check_upstream(store, repo_id))
