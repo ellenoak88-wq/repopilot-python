@@ -28,6 +28,8 @@ services:
     command: ["celery", "-A", "repopilot.scheduled:app", "worker", "--loglevel=INFO", "--concurrency=1"]
     environment:
       CELERY_BROKER_URL: redis://celery-redis:6379/0
+      OPENAI_API_KEY: "${OPENAI_API_KEY:-}"
+      LLM_BASE_URL: "${LLM_BASE_URL:-https://api.openai.com/v1}"
       DISCOVERY_REDIS_URL: "${DISCOVERY_REDIS_URL-redis://redis:6379/0}"
       PGHOST: db
       PGUSER: repopilot

@@ -11,6 +11,7 @@ from .discovery import DiscoveryService, DiscoveryUnavailable, LANGUAGES
 from .feed_cache import FeedCache
 from .store import Store
 from .upstream import check_upstream
+from .update_note import generate_note
 
 
 app = Celery("repopilot", broker=os.getenv("CELERY_BROKER_URL", "redis://celery-redis:6379/0"))
@@ -63,4 +64,13 @@ def enqueue_checks():
 @app.task(name="repopilot.check_repository", rate_limit="20/m")
 def check_repository(repo_id):
     with closing(Store(upgrade_existing=False)) as store:
-        return asyncio.run(check_upstream(store, repo_id))
+        result = asyncio.run(check_upstream(store, repo_id))
+        if result == "updated":
+            app.send_task("repopilot.update_note", args=[repo_id], expires=7000)
+        return result
+
+
+@app.task(name="repopilot.update_note")
+def build_update_note(repo_id):
+    with closing(Store(upgrade_existing=False)) as store:
+        asyncio.run(generate_note(store, repo_id))

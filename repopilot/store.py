@@ -52,6 +52,13 @@ class Store:
             CREATE TABLE IF NOT EXISTS chats (id {chat_key}, repo TEXT, payload TEXT, session_id TEXT);
             CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, repo TEXT NOT NULL,
                 title TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, pinned INTEGER NOT NULL DEFAULT 0{self.order_column});
+            CREATE TABLE IF NOT EXISTS update_notes (
+                repo TEXT REFERENCES repositories(id) ON DELETE CASCADE, base TEXT, head TEXT,
+                summary TEXT, ahead INTEGER, claim TEXT NOT NULL, started DOUBLE PRECISION NOT NULL,
+                PRIMARY KEY(repo,base,head));
+            CREATE TABLE IF NOT EXISTS update_dismissals (
+                session_id TEXT REFERENCES sessions(id) ON DELETE CASCADE, base TEXT, head TEXT,
+                PRIMARY KEY(session_id,base,head));
         """)
         if self.postgres:
             self.db.execute("ALTER TABLE sessions ADD COLUMN IF NOT EXISTS history_revision BIGINT NOT NULL DEFAULT 0")
@@ -197,6 +204,7 @@ class Store:
     def delete_session(self, repo, session_id):
         with self.db:
             self.db.execute("DELETE FROM chats WHERE repo=? AND session_id=?", (repo, session_id))
+            self.db.execute("DELETE FROM update_dismissals WHERE session_id=? AND session_id IN (SELECT id FROM sessions WHERE repo=?)", (session_id, repo))
             self.db.execute("DELETE FROM sessions WHERE repo=? AND id=?", (repo, session_id))
             self.default_session(repo)
 
