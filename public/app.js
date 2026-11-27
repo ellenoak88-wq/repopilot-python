@@ -299,16 +299,11 @@ async function sessionAction(action,session) {
 }
 $('regenerate-button').onclick=()=>{const latest=history.at(-1);if(latest)submitQuestion(latest.question,latest.id);};
 function showView(view) {
-  ['welcome', 'project', 'discover'].forEach(id => $(id).classList.toggle('hidden', id !== view));
+  ['welcome', 'project'].forEach(id => $(id).classList.toggle('hidden', id !== view));
   $('new-repo').classList.toggle('active', view === 'welcome');
-  $('discover-nav').classList.toggle('active', view === 'discover');
+  if (view === 'welcome') discovery.show();
 }
 $('new-repo').onclick = () => { if (busy) return; showView('welcome'); $('breadcrumb').textContent = '仓库探索'; $('repo-url').focus(); };
-$('discover-nav').onclick = () => { if (busy) return; showView('discover'); $('breadcrumb').textContent = '发现项目'; discovery.show(); };
-$('demo-button').onclick = async () => {
-  if (busy) return; setBusy(true);
-  try { const repo = await api('/api/demo', {}); setBusy(false); await openRepo(repo.id); } catch (e) { toast(e.message); } finally { setBusy(false); }
-};
 const repoInput = $('repo-url'), searchStatus = $('repo-search-status'), searchResults = $('repo-search-results');
 let searchVersion = 0;
 function resetRepoSearch() {
@@ -531,14 +526,9 @@ document.addEventListener('keydown', event => {
   }
 });
 async function init() {
+  discovery.show();
   try {
     const status = await api('/api/status'); modelConfigured = status.modelConfigured;
-    const limits = status.importLimits;
-    if (limits) {
-      const caption = `最多 ${limits.maxFiles.toLocaleString('zh-CN')} 个文本文件 · 总量 ${limits.maxTotalBytes / 1000000} MB`;
-      $('import-limits').textContent = caption;
-      $('discover-import-limits').textContent = `导入${caption}`;
-    }
     modelCatalog = status.models;
     let savedModel, savedEffort;
     try { savedModel = localStorage.getItem('repopilot-model'); savedEffort = localStorage.getItem('repopilot-effort'); } catch {}

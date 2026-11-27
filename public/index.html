@@ -6,26 +6,21 @@
     <a class="brand" href="/" aria-label="RepoPilot 首页">RepoPilot</a>
     <nav class="sidebar-nav" aria-label="工作区导航">
       <button id="new-repo" class="nav active" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13 5H6a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-7M11 14l-1 3 3-1 8-8-2-2z"/></svg>仓库探索</button>
-      <button id="discover-nav" class="nav" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m16 8-2.5 5.5L8 16l2.5-5.5z"/></svg>发现项目</button>
     </nav>
     <div class="section-tools"><h2>项目</h2><button id="manage-sections" type="button">管理分区</button></div>
     <div id="repo-list" class="repo-list" aria-label="项目分区列表"></div>
   </aside>
   <main>
     <header><div><span class="muted">工作区</span><span class="slash">/</span><span id="breadcrumb">仓库探索</span></div><span id="model-status" class="pill">正在连接…</span></header>
-    <section id="welcome" class="welcome">
-      <div class="eyebrow"><span></span> YOUR NEXT OPEN-SOURCE CONTRIBUTION STARTS HERE</div>
-      <h1>读懂一个项目，<br>从第一个问题开始<span class="accent">。</span></h1>
-      <p class="subtitle">导入 GitHub 仓库，让代码与文档成为你的向导。<br>了解架构、找到入口，让每一步探索都有据可循。</p>
-      <form id="import-form" class="import-box"><label for="repo-url">公开 GitHub 仓库</label><div class="import-row"><span class="git-icon">⑂</span><input id="repo-url" placeholder="项目名、owner/repo 或 GitHub 链接" autocomplete="off" required aria-label="GitHub 项目名或仓库地址"><button id="import-button" class="primary" type="submit">搜索仓库</button></div><div class="import-foot"><span>README · 源码 · 配置 · 文档</span><span id="import-limits">正在读取导入上限…</span></div></form>
-      <div id="repo-search-status" role="status"></div><ul id="repo-search-results" aria-label="按 Star 数排序的仓库"></ul>
-      <div class="demo-row">先体验一下？<button id="demo-button" class="text-button">打开内置示例项目 <span>→</span></button><a href="/replays.html" class="text-button">真实案例回放 →</a><span class="muted">无需 API Key</span></div>
-      <div class="feature-grid"><article><span class="feature-number">01 / DISCOVER</span><h3>找到代码入口</h3><p>梳理目录与关键文件，建立你的第一张项目地图。</p></article><article><span class="feature-number">02 / UNDERSTAND</span><h3>带着依据回答</h3><p>检索代码与文档，答案可追溯到具体文件和行号。</p></article><article><span class="feature-number">03 / CONTRIBUTE</span><h3>迈出贡献第一步</h3><p>生成阅读顺序与上手路线，把理解变成下一步行动。</p></article></div>
-    </section>
-    <section id="discover" class="discover hidden" aria-labelledby="discover-title">
-      <div class="eyebrow">DISCOVER YOUR NEXT PROJECT</div>
-      <h1 id="discover-title">发现值得探索的项目<span class="accent">。</span></h1>
-      <p class="subtitle">从 GitHub 趋势与热门项目出发，找到兴趣，再读懂源码。</p>
+    <section id="welcome" class="explore-home" aria-labelledby="explore-title">
+      <h1 id="explore-title">仓库探索</h1>
+      <form id="import-form" class="explore-search">
+        <label class="sr-only" for="repo-url">搜索或导入公开 GitHub 仓库</label>
+        <div class="import-row"><input id="repo-url" placeholder="输入项目名、owner/repo 或 GitHub 链接" autocomplete="off" required><button id="import-button" class="primary" type="submit">搜索仓库</button></div>
+      </form>
+      <div id="repo-search-status" role="status"></div><ul id="repo-search-results" aria-label="搜索结果"></ul>
+      <section id="discover" aria-labelledby="discover-title">
+        <h2 id="discover-title">推荐项目</h2>
       <div class="discover-toolbar">
         <label>推荐来源<select id="discover-source"><option value="trending">GitHub Trending</option><option value="popular">热门项目 · Star 排行</option></select></label>
         <label>编程语言<select id="discover-language"><option value="">全部语言</option><option>Python</option><option>JavaScript</option><option>TypeScript</option><option>Go</option><option>Rust</option><option>Java</option><option>C++</option><option>C#</option><option>Ruby</option></select></label>
@@ -33,15 +28,14 @@
         <label id="discover-topic-field" class="hidden">项目主题<select id="discover-topic"><option value="">全部主题</option><option value="artificial-intelligence">人工智能</option><option value="rag">RAG</option><option value="llm">大语言模型</option><option value="developer-tools">开发工具</option><option value="web-framework">Web 框架</option></select></label>
         <button id="discover-refresh" class="primary" type="button">刷新推荐</button>
       </div>
-      <p id="discover-rule" class="discover-note"></p>
-      <div class="discover-meta"><p id="discover-status" role="status" aria-live="polite"></p><a id="discover-source-link" class="hidden" target="_blank" rel="noopener noreferrer">查看数据来源 ↗</a></div>
+      <div class="discover-meta"><p id="discover-status" role="status" aria-live="polite"></p><a id="discover-source-link" class="hidden" target="_blank" rel="noopener noreferrer">查看原榜单 ↗</a></div>
       <p id="discover-warning" class="discover-warning hidden" role="status"></p>
       <div id="discover-cards" class="discover-grid" aria-label="推荐项目"></div>
-      <p class="discover-note">数据缓存 1 小时，手动刷新间隔至少 1 分钟。<span id="discover-import-limits">导入按配置限制文件数量和文本总量</span>；已导入项目会直接打开，保留对话与上手进度。</p>
+      </section>
     </section>
 
     <section id="project" class="project hidden">
-      <div class="project-heading"><div><div class="eyebrow">REPOSITORY EXPLORER</div><h1 id="project-name"></h1><p id="project-description"></p></div><button id="sync-button" class="secondary" type="button">同步仓库 ↻</button><button id="export-button" class="secondary">导出笔记 ↓</button></div>
+      <div class="project-heading"><div><h1 id="project-name"></h1><p id="project-description"></p></div><button id="sync-button" class="secondary" type="button">同步仓库 ↻</button><button id="export-button" class="secondary">导出笔记 ↓</button></div>
       <label class="project-section-field">所属分区<select id="project-section" aria-label="当前项目所属分区"><option value="">未分区</option></select></label>
 
       <div id="project-stats" class="stats"></div>
@@ -63,7 +57,7 @@
       </section>
 
 <details id="checklist-panel" class="checklist-panel">
-  <summary class="checklist-heading"><strong>项目上手清单</strong><span id="checklist-summary">生成路线，记录进度</span></summary>
+  <summary class="checklist-heading"><strong>项目上手清单</strong><span id="checklist-summary"></span></summary>
   <div class="checklist-content">
     <div class="checklist-toolbar"><div><p id="checklist-progress-label"></p><progress id="checklist-progress" max="1" value="0" aria-label="上手任务完成进度"></progress></div><div class="checklist-actions"><button id="checklist-generate" class="primary" type="button" disabled>生成上手清单</button><button id="checklist-refresh" class="secondary" type="button">刷新清单</button><button id="checklist-export" class="secondary" type="button" disabled>导出清单 ↓</button></div></div>
     <p id="checklist-meta" class="checklist-meta"></p><p id="checklist-warning" class="checklist-warning hidden"></p><p id="checklist-status" class="checklist-status" role="status"></p>
@@ -71,7 +65,7 @@
   </div>
 </details>
 
-      <div class="explorer-grid"><section class="conversation"><div class="panel-title">问问这个项目 <span>基于当前索引</span></div><div class="session-bar"><div><strong id="session-title">默认会话</strong><small id="session-count"></small></div><div class="session-actions"><button type="button" id="new-session" class="secondary">＋ 新会话</button></div><input id="session-search" aria-label="搜索会话" placeholder="搜索会话名称或对话内容…"><div id="session-list" class="session-list" role="list" aria-label="会话列表"></div></div><div id="prompts" class="prompts"><button data-question="请根据仓库文档生成项目上手路线：项目用途、安装启动方式、入口文件、推荐阅读顺序和第一次贡献建议。">✧ 生成上手路线</button><button data-question="项目的主要架构与入口文件是什么？请引用源码。">⌘ 理解项目架构</button><button data-question="如何运行测试并开始贡献？请给出文档依据。">↗ 开始第一次贡献</button></div><button type="button" id="regenerate-button" class="secondary regenerate">↻ 重新生成上一条</button><div id="messages" class="messages" aria-live="polite"></div><form id="chat-form" class="composer"><label for="question" class="sr-only">关于仓库的问题</label><textarea id="question" rows="2" maxlength="2000" placeholder="例如：一个请求从入口到数据层，经过哪些文件？" required></textarea>
+      <div class="explorer-grid"><section class="conversation"><div class="panel-title">项目问答</div><div class="session-bar"><div><strong id="session-title">默认会话</strong><small id="session-count"></small></div><div class="session-actions"><button type="button" id="new-session" class="secondary">＋ 新会话</button></div><input id="session-search" aria-label="搜索会话" placeholder="搜索会话名称或对话内容…"><div id="session-list" class="session-list" role="list" aria-label="会话列表"></div></div><div id="prompts" class="prompts"><button data-question="请根据仓库文档生成项目上手路线：项目用途、安装启动方式、入口文件、推荐阅读顺序和第一次贡献建议。">✧ 生成上手路线</button><button data-question="项目的主要架构与入口文件是什么？请引用源码。">⌘ 理解项目架构</button><button data-question="如何运行测试并开始贡献？请给出文档依据。">↗ 开始第一次贡献</button></div><button type="button" id="regenerate-button" class="secondary regenerate">↻ 重新生成上一条</button><div id="messages" class="messages" aria-live="polite"></div><form id="chat-form" class="composer"><label for="question" class="sr-only">关于仓库的问题</label><textarea id="question" rows="2" maxlength="2000" placeholder="例如：一个请求从入口到数据层，经过哪些文件？" required></textarea>
           <div class="composer-toolbar">
             <button id="wiki-open" type="button" class="secondary">项目 Wiki</button>
             <button id="model-toggle" class="model-toggle" type="button" aria-expanded="false" aria-controls="model-panel" aria-label="选择模型与推理等级">

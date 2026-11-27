@@ -23,20 +23,21 @@ export function createDiscovery(onImport) {
   function renderCards() {
     $('discover-cards').replaceChildren(...(data?.items || []).map(item => {
       const card = node('article', 'discover-card');
-      const reason = data.source === 'trending' ? `TRENDING · #${item.rank}` : `热门项目 · #${item.rank}`;
-      card.append(node('div', 'discover-rank', reason), node('h2', '', item.id), node('p', 'discover-description', item.description || '该仓库暂未提供简介。'));
+      const reason = `#${item.rank}`;
+      card.append(node('div', 'discover-rank', reason), node('h3', '', item.id));
+      if (item.description) card.append(node('p', 'discover-description', item.description));
       const stats = node('div', 'discover-stats');
       [item.language || '未标注语言', `★ ${count(item.stars)}`, `⑂ ${count(item.forks)}`].forEach(text => stats.append(node('span', '', text)));
       card.append(stats);
-      if (data.source === 'trending') {
+      if (data.source === 'trending' && item.periodStars !== null) {
         const period = {daily: '今日', weekly: '本周', monthly: '本月'}[data.since];
-        card.append(node('p', 'discover-growth', item.periodStars === null ? '榜单未提供新增 Star 数' : `${period}新增 ${count(item.periodStars)} Star`));
+        card.append(node('p', 'discover-growth', `${period}新增 ${count(item.periodStars)} Star`));
       }
       const actions = node('div', 'discover-actions');
       const link = node('a', '', '在 GitHub 查看 ↗');
       link.href = item.url; link.target = '_blank'; link.rel = 'noopener noreferrer';
       const existing = imported.get(item.id.toLowerCase()) || item.importedId;
-      const button = node('button', existing ? 'secondary' : 'primary', existing ? '已导入 · 打开' : '导入并探索');
+      const button = node('button', existing ? 'secondary' : 'primary', existing ? '打开项目' : '导入项目');
       button.type = 'button'; button.setAttribute('aria-label', `${existing ? '打开' : '导入'} ${item.id}`);
       button.onclick = () => { if (!busy && !loading) onImport(item.url); };
       actions.append(link, button); card.append(actions); return card;
@@ -53,9 +54,6 @@ export function createDiscovery(onImport) {
     loading = true; data = null; renderCards();
     $('discover-status').textContent = '正在读取 GitHub 项目…';
     $('discover-warning').classList.add('hidden'); $('discover-source-link').classList.add('hidden');
-    $('discover-rule').textContent = source === 'trending'
-      ? '按 GitHub Trending 原榜单排序，可查看每日、每周或每月趋势。'
-      : '公开、非归档、非 Fork，至少 1,000 Star，近 180 天有推送；按 Star 总数降序展示前 30 个。';
     try {
       const response = await fetch(`/api/discover?${params}`, {signal: controller.signal});
       const result = await response.json();
@@ -63,7 +61,7 @@ export function createDiscovery(onImport) {
       if (revision !== version) return;
       data = result;
       const time = new Date(data.fetchedAt).toLocaleString('zh-CN', {hour12: false});
-      $('discover-status').textContent = `${data.items.length ? `${data.items.length} 个项目` : '此筛选条件暂无项目'} · ${data.stale ? '历史缓存' : data.cached ? '缓存结果' : '已更新'} · 数据时间 ${time}`;
+      $('discover-status').textContent = `${data.items.length ? `${data.items.length} 个项目` : '此筛选条件暂无项目'} · 更新于 ${time}`;
       const warnings = [data.stale ? '更新未完成，当前显示上次成功获取的数据。' : '', data.warning, data.partial ? 'GitHub 搜索未返回完整结果，可稍后刷新。' : ''].filter(Boolean);
       $('discover-warning').textContent = warnings.join(' ');
       $('discover-warning').classList.toggle('hidden', !warnings.length);
@@ -77,7 +75,7 @@ export function createDiscovery(onImport) {
     }
   }
   setInterval(() => {
-    if (!document.hidden && !$('discover').classList.contains('hidden') && !busy && !loading &&
+    if (!document.hidden && !$('welcome').classList.contains('hidden') && !busy && !loading &&
         data && Date.now() - Date.parse(data.fetchedAt) >= 3600_000) load();
   }, 60_000);
   controls.forEach(id => $(id).onchange = () => load());
