@@ -6,7 +6,8 @@ import pytest
 
 from repopilot.discovery import DiscoveryService, DiscoveryUnavailable, parse_trending
 from repopilot.checklist import ChecklistService
-from repopilot.server import DEMO, create_app
+from conftest import DEMO
+from repopilot.server import create_app
 from repopilot.store import Store
 
 ARTICLE = '''<article class="Box-row"><h2><a href="/demo/fieldnotes"><span>demo /</span>fieldnotes</a></h2>

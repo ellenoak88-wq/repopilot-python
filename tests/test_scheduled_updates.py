@@ -1,7 +1,7 @@
 import httpx
 import pytest
 
-from repopilot.server import DEMO
+from conftest import DEMO
 from repopilot.store import Store
 from repopilot.upstream import add_upstream_status, check_upstream
 

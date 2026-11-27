@@ -35,8 +35,7 @@ from .auto_wiki import AutoWiki
 from .wiki_author import write_articles
 
 ROOT = Path(__file__).resolve().parent.parent
-DEMO = json.loads((Path(__file__).parent / "demo.json").read_text(encoding="utf-8"))
-ASSETS = {"/": "index.html", **{f"/{name}": name for name in ("replays.html", "replays.css", "loopforge-license.txt", "app.js", "style.css", "render.js", "sse.js", "reader.js", "model-order.js", "explorer.js", "checklist.js", "discovery.js", "retrieval.js", "wiki.js", "sections.js", "session-list.js", "session-sync.js", "sidebar.js", "vendor/marked.js", "vendor/purify.js")}}
+ASSETS = {"/": "index.html", **{f"/{name}": name for name in ("app.js", "style.css", "render.js", "sse.js", "reader.js", "model-order.js", "explorer.js", "checklist.js", "discovery.js", "retrieval.js", "wiki.js", "sections.js", "session-list.js", "session-sync.js", "sidebar.js", "vendor/marked.js", "vendor/purify.js")}}
 SECURITY_HEADERS = {
     "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer", "Cache-Control": "no-store",
     "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
@@ -577,11 +576,6 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
                     return checklists.update(repo, body)
                 if path in ("/api/sessions/create", "/api/sessions/rename", "/api/sessions/delete", "/api/sessions/pin"):
                     return update_session(path, body)
-                if path == "/api/demo":
-                    idle()
-                    repo = store.get(DEMO["meta"]["id"]) or store.save_repository(DEMO["meta"], DEMO["files"])
-                    auto_wiki.request(repo)
-                    return repo
                 if path in ("/api/import", "/api/repo/sync"):
                     idle()
                     if path.endswith("/sync"):

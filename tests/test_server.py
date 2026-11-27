@@ -4,7 +4,8 @@ import json
 import httpx
 import pytest
 
-from repopilot.server import DEMO, create_app
+from conftest import DEMO
+from repopilot.server import create_app
 from repopilot.store import Store
 
 BASE = "http://127.0.0.1:3211"
@@ -47,11 +48,11 @@ async def test_api_reader_sessions_and_stream(store, offline_agent):
 async def test_validation_and_security(store):
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=create_app(store=store, port=3211)), base_url=BASE) as c:
         assert (await c.get("/api/repos", headers={"Host": "evil.test"})).status_code == 403
-        assert (await c.post("/api/demo", json={}, headers={"Origin": "https://evil.test"})).status_code == 403
-        assert (await c.post("/api/demo", content="{}")).status_code == 415
-        assert (await c.post("/api/demo", json=[])).status_code == 400
-        assert (await c.post("/api/demo", content="{", headers={"content-type": "application/json"})).status_code == 400
-        assert (await c.post("/api/demo", json={"x": "a" * 20001})).status_code == 413
+        assert (await c.post("/api/import", json={}, headers={"Origin": "https://evil.test"})).status_code == 403
+        assert (await c.post("/api/import", content="{}")).status_code == 415
+        assert (await c.post("/api/import", json=[])).status_code == 400
+        assert (await c.post("/api/import", content="{", headers={"content-type": "application/json"})).status_code == 400
+        assert (await c.post("/api/import", json={"x": "a" * 20001})).status_code == 413
         for field in [{"question": ""}, {"sessionId": []}, {"model": []}, {"effort": {}}, {"regenerateId": True}, {"mode": "extractive"}]:
             result = await c.post("/api/chat", json={"repo": REPO, "question": "test", **field})
             assert result.status_code in (400, 404), result.text
@@ -67,7 +68,7 @@ async def test_import_job_and_busy_lock(store):
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=BASE) as c:
         response = await c.post("/api/import", json={"url": "acme/repo"})
         assert response.status_code == 202
-        assert (await c.post("/api/demo", json={})).status_code == 409
+        assert (await c.post("/api/import", json={})).status_code == 409
         gate.set()
         for _ in range(20):
             job = (await c.get(f"/api/jobs/{response.json()['id']}")).json()
@@ -89,7 +90,7 @@ async def test_stream_error_is_not_saved_and_releases_lock(store):
         events = [json.loads(s[6:]) for s in response.text.split("\n\n") if s.startswith("data: ")]
         assert events[-1] == {"type": "error", "error": "upstream failed"}
         assert store.history(REPO) == []
-        assert (await c.post("/api/demo", json={})).status_code == 200
+        assert (await c.post("/api/repos/pin", json={"repo": REPO, "pinned": True})).status_code == 200
 
 
 @pytest.mark.parametrize("streaming", [True, False])

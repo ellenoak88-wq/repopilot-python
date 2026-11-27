@@ -5,7 +5,8 @@ import httpx
 
 from repopilot.agent import ask_agent
 from repopilot.conversation import continuation_state, followup_search_hint, next_state
-from repopilot.server import DEMO, create_app
+from conftest import DEMO
+from repopilot.server import create_app
 from repopilot.store import Store
 
 

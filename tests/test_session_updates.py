@@ -4,7 +4,8 @@ import os
 import httpx
 import pytest
 
-from repopilot.server import DEMO, create_app
+from conftest import DEMO
+from repopilot.server import create_app
 from repopilot.session_updates import SessionUpdates
 from repopilot.store import Store
 

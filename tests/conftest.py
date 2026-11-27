@@ -1,7 +1,12 @@
+import json
+from pathlib import Path
+
 import httpx
 import pytest
 
 from repopilot.agent import ask_agent
+
+DEMO = json.loads(Path(__file__).with_name("demo.json").read_text(encoding="utf8"))
 
 
 @pytest.fixture(autouse=True)

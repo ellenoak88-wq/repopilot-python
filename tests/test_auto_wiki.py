@@ -5,7 +5,8 @@ import httpx
 import pytest
 
 from repopilot.auto_wiki import AutoWiki
-from repopilot.server import create_app, DEMO
+from conftest import DEMO
+from repopilot.server import create_app
 from repopilot.store import Store
 from repopilot.wiki_author import normalize_article, write_articles
 

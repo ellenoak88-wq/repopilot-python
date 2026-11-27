@@ -23,7 +23,7 @@ def test_definition_can_overtake_mentions_and_keep_provenance():
 
 
 async def test_demo_fallback_finds_validation_and_storage_and_honors_path(tmp_path):
-    demo = json.loads((Path(__file__).parents[1] / "repopilot/demo.json").read_text(encoding="utf-8"))
+    demo = json.loads((Path(__file__).with_name("demo.json")).read_text(encoding="utf-8"))
     store = Store(":memory:")
     try:
         repo = store.save_repository(demo["meta"], demo["files"])

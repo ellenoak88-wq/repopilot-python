@@ -16,7 +16,8 @@ import pytest
 from repopilot.database import Postgres
 from repopilot.discovery import TTL, DiscoveryService
 from repopilot.feed_cache import FeedCache
-from repopilot.server import DEMO, create_app
+from conftest import DEMO
+from repopilot.server import create_app
 from repopilot.store import Store
 from test_postgres import pg as pg
 

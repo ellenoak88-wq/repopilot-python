@@ -2,7 +2,8 @@ import httpx
 import pytest
 
 from repopilot.checklist import ChecklistConflict, ChecklistService, build_tasks
-from repopilot.server import DEMO, create_app
+from conftest import DEMO
+from repopilot.server import create_app
 from repopilot.store import Store
 
 
