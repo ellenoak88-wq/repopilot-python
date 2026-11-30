@@ -5,6 +5,7 @@ export function checklistMarkdown(data) {
   const lines = [`# ${escapeMarkdown(plan.repo)} · 项目上手清单`, '', `Commit: ${escapeMarkdown(plan.sha)}`, '',
     `手动完成：${plan.tasks.filter(t => t.completed).length}/${plan.tasks.length}。${data.stale ? '此清单对应旧索引，请重新核对依据。' : ''}`, '',
     '任务由已索引文件中的证据生成；勾选表示手动记录，不代表系统执行或验证了命令。', ''];
+  if (plan.introduction) lines.push(plan.introduction, '');
   for (const stage of data.stages) {
     lines.push(`## ${stage.title}`, '');
     for (const task of plan.tasks.filter(t => t.stage === stage.id)) {
@@ -59,12 +60,13 @@ export function createChecklist(openFile) {
     const completed = plan?.tasks.filter(t => t.completed).length || 0;
     $('checklist-summary').textContent = plan ? `${completed}/${plan.tasks.length} 已完成${data.stale ? ' · 索引已变化' : ''}` : '生成路线，记录进度';
     $('checklist-progress').max = plan?.tasks.length || 1; $('checklist-progress').value = completed;
-    $('checklist-progress-label').textContent = plan ? `${completed}/${plan.tasks.length} 项任务完成 · 手动记录` : '根据当前仓库证据生成，不调用模型';
+    $('checklist-progress-label').textContent = plan ? `${completed}/${plan.tasks.length} 项任务完成 · 手动记录` : '根据当前仓库证据生成';
     $('checklist-warning').classList.toggle('hidden', !data?.stale);
     $('checklist-warning').textContent = data?.stale ? '仓库索引已变化。旧清单仍保留，但进度记录和源码跳转已暂停；重新生成后会使用新索引并重置旧进度。' : '';
     $('checklist-meta').textContent = plan ? `${plan.fileCount} 个已索引文件 · ${plan.partial ? '部分索引 · ' : ''}commit ${plan.sha.slice(0, 10)} · 更新于 ${new Date(plan.updatedAt).toLocaleString('zh-CN')}` : '每项任务都有文件与行号依据；尚无依据的环节会标记为待确认。';
     const content = $('checklist-tasks'); content.replaceChildren();
     if (!plan) { content.append(make('p', 'checklist-empty', loaded ? '点击“生成上手清单”，整理阅读、环境、测试和贡献步骤。' : '正在读取清单…')); return; }
+    if (plan.introduction) content.append(make('p', 'checklist-introduction', plan.introduction));
     for (const stage of data.stages) {
       const section = make('section', 'checklist-stage'); section.append(make('h3', '', stage.title));
       for (const task of plan.tasks.filter(t => t.stage === stage.id)) {
@@ -135,10 +137,37 @@ export function createChecklist(openFile) {
     }
   }
 
-  $('checklist-generate').onclick = () => {
+  const choice = $('checklist-choice');
+  function offerChoice() {
+    $('checklist-config-help').hidden = true;
+    $('checklist-config-status').textContent = '';
+    $('checklist-configure').textContent = '配置模型';
+    if (!choice.open) choice.showModal();
+  }
+  $('checklist-local').onclick = () => {
+    choice.close();
+    mutate('/api/checklist/generate', {generation:'local'});
+  };
+  $('checklist-configure').onclick = async () => {
+    if ($('checklist-config-help').hidden) {
+      $('checklist-config-help').hidden = false;
+      $('checklist-configure').textContent = '检查配置并生成';
+      return;
+    }
+    try {
+      const status = await request('/api/status');
+      if (!status.modelConfigured) throw Error('尚未检测到模型配置，请核对配置并重启服务。');
+      choice.close();
+      await mutate('/api/checklist/generate', {generation:'model'});
+    } catch (error) { $('checklist-config-status').textContent = error.message; }
+  };
+  $('checklist-generate').onclick = async () => {
     if (drafts.size) { message = '请先保存未保存的备注，再重新生成清单。'; actions(); return; }
     if (data?.stale && !confirm('索引已变化，重新生成将重置旧清单的完成状态和备注。继续？')) return;
-    mutate('/api/checklist/generate');
+    try {
+      if ((await request('/api/status')).modelConfigured) await mutate('/api/checklist/generate', {generation:'model'});
+      else offerChoice();
+    } catch (error) { message = error.message; actions(); }
   };
   $('checklist-refresh').onclick = () => { if (!working) load(); };
   $('checklist-export').onclick = () => {
@@ -148,10 +177,12 @@ export function createChecklist(openFile) {
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
   return {
-    setRepository(next) {
-      if (repo?.id === next.id && repo?.indexedAt === next.indexedAt) return;
+    async setRepository(next, prompt=false) {
+      if (!prompt && repo?.id === next.id && repo?.indexedAt === next.indexedAt) return;
+      if (choice.open) choice.close();
       repo = next; data = null; loaded = false; drafts.clear(); notesOpen.clear();
-      load();
+      await load();
+      if (prompt && next === repo && loaded && !data?.plan) offerChoice();
     },
   };
 }

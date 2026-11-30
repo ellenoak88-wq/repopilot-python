@@ -28,7 +28,7 @@ window.addEventListener('pageshow', () => { if (!chatController) sessionSync.res
 const openFile = createReader(message => toast(message));
 const explorer = createExplorer(openFile);
 const checklist = createChecklist(openFile);
-const retrieval = createRetrieval({setBusy, toast});
+const retrieval = createRetrieval();
 const discovery = createDiscovery(url => importRepository(url, true));
 const openWiki = createWiki({api, openFile});
 $('wiki-open').onclick = () => { if (active && !busy) openWiki(active); };
@@ -49,7 +49,7 @@ function setBusy(value) {
   sidebarUI.setBusy(value);
   retrieval.setBusy(value);
   for (const node of document.querySelectorAll('button, #repo-url, #model-choice, #custom-model, #effort-choice')) {
-    if (node.closest('.code-reader, #sources, .repository-browser, #checklist-panel, #discover, #retrieval-panel, .sections-dialog, #repo-list, .sidebar-menu') || node.matches('.citation, .file-item')) continue;
+    if (node.closest('.code-reader, #sources, .repository-browser, #checklist-panel, #discover, #evaluation-panel, .sections-dialog, #repo-list, .sidebar-menu') || node.matches('.citation, .file-item')) continue;
     node.disabled = value;
   }
   $('send-button').classList.toggle('hidden', !!chatController);
@@ -240,7 +240,7 @@ function applyChatUpdates(items) {
   $('regenerate-button').disabled = busy || historical(history.at(-1));
   refreshSessionList().catch(() => {});
 }
-async function openRepo(id, sessionId) {
+async function openRepo(id, sessionId, checklistChoice=false) {
   if (busy) return;
   const opening=++repoOpenVersion; ++sessionSearchVersion;
   const result = await api(`/api/repo?id=${encodeURIComponent(id)}${sessionId ? `&session=${encodeURIComponent(sessionId)}` : ''}`);
@@ -257,8 +257,8 @@ async function openRepo(id, sessionId) {
   const skipped = [active.skippedFileLimit ? `数量限制跳过 ${active.skippedFileLimit} 个` : '', active.skippedByteLimit ? `总量限制跳过 ${active.skippedByteLimit} 个` : '', active.treeTruncated ? 'GitHub 目录树返回不完整' : ''].filter(Boolean).join('；');
   $('coverage').textContent = `当前为部分索引：已收录 ${active.fileCount} 个文件（已发现候选 ${active.totalEligible} 个，失败 ${active.failedFiles?.length || 0} 个）。${skipped ? skipped + '。' : ''}未收录文件不会作为回答依据。`;
   explorer.setRepository(active, files);
-  checklist.setRepository(active);
-  retrieval.setRepository(active);
+  checklist.setRepository(active, checklistChoice);
+  retrieval.setRepository(active, result.evaluation);
   $('messages').replaceChildren();
   if (!history.length) { const empty = el('div', 'empty-chat'); empty.append(el('b', '', '从好奇，到理解。'), document.createTextNode('选择一个问题，或描述你想了解的代码。')); $('messages').append(empty); }
   history.forEach(addMessage); renderSources(history.at(-1));
@@ -355,7 +355,9 @@ async function importRepository(url, reuseExisting = false, sync = false) {
       await new Promise(resolve => setTimeout(resolve, 700)); job = await api(`/api/jobs/${job.id}`);
     }
     if (job.state === 'error') throw Error(job.error);
-    setBusy(false); await openRepo(job.repo.id, sessionId);
+    setBusy(false); await openRepo(job.repo.id, sessionId, job.checklistChoice);
+    if (job.id && !sync && active?.id === job.repo.id) $('checklist-panel').open = true;
+    if (job.warnings?.length) toast(job.warnings.join(' '));
   } catch (e) { toast(e.message); } finally { setBusy(false); $('progress-panel').classList.add('hidden'); }
 }
 async function submitQuestion(question, regenerateId) {
@@ -372,7 +374,7 @@ async function submitQuestion(question, regenerateId) {
   let completed = false; let frame;
   const paint = () => { frame = null; renderAnswer(view.content, item); $('messages').scrollTop = $('messages').scrollHeight; };
   try {
-    const response = await fetch('/api/chat/stream', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ repo: active.id, sessionId:currentSession.id, regenerateId, question, model: item.model, effort: item.effort, retrieval: $('retrieval-mode').value }), signal: chatController.signal });
+    const response = await fetch('/api/chat/stream', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ repo: active.id, sessionId:currentSession.id, regenerateId, question, model: item.model, effort: item.effort }), signal: chatController.signal });
     if (!response.ok) { const error = await response.json(); throw Error(error.error || '请求失败'); }
     for await (const message of readSSE(response.body)) {
       const event = JSON.parse(message.data);

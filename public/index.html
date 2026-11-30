@@ -40,10 +40,6 @@
 
       <div id="project-stats" class="stats"></div>
       <p id="sync-summary" class="muted"></p><div id="coverage" class="coverage hidden"></div>
-      <section id="retrieval-panel" class="retrieval-panel" aria-label="混合检索设置">
-        <div class="retrieval-heading"><div><strong id="retrieval-state" role="status">正在检查向量索引…</strong><p id="retrieval-info"></p></div><label>问答检索方式<select id="retrieval-mode"><option value="investigate">按事实查源码</option><option value="hybrid">按问题路由</option><option value="weighted">加权混合 · 向量 2:1</option><option value="bm25">关键词检索 · BM25</option></select></label></div>
-        <div class="retrieval-actions"><button id="retrieval-build" type="button" class="primary">建立向量索引</button><button id="retrieval-refresh" type="button" class="secondary">检查索引状态</button><span>本地计算，无需 Embedding API Key；首次建立需下载约 220 MB 模型权重及分词文件。</span></div>
-        <progress id="retrieval-progress" class="hidden" max="100" value="0" aria-label="向量索引进度"></progress>
         <fieldset id="evaluation-panel" class="hidden">
           <legend>检索评测</legend>
           <div class="retrieval-actions">
@@ -54,8 +50,17 @@
           </div>
           <p id="evaluation-status" role="status"></p>
         </fieldset>
-      </section>
 
+<dialog id="checklist-choice" aria-labelledby="checklist-choice-title">
+  <h3 id="checklist-choice-title">如何生成项目上手清单？</h3>
+  <p>当前服务未配置模型。你可以配置模型生成中文介绍，也可以直接根据仓库文件生成清单。</p>
+  <div id="checklist-config-help" hidden>
+    <p>在服务端 .env 中设置 OPENAI_API_KEY（或 DEEPSEEK_API_KEY），按需设置 LLM_BASE_URL 和 LLM_MODEL。Docker 部署运行 <code>docker compose up -d --force-recreate app</code>，再检查配置。</p>
+    <p id="checklist-config-status" role="status"></p>
+  </div>
+  <button id="checklist-configure" class="primary" type="button">配置模型</button>
+  <button id="checklist-local" class="secondary" type="button">不使用模型生成</button>
+</dialog>
 <details id="checklist-panel" class="checklist-panel">
   <summary class="checklist-heading"><strong>项目上手清单</strong><span id="checklist-summary"></span></summary>
   <div class="checklist-content">

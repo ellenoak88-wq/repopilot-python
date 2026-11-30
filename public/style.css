@@ -147,12 +147,6 @@
 @media(max-width:520px) { .discover { padding:24px 16px; } .discover-toolbar { padding:16px; } .discover-toolbar label { min-width:100%; } .discover-toolbar button { width:100%; } .discover-meta { align-items:start; flex-direction:column; } .discover-card { padding:20px; } }
 
 /* Hybrid retrieval controls */
-.retrieval-panel { border:1px solid #dce4df; background:#fff; border-radius:10px; padding:18px 20px; margin:0 0 18px; }
-.retrieval-heading { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:14px; }
-.retrieval-heading strong { font-size:13px; color:#087c68; }
-.retrieval-heading p { font-size:11px; color:#75877b; margin:6px 0 0; }
-.retrieval-heading label { font-size:11px; display:grid; gap:5px; color:#586c60; }
-.retrieval-heading select { border:1px solid #dce4df; background:#fafcfb; border-radius:5px; padding:6px 10px; font-size:12px; max-width:100%; }
 .retrieval-actions { display:flex; flex-wrap:wrap; align-items:center; gap:10px; margin-top:14px; }
 .retrieval-actions span { color:#78897d; font-size:11px; flex:1 1 260px; }
 #evaluation-panel { min-width:0; margin:16px 0 0; padding:8px 0 0; border:0; border-top:1px solid #dce4df; }
@@ -161,8 +155,6 @@
 #evaluation-panel select { font:inherit; }
 #evaluation-panel a { color:#265b47; }
 #evaluation-status { margin:8px 0 0; color:#52665b; font-size:13px; }
-.retrieval-channels { display:block; font-size:10px; color:#087c68; margin-top:8px; }
-@media(max-width:520px) { .retrieval-panel { padding:14px; } .retrieval-heading label { width:100%; } }
 
 .import-foot { flex-wrap:wrap; gap:5px 12px; }
 
@@ -372,3 +364,9 @@
   .explore-home .discover-toolbar label { min-width: 0; }
   .explore-home .discover-toolbar select { width: 100%; min-width: 0; }
 }
+
+#checklist-choice { box-sizing:border-box; width:min(30rem, calc(100% - 2rem)); padding:1.5rem; border:1px solid #dce4df; border-radius:14px; color:inherit; }
+#checklist-choice::backdrop { background:rgb(20 35 29 / 35%); }
+#checklist-choice h3 { margin:0; }
+#checklist-choice p { line-height:1.65; overflow-wrap:anywhere; }
+#checklist-choice button { margin:.25rem .35rem 0 0; }
