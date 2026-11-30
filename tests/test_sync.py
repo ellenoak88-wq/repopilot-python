@@ -6,6 +6,7 @@ import pytest
 
 from repopilot.checklist import ChecklistService
 from repopilot.github import import_github
+from test_hybrid import FakeEmbedder
 from repopilot.server import create_app
 from repopilot.store import Store
 
@@ -82,7 +83,7 @@ async def test_sync_job_atomic_preserves_case_identity(fails):
     async def importer(value,progress):
         if fails: raise ValueError('offline')
         return {'meta':{**META,'id':'Acme/Repo','sha':'new'},'files':FILES}
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=create_app(store=store,importer=importer)),base_url='http://127.0.0.1:3211') as client:
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=create_app(store=store, importer=importer, embedder=FakeEmbedder())),base_url='http://127.0.0.1:3211') as client:
         response=await client.post('/api/repo/sync',json={'repo':META['id']})
         assert response.status_code == 202
         for _ in range(20):

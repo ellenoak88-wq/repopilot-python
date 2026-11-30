@@ -174,12 +174,31 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
         try:
             existing = next((r for r in store.list() if r["id"].lower() == value.lower()), None)
             options = {"existing": store.files(existing["id"])} if importer is import_github and existing else {}
-            result = await importer(value, lambda message, progress: job.update(message=message, progress=progress), **options)
+            result = await importer(value, lambda message, progress: job.update(message=message, progress=int(progress * .65)), **options)
             if existing:
                 result = {**result, "meta": {**result["meta"], "id": existing["id"]}}
             repo = store.save_repository(result["meta"], result["files"])
             auto_wiki.request(repo)
-            job.update(state="done", progress=100, message="索引完成", repo=repo)
+            warnings = []
+            plan = checklists.view(repo)["plan"]
+            choice = False
+            if not plan:
+                try:
+                    config = select_model()
+                    choice = not bool(config["key"])
+                    if not choice:
+                        job.update(message="正在生成中文上手清单", progress=65)
+                        await checklists.generate_model(repo, None, 0, config)
+                except (ValueError, ChecklistConflict) as exc:
+                    warnings.append(str(exc))
+            try:
+                if hybrid.status(repo)["chunkCount"]:
+                    await hybrid.build(repo, lambda msg, pct: job.update(message=msg, progress=70 + int(pct * .29)), scope="routed")
+            except Exception:
+                logging.getLogger(__name__).exception("Automatic vector build failed")
+                warnings.append("仓库已导入，文档与配置向量索引建立失败。可通过同步仓库重试。")
+            job.update(state="done", progress=100, message="导入完成", repo=repo,
+                       checklistChoice=choice, warnings=warnings)
         except Exception as e:
             job.update(state="error", error=str(e) if isinstance(e, ValueError) else "仓库导入失败，请重试。")
         finally:
@@ -432,7 +451,7 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
             auto_wiki.request(repo)
             return {"repo": repo, "session": session, "sessions": store.sessions(repo["id"]),
                     "files": [{"path": f["path"], "lines": len(f["content"].split("\n"))} for f in store.files(repo["id"])],
-                    "updateNote": session_note(store, repo, session["id"]),
+                    "evaluation": evaluation.status(repo), "updateNote": session_note(store, repo, session["id"]),
                     "history": store.history(repo["id"], session["id"])}
         if path == "/api/session/update-note":
             repo = get_repo(q.get("repo"))
@@ -572,6 +591,14 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
                 if path in ("/api/checklist/generate", "/api/checklist/update"):
                     repo = get_repo(body.get("repo"))
                     if path.endswith("/generate"):
+                        mode = body.get("generation", "auto")
+                        if mode not in ("auto", "model", "local"):
+                            raise ApiError(400, "未知的清单生成方式。")
+                        config = select_model()
+                        if mode != "local" and config["key"]:
+                            return await checklists.generate_model(repo, body.get("planId"), body.get("revision"), config)
+                        if mode == "model":
+                            raise ApiError(400, "请先在服务端配置模型。")
                         return checklists.generate(repo, body.get("planId"), body.get("revision"))
                     return checklists.update(repo, body)
                 if path in ("/api/sessions/create", "/api/sessions/rename", "/api/sessions/delete", "/api/sessions/pin"):

@@ -5,7 +5,9 @@ import httpx
 import pytest
 
 from repopilot.auto_wiki import AutoWiki
+from repopilot.checklist import ChecklistService
 from conftest import DEMO
+from test_hybrid import FakeEmbedder
 from repopilot.server import create_app
 from repopilot.store import Store
 from repopilot.wiki_author import normalize_article, write_articles
@@ -24,12 +26,13 @@ async def test_auto_wiki_lifecycle_across_sessions_and_sync(monkeypatch):
     meta = {**DEMO["meta"], "id": "org/example", "url": "https://github.com/org/example", "demo": False}
     files = DEMO["files"] + [{"path": "src/big.py", "content": "\n".join(f"line {i}" for i in range(100))}]
     repo = store.save_repository(meta, files)
+    ChecklistService(store).generate(repo, None, 0)
     async def agent(**kwargs):
         return {"answer": "私有聊天文本", "sources": [{"id":"S1", "path":"src/big.py", "start":65, "end":72}],
                 "mode": "agent", "trace": []}
     async def importer(value, progress):
         return {"meta": {**meta, "sha":"v2"}, "files": [f for f in files if f["path"] != "src/big.py"]}
-    app = create_app(store=store, wiki_author=author, agent=agent, importer=importer, port=3211,
+    app = create_app(store=store, wiki_author=author, agent=agent, importer=importer, embedder=FakeEmbedder(), port=3211,
                      compaction_transport=httpx.MockTransport(lambda _: httpx.Response(503)))
     params = {"repo":repo["id"]}
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1:3211") as c:

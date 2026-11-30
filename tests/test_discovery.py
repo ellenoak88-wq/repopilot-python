@@ -7,6 +7,7 @@ import pytest
 from repopilot.discovery import DiscoveryService, DiscoveryUnavailable, parse_trending
 from repopilot.checklist import ChecklistService
 from conftest import DEMO
+from test_hybrid import FakeEmbedder
 from repopilot.server import create_app
 from repopilot.store import Store
 
@@ -130,7 +131,7 @@ async def test_reuse_imports_new_repository_through_existing_job(store):
     async def importer(value, progress):
         calls.append(value)
         return DEMO
-    app = create_app(store=store, importer=importer)
+    app = create_app(store=store, importer=importer, embedder=FakeEmbedder())
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://127.0.0.1:3211') as client:
         response = await client.post('/api/import', json={'url': 'demo/fieldnotes', 'reuseExisting': True})
         assert response.status_code == 202

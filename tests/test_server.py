@@ -5,6 +5,7 @@ import httpx
 import pytest
 
 from conftest import DEMO
+from test_hybrid import FakeEmbedder
 from repopilot.server import create_app
 from repopilot.store import Store
 
@@ -64,7 +65,7 @@ async def test_import_job_and_busy_lock(store):
         await gate.wait()
         progress("done", 90)
         return DEMO
-    app = create_app(store=store, importer=importer, port=3211)
+    app = create_app(store=store, importer=importer, port=3211, embedder=FakeEmbedder())
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=BASE) as c:
         response = await c.post("/api/import", json={"url": "acme/repo"})
         assert response.status_code == 202
@@ -78,6 +79,41 @@ async def test_import_job_and_busy_lock(store):
         else:
             raise AssertionError("Import job did not finish")
         assert job["repo"]["id"] == REPO
+        assert job["checklistChoice"] and not job["warnings"]
+        assert (await c.get("/api/checklist", params={"repo": REPO})).json()["plan"] is None
+        assert (await c.get("/api/retrieval/status", params={"repo": REPO})).json()["state"] == "ready"
+        local = await c.post("/api/checklist/generate", json={"repo": REPO, "revision": 0, "generation": "local"})
+        assert local.json()["plan"]["method"] == "evidence"
+
+
+@pytest.mark.parametrize("valid", [True, False])
+async def test_import_uses_configured_model_and_indexes_even_on_generation_error(store, monkeypatch, valid):
+
+    async def importer(value, progress):
+        return DEMO
+
+    async def generate(messages, config, **kwargs):
+        assert "简体中文" in messages[0]["content"] and config["key"] == "fixture"
+        tasks = json.loads(messages[1]["content"])["tasks"]
+        return {"introduction": "先阅读项目说明，再查看测试。" if valid else "Intro",
+                "descriptions": {t["id"]: "阅读文件并核对实现。" for t in tasks}}
+
+    monkeypatch.setenv("OPENAI_API_KEY", "fixture")
+    monkeypatch.setattr("repopilot.checklist.request_json", generate)
+    monkeypatch.setattr("repopilot.server.AutoWiki.request", lambda self, repo: None)
+    app = create_app(store=store, importer=importer, embedder=FakeEmbedder(), port=3211)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=BASE) as c:
+        started = (await c.post("/api/import", json={"url": REPO})).json()
+        await asyncio.sleep(0)
+        job = (await c.get("/api/jobs/" + started["id"])).json()
+        assert job["state"] == "done" and not job["checklistChoice"]
+        assert (await c.get("/api/retrieval/status", params={"repo": REPO})).json()["state"] == "ready"
+        plan = (await c.get("/api/checklist", params={"repo": REPO})).json()["plan"]
+        if valid:
+            assert not job["warnings"] and plan["method"] == "model"
+            assert plan["introduction"].startswith("先阅读") and all(t["source"]["text"] for t in plan["tasks"])
+        else:
+            assert job["warnings"] and plan is None
 
 
 async def test_stream_error_is_not_saved_and_releases_lock(store):
