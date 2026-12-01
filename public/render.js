@@ -54,3 +54,14 @@ export function renderAnswer(container, answer, sources = [], onCitation = () =>
     node.replaceWith(fragment);
   }
 }
+
+export function renderExcerpt(container, path, text) {
+  if (/\.(md|markdown|mdown|mdx)$/i.test(path)) {
+    renderAnswer(container, text);
+  } else {
+    container.classList.remove('markdown-body');
+    const pre = document.createElement('pre');
+    pre.textContent = text;
+    container.replaceChildren(pre);
+  }
+}

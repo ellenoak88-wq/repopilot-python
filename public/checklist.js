@@ -1,3 +1,5 @@
+import { renderAnswer, renderExcerpt } from './render.js';
+
 const escapeMarkdown = value => String(value).replace(/[\\`*_[\]<>]/g, '\\$&').replace(/[\r\n]+/g, ' ');
 
 export function checklistMarkdown(data) {
@@ -36,6 +38,14 @@ export function createChecklist(openFile) {
   let selectedStage, failedAction = '';
   const body = $('checklist-body'), toggle = $('checklist-toggle'), menu = $('checklist-menu');
   const drafts = new Map(), notesOpen = new Set();
+
+  const density = $('checklist-density');
+  try { density.value = localStorage.getItem('checklist-density') === 'summary' ? 'summary' : 'detail'; } catch {}
+  density.onchange = () => {
+    try { localStorage.setItem('checklist-density', density.value); } catch {}
+    body.dataset.density = density.value;
+  };
+  body.dataset.density = density.value;
 
   async function request(path, body, signal) {
     const response = await fetch(path, body === undefined ? { signal } : {
@@ -118,6 +128,7 @@ export function createChecklist(openFile) {
     warning.hidden = !warning.childElementCount;
     $('checklist-meta').textContent = plan ? (plan.partial ? '部分索引 · ' : '') + plan.fileCount + ' 个文件 · commit ' + plan.sha.slice(0, 10) : '';
     const content = $('checklist-tasks'); content.replaceChildren();
+    $('checklist-density-label').hidden = !plan?.tasks.some(t => t.summary);
     if (!plan) {
       if (loaded && !working && !data?.generating && warning.hidden)
         content.append(actionButton('生成上手清单', () => $('checklist-generate').click()));
@@ -126,7 +137,9 @@ export function createChecklist(openFile) {
     const first = plan.tasks[0];
     const localIntro = [repo.description?.trim(), first ? '从 ' + first.source.path + ' 开始了解 ' + repo.name + '。'
       : '当前索引还没有可定位到原文的上手任务。'].filter(Boolean).join(' ');
-    content.append(make('p', 'checklist-introduction', plan.introduction || localIntro));
+    const introduction = make('div', 'checklist-introduction');
+    renderAnswer(introduction, plan.introduction || localIntro);
+    content.append(introduction);
     const currentStage = selectedStage === undefined ? (next || first)?.stage : selectedStage;
     for (const stage of data.stages) {
       const tasks = plan.tasks.filter(t => t.stage === stage.id);
@@ -159,8 +172,12 @@ export function createChecklist(openFile) {
         check.onchange = () => mutate('/api/checklist/update', { taskId: task.id, completed: check.checked }, check.id);
         label.append(check, make('span', '', task.title));
         const source = make('button', 'checklist-source', `${task.source.path}:L${task.source.start}–${task.source.end}`); source.type = 'button';
-        source.disabled = data.stale; source.onclick = () => openFile(repo.id, task.source.path, task.source.start, task.source.end, repo.indexVersion);
-        const evidence = make('details', 'checklist-evidence'); evidence.append(make('summary', '', '查看依据原文'), make('pre', '', task.source.text));
+        source.disabled = data.stale; source.onclick = () => openFile(repo.id, task.source.path, task.source.start, task.source.end, repo.indexVersion, {excerpt:true});
+        const evidence = make('details', 'checklist-evidence'); const excerpt = make('div', 'checklist-excerpt');
+        evidence.append(make('summary', '', '查看依据原文'), excerpt);
+        evidence.addEventListener('toggle', () => {
+          if (evidence.open && !excerpt.hasChildNodes()) renderExcerpt(excerpt, task.source.path, task.source.text);
+        });
         if (task.source.truncated) evidence.append(make('small', '', '此处为截取片段，可打开源码查看完整内容。'));
         const notes = make('details', 'checklist-notes'); notes.open = notesOpen.has(task.id);
         const summary = make('summary', '', drafts.has(task.id) ? '备注 · 未保存' : task.note ? '备注 · 已保存' : '添加备注');
@@ -175,7 +192,16 @@ export function createChecklist(openFile) {
         };
         save.onclick = () => mutate('/api/checklist/update', { taskId: task.id, note: text.value }, save.id);
         notes.append(summary, text, save, make('small', '', '保存后可跨会话保留，并包含在导出文件中。'));
-        card.append(label, make('p', 'checklist-description', task.description), source, evidence, notes); rows.append(card);
+        const detail = make('div', 'checklist-description');
+        renderAnswer(detail, task.description);
+        card.append(label);
+        if (task.summary) {
+          const brief = make('div', 'checklist-brief');
+          renderAnswer(brief, task.summary);
+          card.append(brief);
+        }
+        card.append(detail, source, evidence, notes);
+        rows.append(card);
       }
     }
     if (plan.gaps.length) {

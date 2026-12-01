@@ -1,9 +1,11 @@
+import { renderExcerpt } from './render.js';
+
 export function createReader(onError) {
   const dialog = document.createElement('dialog'); dialog.className = 'code-reader'; dialog.setAttribute('aria-label', '源码阅读器');
   // Static shell; repository content below is always assigned via textContent.
   dialog.innerHTML = `<div class="reader-heading"><div><strong id="reader-path"></strong><small id="reader-version"></small></div><button type="button" id="reader-close" class="secondary">关闭 ×</button></div>
-    <div class="reader-tools"><label>跳转行 <input id="reader-line" type="number" min="1" value="1" aria-label="跳转行号"></label><button type="button" id="reader-jump" class="secondary">跳转</button><input id="reader-search" placeholder="在文件中查找…" aria-label="搜索源码"><button type="button" id="reader-next" class="secondary">下一个匹配</button><button type="button" id="reader-copy" class="secondary">复制源码</button></div>
-    <div id="reader-info" role="status"></div><div class="reader-code" id="reader-code" tabindex="0"></div>`;
+    <div id="reader-modes" hidden><button class="secondary" type="button" id="reader-switch"></button></div><div class="reader-tools"><label>跳转行 <input id="reader-line" type="number" min="1" value="1" aria-label="跳转行号"></label><button type="button" id="reader-jump" class="secondary">跳转</button><input id="reader-search" placeholder="在文件中查找…" aria-label="搜索源码"><button type="button" id="reader-next" class="secondary">下一个匹配</button><button type="button" id="reader-copy" class="secondary">复制源码</button></div>
+    <div id="reader-info" role="status"></div><article id="reader-excerpt" hidden></article><div class="reader-code" id="reader-code" tabindex="0"></div>`;
   document.body.append(dialog);
   const $ = id => dialog.querySelector(`#${id}`);
   let content = ''; let requestId = 0; let matches = []; let matchIndex = -1;
@@ -20,8 +22,12 @@ export function createReader(onError) {
   };
   $('reader-next').onclick=()=>{if(matches.length){matchIndex=(matchIndex+1)%matches.length;matches[matchIndex].scrollIntoView({block:'center'});}};
   $('reader-copy').onclick=async()=>{try{await navigator.clipboard.writeText(content);$('reader-info').textContent='源码已复制';}catch{onError('无法访问剪贴板，请直接选择源码复制。');}};
-  return async function openFile(repo, path, start=1, end=start, expectedVersion=null) {
+  return async function openFile(repo, path, start=1, end=start, expectedVersion=null, {excerpt=false}={}) {
     const current=++requestId;
+    const preview = $('reader-excerpt'), modes = $('reader-modes'), raw = $('reader-code');
+    const toolbar = dialog.querySelector('.reader-tools');
+    modes.hidden = true; preview.hidden = true; preview.replaceChildren();
+    toolbar.hidden = false; raw.hidden = false;
     $('reader-path').textContent=path; $('reader-version').textContent=''; $('reader-code').replaceChildren();
     $('reader-info').textContent='正在读取索引中的文件…';$('reader-search').value='';content='';matches=[];
     if(!dialog.open)dialog.showModal();
@@ -39,7 +45,19 @@ export function createReader(onError) {
         const number=document.createElement('span');number.className='line-number';number.textContent=i+1;number.setAttribute('aria-hidden','true');
         const code=document.createElement('code');code.textContent=line||' ';row.append(number,code);fragment.append(row);});
       $('reader-code').append(fragment);$('reader-info').textContent=`已定位第 ${start}–${end} 行 · 可滚动查看前后文`;
-      requestAnimationFrame(()=>jump(start));
+      function showExcerpt(show) {
+        preview.hidden = !show; raw.hidden = show; toolbar.hidden = show;
+        $('reader-switch').textContent = show ? '查看完整文件' : '返回引用段落';
+        $('reader-info').textContent = '引用范围 · 第 ' + start + '–' + end + ' 行';
+        if (show) preview.scrollTop = 0;
+        else requestAnimationFrame(() => { if (current === requestId) jump(start); });
+      }
+      if (excerpt) {
+        renderExcerpt(preview, path, lines.slice(start - 1, end).join('\n'));
+        modes.hidden = false;
+        $('reader-switch').onclick = () => showExcerpt(preview.hidden);
+        showExcerpt(true);
+      } else requestAnimationFrame(() => { if (current === requestId) jump(start); });
     }catch(error){if(current===requestId)$('reader-info').textContent=error.message;}
   };
 }
