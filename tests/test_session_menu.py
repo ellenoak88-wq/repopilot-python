@@ -15,7 +15,7 @@ def make_store(path=':memory:'):
     return store
 
 
-def test_pin_order_search_and_unpin_preserve_messages():
+def test_pin_order_and_unpin_preserve_messages():
     store=make_store();old=store.default_session('a/b');new=store.create_session('a/b','较新会话')
     chat=store.add_chat('a/b',dict(question='pytest',answer='原回答'),old['id'])
     with store.db:
@@ -27,7 +27,7 @@ def test_pin_order_search_and_unpin_preserve_messages():
     store.pin_session('a/b',old['id'],True)
     assert store.sessions('a/b')[0]['id']==old['id']
     assert store.default_session('a/b')['id']==old['id']
-    assert store.sessions('a/b','pytest')[0]['pinned']==1
+    assert store.sessions('a/b')[0]['pinned']==1
     session = store.get_session('a/b',old['id'])
     assert session is not None and session['updated_at']==before
     assert store.history('a/b',old['id'])==[chat]

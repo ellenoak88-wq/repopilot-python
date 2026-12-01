@@ -179,15 +179,11 @@ class Store:
             self._chunk_key = key
         return [chunk.copy() for chunk in self._chunks]
 
-    def sessions(self, repo, query=""):
-        locate = "strpos" if self.postgres else "instr"
-        sql = f'''SELECT s.id,s.repo,s.title,s.created_at,s.updated_at,s.pinned, (SELECT COUNT(*) FROM chats c WHERE c.session_id=s.id) AS "messageCount"
-            FROM sessions s WHERE s.repo=? AND ({locate}(lower(s.title),lower(?))>0 OR EXISTS
-            (SELECT 1 FROM chats c WHERE c.session_id=s.id AND
-            ({locate}(lower({self.field('c.payload','question')}),lower(?))>0 OR
-             {locate}(lower({self.field('c.payload','answer')}),lower(?))>0)))
-            ORDER BY s.pinned DESC,s.updated_at DESC,s.rowid DESC'''
-        return [dict(r) for r in self.db.execute(sql, (repo, query, query, query))]
+    def sessions(self, repo):
+        rows = self.db.execute("""SELECT s.id,s.repo,s.title,s.created_at,s.updated_at,s.pinned,
+            (SELECT COUNT(*) FROM chats c WHERE c.repo=s.repo AND c.session_id=s.id) AS "messageCount"
+            FROM sessions s WHERE s.repo=? ORDER BY s.pinned DESC,s.updated_at DESC,s.rowid DESC""", (repo,))
+        return [dict(row) for row in rows]
 
     def rename_session(self, repo, session_id, title):
         with self.db:

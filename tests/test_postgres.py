@@ -53,7 +53,7 @@ async def test_import_and_use_live_data(pg, tmp_path):
         assert live.get(rid) == repo
         assert [f["path"] for f in live.files(rid)] == sorted(f["path"] for f in mixed)
         assert live.default_session(rid)['id'] == sid
-        assert live.sessions(rid, '运行')[0]['messageCount'] == 1
+        assert live.sessions(rid)[0]['messageCount'] == 1
         assert live.context_history(rid,sid,repo['indexVersion'],4)[0]['continuationState'] == state
         assert Wiki(live).detail(repo,page['id'])['entries'][0]['answer'] == '运行 python。'
         assert live.history(rid,sid)[0]['id'] == first['id']

@@ -1,15 +1,10 @@
-// Each project owns its search input, result list, and pending request generation.
 export function createSessionList({repoId, load, onSelect, onAction, menuTrigger, isBusy}) {
   const panel = document.createElement('div');
   panel.className = 'project-sessions';
-  const search = document.createElement('input');
-  search.type = 'search';
-  search.placeholder = '搜索会话…';
-  search.setAttribute('aria-label', '搜索 ' + repoId + ' 的会话名称或内容');
   const list = document.createElement('div');
   list.setAttribute('role', 'list');
   list.setAttribute('aria-label', repoId + ' 的会话');
-  panel.append(search, list);
+  panel.append(list);
   let request = 0, selected = null, items = [];
   function render() {
     list.replaceChildren(...items.map(session => {
@@ -40,21 +35,20 @@ export function createSessionList({repoId, load, onSelect, onAction, menuTrigger
       row.append(choose, menu);
       return row;
     }));
-    if (!items.length) list.textContent = search.value ? '没有匹配的会话' : '暂无会话';
+    if (!items.length) list.textContent = '暂无会话';
   }
   async function refresh() {
     const ticket = ++request;
     try {
-      const result = await load(repoId, search.value);
+      const result = await load(repoId);
       if (ticket === request) { items = result; render(); }
     } catch (error) {
       if (ticket === request) list.textContent = error.message;
     }
   }
-  search.oninput = refresh;
   return {
     panel, refresh,
     select(id) { selected = id; render(); },
-    reveal(id, rows) { ++request; selected = id; items = rows; search.value = ''; render(); },
+    reveal(id, rows) { ++request; selected = id; items = rows; render(); },
   };
 }

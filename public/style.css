@@ -370,7 +370,6 @@
 .repo-session-toggle { margin-left:16px; width:22px; height:32px; flex:none; border-radius:5px; }
 .project-sessions { margin:2px 0 7px 29px; padding-left:8px; border-left:1px solid var(--line); font-size:12px; color:#47524c; }
 .project-sessions[hidden] { display:none; }
-.project-sessions input { width:100%; min-width:0; border:1px solid var(--line); border-radius:5px; background:white; padding:5px 7px; font:inherit; margin-bottom:3px; }
 .session-row { display:flex; align-items:center; border-radius:6px; min-width:0; }
 .session-select { flex:1; height:32px; padding:0 7px; text-align:left; font-size:13px; }
 .session-pin { font-size:10px; margin-left:5px; }

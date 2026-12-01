@@ -37,7 +37,7 @@ const sectionsUI = createSections({api,toast,onChange:refreshRepos});
 const sidebarUI = createSidebar({
   root:$('repo-list'), onOpen:(id,sessionId)=>openRepo(id,sessionId).catch(e=>toast(e.message)),
   onRepoAction:repoAction, onSectionAction:sectionAction, onMove:moveRepo, onSessionAction:sessionAction,
-  loadSessions:(repo,q)=>api('/api/sessions?' + new URLSearchParams({repo,q})),
+  loadSessions:repo=>api('/api/sessions?' + new URLSearchParams({repo})),
 });
 const el = (tag, className, text) => { const node = document.createElement(tag); if (className) node.className = className; if (text !== undefined) node.textContent = text; return node; };
 async function api(path, body) {

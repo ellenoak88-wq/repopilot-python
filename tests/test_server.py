@@ -39,7 +39,8 @@ async def test_api_reader_sessions_and_stream(store, offline_agent):
         data = (await c.get("/api/repo", params={"id": REPO, "session": session["id"]})).json()
         assert data["history"] == [answer]
         assert (await c.post("/api/sessions/rename", json={"repo": REPO, "sessionId": session["id"], "title": "已改名"})).status_code == 200
-        assert len((await c.get("/api/sessions", params={"repo": REPO, "q": "已改名"})).json()) == 1
+        listed = (await c.get("/api/sessions", params={"repo": REPO})).json()
+        assert next(s for s in listed if s["id"] == session["id"])["title"] == "已改名"
         assert (await c.post("/api/sessions/delete", json={"repo": REPO, "sessionId": session["id"]})).status_code == 200
         assert (await c.get("/api/repo", params={"id": REPO, "session": session["id"]})).status_code == 404
 

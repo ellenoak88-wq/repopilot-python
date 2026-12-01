@@ -27,7 +27,7 @@ def test_session_isolation_append_and_delete():
     assert s.history(META["id"], b["id"]) == []
     s.add_chat(META["id"], {"question": "启动", "answer": "second"}, a["id"])
     assert len(s.history(META["id"], a["id"])) == 2
-    assert s.sessions(META["id"], "second")[0]["id"] == a["id"]
+    assert next(row for row in s.sessions(META["id"]) if row["id"] == a["id"])["messageCount"] == 2
     assert s.history(META["id"], a["id"])[0] == c
     s.delete_session(META["id"], a["id"])
     s.delete_session(META["id"], b["id"])

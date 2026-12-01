@@ -525,7 +525,7 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
                 await asyncio.gather(reader, watcher, return_exceptions=True)
         if path == "/api/sessions":
             repo = get_repo(q.get("repo"))
-            return store.sessions(repo["id"], q.get("q", "")[:200])
+            return store.sessions(repo["id"])
         raise ApiError(404, "接口不存在。")
 
     def update_project_data(path, body):
