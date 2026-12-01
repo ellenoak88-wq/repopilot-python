@@ -1,7 +1,7 @@
 const $=id=>document.getElementById(id);
 const el=(tag,text,cls)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n;};
 export function createSections({api,toast,onChange}) {
-  let sections=[],repos=[],busy=false,pending=false,current=null;
+  let sections=[],repos=[],busy=false,pending=false;
   const dialog=el('dialog',undefined,'sections-dialog');
   dialog.innerHTML=`<div class="dialog-heading"><h2>项目分区</h2><button id="sections-close" type="button" class="secondary">关闭</button></div>
     <form id="section-create-form"><label for="section-name">新分区名称</label><div class="section-create-row"><input id="section-name" maxlength="60" required placeholder="例如：Python 后端学习"><button class="primary" type="submit">创建分区</button></div></form>
@@ -14,7 +14,6 @@ export function createSections({api,toast,onChange}) {
   }
   function controls(){
     for(const node of dialog.querySelectorAll('input,button,select'))node.disabled=busy||pending;
-    $('project-section').disabled=busy||pending||!current;
     $('manage-sections').disabled=busy||pending;
   }
   async function mutate(action,body) {
@@ -36,7 +35,7 @@ export function createSections({api,toast,onChange}) {
       const select=el('select');select.setAttribute('aria-label',`${repo.id} 所属分区`);options(select,repo.sectionId);
       select.onchange=()=>mutate('assign',{repo:repo.id,sectionId:select.value||null,expectedSectionId:repo.sectionId});label.append(select);return label;
     }));
-    options($('project-section'),current?.sectionId);controls();
+    controls();
   }
   $('section-create-form').onsubmit=async e=>{e.preventDefault();await mutate('create',{name:$('section-name').value});};
   async function open(repoId){
@@ -47,6 +46,5 @@ export function createSections({api,toast,onChange}) {
   }
   $('manage-sections').onclick=()=>open();
   $('sections-close').onclick=()=>dialog.close();dialog.addEventListener('cancel',e=>{if(pending)e.preventDefault();});
-  $('project-section').onchange=()=>{if(current)mutate('assign',{repo:current.id,sectionId:$('project-section').value||null,expectedSectionId:current.sectionId});};
-  return {open,setData(items,projects,active){sections=items;repos=projects;current=active;render();},setBusy(value){busy=value;controls();}};
+  return {open,setData(items,projects){sections=items;repos=projects;render();},setBusy(value){busy=value;controls();}};
 }

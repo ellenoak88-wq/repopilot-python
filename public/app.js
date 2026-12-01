@@ -58,14 +58,13 @@ function setBusy(value) {
   $('stop-button').disabled = !chatController;
   $('stop-button').classList.toggle('hidden', !chatController);
   sessionUI.setBusy(value); $('session-search').disabled=value;
-  $('regenerate-button').disabled=value || !history.length || historical(history.at(-1));
   $('sync-button').disabled=value || !active || active.demo;
   if (!value) updateEfforts(false);
 }
 async function refreshRepos() {
   const [repos, sections] = await Promise.all([api('/api/repos'),api('/api/sections')]);
   if(active) {const updated=repos.find(r=>r.id===active.id);if(updated)active={...active,sectionId:updated.sectionId,pinned:updated.pinned};}
-  discovery.setImported(repos); sectionsUI.setData(sections,repos,active);
+  discovery.setImported(repos); sectionsUI.setData(sections,repos);
   sidebarUI.render(sections,repos,active);
 }
 let visibleNote = null, noteRevision = 0;
@@ -202,8 +201,8 @@ function answerEvidence(item, content) {
   return section;
 }
 function addMessage(item) {
-  const user = el('article', 'message user'); user.append(el('div', 'message-label', 'YOU'), el('div', 'message-content', item.question));
-  const assistant = el('article', 'message assistant'); const label = el('div', 'message-label', 'REPOPILOT');
+  const user = el('article', 'message user'); user.append(el('div', 'message-label', 'You'), el('div', 'message-content', item.question));
+  const assistant = el('article', 'message assistant'); const label = el('div', 'message-label', 'RepoPilot');
   label.append(el('small', '', item.mode === 'agent' ? `AGENT · ${item.model || '默认模型'} · ${item.effort || 'default'}` : '检索摘录 · 未调用生成模型'));
   if (historical(item)) label.append(el('small', '', `历史版本 · ${(item.repoSha || '未知').slice(0, 7)} · 当前源码已更新`));
   if (item.versionInferred) label.append(el('small', '', '版本由迁移时索引推定'));
@@ -239,7 +238,6 @@ function applyChatUpdates(items) {
   history.forEach(addMessage);
   messages.scrollTop = nearBottom ? messages.scrollHeight : oldTop;
   renderSources(history.at(-1));
-  $('regenerate-button').disabled = busy || historical(history.at(-1));
   refreshSessionList().catch(() => {});
 }
 async function openRepo(id, sessionId, checklistChoice=false) {
@@ -263,12 +261,11 @@ async function openRepo(id, sessionId, checklistChoice=false) {
   documentIndex.open(active);
   retrieval.setRepository(active, result.evaluation);
   $('messages').replaceChildren();
-  if (!history.length) { const empty = el('div', 'empty-chat'); empty.append(el('b', '', '从好奇，到理解。'), document.createTextNode('选择一个问题，或描述你想了解的代码。')); $('messages').append(empty); }
+  if (!history.length) { const empty = el('div', 'empty-chat'); empty.append(el('b', '', '从好奇，到理解。'), document.createTextNode('描述你想了解的代码。')); $('messages').append(empty); }
   history.forEach(addMessage); renderSources(history.at(-1));
   sessionSync.open(active.id, currentSession.id, currentSession.history_revision, history.at(-1)?.id ?? 0);
   await refreshRepos();
   if (opening !== repoOpenVersion) return;
-  $('regenerate-button').disabled=!history.length || historical(history.at(-1));
   $('sync-button').disabled=!!active.demo;
   $('question').focus();
 }
@@ -300,7 +297,6 @@ async function sessionAction(action,session) {
     else {await refreshSessionList();sessionUI.focusMenu(session.id);}
   }catch(error){toast(error.message);}finally{setBusy(false);sessionUI.focusMenu(session.id);}
 }
-$('regenerate-button').onclick=()=>{const latest=history.at(-1);if(latest)submitQuestion(latest.question,latest.id);};
 function showView(view) {
   ['welcome', 'project'].forEach(id => $(id).classList.toggle('hidden', id !== view));
   $('new-repo').classList.toggle('active', view === 'welcome');
@@ -363,7 +359,7 @@ async function importRepository(url, reuseExisting = false, sync = false) {
     if (job.warnings?.length) toast(job.warnings.join(' '));
   } catch (e) { toast(e.message); } finally { setBusy(false); $('progress-panel').classList.add('hidden'); }
 }
-async function submitQuestion(question, regenerateId) {
+async function submitQuestion(question) {
   if (!active || busy || !question.trim()) return;
   if (!modelConfigured) { toast('请先配置模型 API Key，再发送问题。'); return; }
   if (!/^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,127}$/.test(selectedModel())) { toast('请选择模型或输入有效的模型 ID。'); return; }
@@ -377,7 +373,7 @@ async function submitQuestion(question, regenerateId) {
   let completed = false; let frame;
   const paint = () => { frame = null; renderAnswer(view.content, item); $('messages').scrollTop = $('messages').scrollHeight; };
   try {
-    const response = await fetch('/api/chat/stream', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ repo: active.id, sessionId:currentSession.id, regenerateId, question, model: item.model, effort: item.effort }), signal: chatController.signal });
+    const response = await fetch('/api/chat/stream', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ repo: active.id, sessionId:currentSession.id, question, model: item.model, effort: item.effort }), signal: chatController.signal });
     if (!response.ok) { const error = await response.json(); throw Error(error.error || '请求失败'); }
     for await (const message of readSSE(response.body)) {
       const event = JSON.parse(message.data);
@@ -392,7 +388,7 @@ async function submitQuestion(question, regenerateId) {
       }
       if (event.type === 'done') {
         completed = true; Object.assign(item, event.result);
-        if(regenerateId!==undefined)history=history.map(h=>h.id===regenerateId?event.result:h);else history.push(event.result);
+        history.push(event.result);
         cancelAnimationFrame(frame); paint(); renderSources(item); $('question').value = '';
         view.trace.querySelector('summary').textContent = `${item.trace.length} 个执行步骤 · 已完成`;
         $('messages').replaceChildren();history.forEach(addMessage);$('messages').scrollTop=$('messages').scrollHeight;
@@ -414,14 +410,6 @@ $('stop-button').onclick = () => chatController?.abort();
 
 $('chat-form').onsubmit = e => { e.preventDefault(); submitQuestion($('question').value); };
 $('question').onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); submitQuestion($('question').value); } };
-document.querySelectorAll('[data-question]').forEach(button => {
-  button.onclick = () => {
-    const input = $('question');
-    input.value = button.dataset.question;
-    input.focus();
-    input.setSelectionRange(input.value.length, input.value.length);
-  };
-});
 $('export-button').onclick = () => {
   if (!active) return;
   const text = `# ${active.id} · ${currentSession?.title || '探索笔记'}\n\nCommit: ${active.sha}\n\n` + history.map(h => `## ${h.question}\n\n回答版本：${h.repoSha || "未知"}${h.versionInferred ? "（迁移时推定）" : ""}\n\n${h.answer}\n\n### 参考来源\n${h.sources.map(s => `- [${s.id}] ${s.path}:${s.start}–${s.end}${s.url ? ` (${s.url})` : ''}`).join('\n')}`).join('\n\n---\n\n');

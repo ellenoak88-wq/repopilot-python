@@ -43,7 +43,7 @@
         <button id="doc-clear" class="secondary" type="button">清除全部向量索引</button>
         <span id="doc-error" role="status"></span>
       </details>
-      <label class="project-section-field">所属分区<select id="project-section" aria-label="当前项目所属分区"><option value="">未分区</option></select></label>
+
 
       <div id="project-stats" class="stats"></div>
       <p id="sync-summary" class="muted"></p><div id="coverage" class="coverage hidden"></div>
@@ -77,7 +77,7 @@
   </div>
 </details>
 
-      <div class="explorer-grid"><section class="conversation"><div class="panel-title">项目问答</div><div class="session-bar"><div><strong id="session-title">默认会话</strong><small id="session-count"></small></div><div class="session-actions"><button type="button" id="new-session" class="secondary">＋ 新会话</button></div><input id="session-search" aria-label="搜索会话" placeholder="搜索会话名称或对话内容…"><div id="session-list" class="session-list" role="list" aria-label="会话列表"></div></div><div id="prompts" class="prompts"><button data-question="请根据仓库文档生成项目上手路线：项目用途、安装启动方式、入口文件、推荐阅读顺序和第一次贡献建议。">✧ 生成上手路线</button><button data-question="项目的主要架构与入口文件是什么？请引用源码。">⌘ 理解项目架构</button><button data-question="如何运行测试并开始贡献？请给出文档依据。">↗ 开始第一次贡献</button></div><button type="button" id="regenerate-button" class="secondary regenerate">↻ 重新生成上一条</button><div id="messages" class="messages" aria-live="polite"></div><form id="chat-form" class="composer"><label for="question" class="sr-only">关于仓库的问题</label><textarea id="question" rows="2" maxlength="2000" placeholder="例如：一个请求从入口到数据层，经过哪些文件？" required></textarea>
+      <div class="explorer-grid"><section class="conversation"><div class="panel-title">项目问答</div><div class="session-bar"><div><strong id="session-title">默认会话</strong><small id="session-count"></small></div><div class="session-actions"><button type="button" id="new-session" class="secondary">＋ 新会话</button></div><input id="session-search" aria-label="搜索会话" placeholder="搜索会话名称或对话内容…"><div id="session-list" class="session-list" role="list" aria-label="会话列表"></div></div><div id="messages" class="messages" aria-live="polite"></div><form id="chat-form" class="composer"><label for="question" class="sr-only">关于仓库的问题</label><textarea id="question" rows="2" maxlength="2000" placeholder="例如：一个请求从入口到数据层，经过哪些文件？" required></textarea>
           <div class="composer-toolbar">
             <button id="wiki-open" type="button" class="secondary">项目 Wiki</button>
             <button id="model-toggle" class="model-toggle" type="button" aria-expanded="false" aria-controls="model-panel" aria-label="选择模型与推理等级">
