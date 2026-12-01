@@ -78,7 +78,7 @@ async def test_import_job_and_busy_lock(store):
         else:
             raise AssertionError("Import job did not finish")
         assert job["repo"]["id"] == REPO
-        assert job["checklistChoice"] and not job["warnings"]
+        assert job["firstImport"] and job["checklistChoice"] and not job["warnings"]
         assert (await c.get("/api/checklist", params={"repo": REPO})).json()["plan"] is None
         index = (await c.get("/api/document-index", params={"repo": REPO})).json()
         assert any(t["kind"] == "markdown" and t["enabled"] for t in index["types"])
@@ -135,6 +135,7 @@ async def test_chat_in_other_repo_during_import(tmp_path, monkeypatch, stream):
                     break
                 await asyncio.sleep(.01)
             assert status["state"] == "done" and status["repo"]["sha"] == "new"
+            assert status["firstImport"] is False
             # Completing the import must not release the chat's foreground guard.
             assert (await c.post("/api/chat",json=body)).status_code == 409
             finish_answer.set()
@@ -182,6 +183,10 @@ async def test_import_uses_configured_model_and_indexes_even_on_generation_error
             assert plan["introduction"].startswith("先阅读") and all(t["source"]["text"] for t in plan["tasks"])
         else:
             assert (await c.get("/api/checklist", params={"repo": REPO})).json()["generationError"] and plan is None
+            retry = await c.post("/api/checklist/generate", json={"repo": REPO, "revision": 0, "generation": "local"})
+            retry.raise_for_status()
+            refreshed = (await c.get("/api/checklist", params={"repo": REPO})).json()
+            assert refreshed["plan"] and refreshed["generationError"] is None
 
 
 async def test_stream_error_is_not_saved_and_releases_lock(store):

@@ -230,7 +230,7 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
                     warnings.append(str(exc))
             documents.prepare(repo)
             job.update(state="done", progress=100, message="导入完成", repo=repo,
-                       checklistChoice=choice, warnings=warnings)
+                       firstImport=existing is None, checklistChoice=choice, warnings=warnings)
         except Exception as e:
             job.update(state="error", error=str(e) if isinstance(e, ValueError) else "仓库导入失败，请重试。")
         finally:
@@ -652,10 +652,13 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
                             raise ApiError(400, "未知的清单生成方式。")
                         config = select_model()
                         if mode != "local" and config["key"]:
-                            return await checklists.generate_model(repo, body.get("planId"), body.get("revision"), config)
-                        if mode == "model":
+                            result = await checklists.generate_model(repo, body.get("planId"), body.get("revision"), config)
+                        elif mode == "model":
                             raise ApiError(400, "请先在服务端配置模型。")
-                        return checklists.generate(repo, body.get("planId"), body.get("revision"))
+                        else:
+                            result = checklists.generate(repo, body.get("planId"), body.get("revision"))
+                        checklist_errors.pop(repo["id"], None)
+                        return result
                     return checklists.update(repo, body)
                 if path in ("/api/sessions/create", "/api/sessions/rename", "/api/sessions/delete", "/api/sessions/pin"):
                     return update_session(path, body)

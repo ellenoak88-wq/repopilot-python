@@ -16,6 +16,7 @@ let currentSession = null;
 let chatController = null; let repoOpenVersion=0;
 let importing = false;
 const pendingChecklistChoices = new Set();
+const firstChecklistVisits = new Set();
 let modelCatalog = []; let modelConfigured = false; let active = null; let files = []; let history = []; let busy = false; let toastTimer;
 const sessionSync = createSessionSync(applyChatUpdates, async session => {
   sessionSync.close();
@@ -244,11 +245,12 @@ function applyChatUpdates(items) {
   renderSources(history.at(-1));
   refreshSessionList().catch(() => {});
 }
-async function openRepo(id, sessionId, checklistChoice=false) {
+async function openRepo(id, sessionId) {
   if (busy) return;
   const opening=++repoOpenVersion;
   const result = await api(`/api/repo?id=${encodeURIComponent(id)}${sessionId ? `&session=${encodeURIComponent(sessionId)}` : ''}`);
   if(opening!==repoOpenVersion || chatController)return;
+  const entering = active?.id !== id || !$('welcome').classList.contains('hidden');
   active = result.repo; files = result.files; history = result.history; currentSession=result.session;
   renderUpdateNote(result.updateNote);
   sidebarUI.revealSession(active, currentSession, result.sessions);
@@ -263,7 +265,8 @@ async function openRepo(id, sessionId, checklistChoice=false) {
   $('coverage').textContent = `当前为部分索引：已收录 ${active.fileCount} 个文件（已发现候选 ${active.totalEligible} 个，失败 ${active.failedFiles?.length || 0} 个）。${skipped ? skipped + '。' : ''}未收录文件不会作为回答依据。`;
   explorer.setRepository(active, files);
   const offerChecklist = pendingChecklistChoices.delete(id);
-  checklist.setRepository(active, checklistChoice || offerChecklist);
+  const firstVisit = firstChecklistVisits.delete(id);
+  checklist.setRepository(active, {prompt: offerChecklist, entering, firstVisit});
   documentIndex.open(active);
   retrieval.setRepository(active, result.evaluation);
   $('messages').replaceChildren();
@@ -273,7 +276,7 @@ async function openRepo(id, sessionId, checklistChoice=false) {
   await refreshRepos();
   if (opening !== repoOpenVersion) return;
   syncImportControls();
-  $('question').focus();
+  if (!firstVisit && !$('checklist-choice').open) $('question').focus({preventScroll:true});
 }
 async function refreshSessionList() {
   if (active) await sidebarUI.refreshSessions(active.id);
@@ -372,10 +375,10 @@ async function importRepository(url, reuseExisting = false, sync = false) {
       await new Promise(resolve => setTimeout(resolve, 700)); job = await api(`/api/jobs/${job.id}`);
     }
     if (job.state === 'error') throw Error(job.error);
+    if (job.firstImport) firstChecklistVisits.add(job.repo.id);
     if (job.checklistChoice) pendingChecklistChoices.add(job.repo.id);
     if (follow && opening === repoOpenVersion && !busy) {
       await openRepo(job.repo.id, sessionId);
-      if (job.id && !sync && active?.id === job.repo.id) $('checklist-panel').open = true;
       if (job.warnings?.length) toast(job.warnings.join(' '));
     } else {
       await refreshRepos();

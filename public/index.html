@@ -69,14 +69,25 @@
   <button id="checklist-configure" class="primary" type="button">配置模型</button>
   <button id="checklist-local" class="secondary" type="button">不使用模型生成</button>
 </dialog>
-<details id="checklist-panel" class="checklist-panel">
-  <summary class="checklist-heading"><strong>项目上手清单</strong><span id="checklist-summary"></span></summary>
-  <div class="checklist-content">
-    <div class="checklist-toolbar"><div><p id="checklist-progress-label"></p><progress id="checklist-progress" max="1" value="0" aria-label="上手任务完成进度"></progress></div><div class="checklist-actions"><button id="checklist-generate" class="primary" type="button" disabled>生成上手清单</button><button id="checklist-refresh" class="secondary" type="button">刷新清单</button><button id="checklist-export" class="secondary" type="button" disabled>导出清单 ↓</button></div></div>
-    <p id="checklist-meta" class="checklist-meta"></p><p id="checklist-warning" class="checklist-warning hidden"></p><p id="checklist-status" class="checklist-status" role="status"></p>
-    <div id="checklist-tasks" class="checklist-stages"></div>
+<section id="checklist-panel" class="checklist-panel" aria-labelledby="checklist-title">
+  <div class="checklist-header">
+    <button id="checklist-toggle" class="checklist-heading" aria-expanded="false" aria-controls="checklist-body" type="button">
+      <strong id="checklist-title">项目上手清单</strong><span id="checklist-summary"></span><span id="checklist-resume"></span>
+    </button>
+    <button class="checklist-more" type="button" popovertarget="checklist-menu" aria-label="清单操作">⋯</button>
+    <div id="checklist-menu" popover>
+      <button id="checklist-generate" type="button" disabled>生成上手清单</button>
+      <button id="checklist-refresh" type="button">刷新清单</button>
+      <button id="checklist-export" type="button" disabled>导出 Markdown</button>
+    </div>
   </div>
-</details>
+  <div id="checklist-body" class="checklist-content" hidden>
+    <div id="checklist-warning" class="checklist-warning" hidden></div>
+    <p id="checklist-status" class="checklist-status" role="status"></p>
+    <div id="checklist-tasks"></div>
+    <p id="checklist-meta" class="checklist-meta"></p>
+  </div>
+</section>
 
       <div class="explorer-grid"><section class="conversation"><div class="panel-title">项目问答 <span id="session-title"></span></div><div id="messages" class="messages" aria-live="polite"></div><form id="chat-form" class="composer"><label for="question" class="sr-only">关于仓库的问题</label><textarea id="question" rows="2" maxlength="2000" placeholder="例如：一个请求从入口到数据层，经过哪些文件？" required></textarea>
           <div class="composer-toolbar">

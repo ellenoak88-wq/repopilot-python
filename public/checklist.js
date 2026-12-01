@@ -16,7 +16,10 @@ export function checklistMarkdown(data) {
       if (task.source.truncated) lines.push('（以上为截取的证据片段，完整内容请打开源码。）', '');
       if (task.note) lines.push('备注：', ...task.note.split('\n').map(line => '> ' + escapeMarkdown(line)), '');
     }
-    for (const gap of plan.gaps.filter(g => g.stage === stage.id)) lines.push(`待确认：${gap.message}`, '');
+  }
+  if (plan.gaps.length) {
+    lines.push('## 待确认', '');
+    for (const gap of plan.gaps) lines.push('- ' + gap.title + '：' + gap.message);
   }
   return lines.join('\n');
 }
@@ -30,6 +33,8 @@ export function createChecklist(openFile) {
     return element;
   };
   let repo = null, data = null, loaded = false, working = false, version = 0, reader = null, message = '';
+  let selectedStage, failedAction = '';
+  const body = $('checklist-body'), toggle = $('checklist-toggle'), menu = $('checklist-menu');
   const drafts = new Map(), notesOpen = new Set();
 
   async function request(path, body, signal) {
@@ -46,38 +51,115 @@ export function createChecklist(openFile) {
     $('checklist-refresh').disabled = working;
     $('checklist-export').disabled = working || !data?.plan || drafts.size > 0;
     $('checklist-generate').textContent = data?.plan ? '重新生成清单' : '生成上手清单';
-    $('checklist-status').textContent = message || (data?.generating ? '正在后台生成中文上手清单…' : data?.generationError && !data?.plan ? data.generationError : working ? '正在加载…' : '');
+    $('checklist-status').textContent = message || (data?.generating ? '正在后台生成中文上手清单…' : working ? '正在加载…' : '');
   }
 
   function adopt(next) {
-    if (data?.plan?.id !== next.plan?.id) { drafts.clear(); notesOpen.clear(); }
+    if (data?.plan?.id !== next.plan?.id) { drafts.clear(); notesOpen.clear(); selectedStage = undefined; }
     data = next; loaded = true;
+  }
+
+  function nextTask() {
+    if (!data?.plan) return;
+    for (const stage of data.stages) {
+      const task = data.plan.tasks.find(t => t.stage === stage.id && !t.completed);
+      if (task) return task;
+    }
+  }
+
+  function expand(open) {
+    toggle.setAttribute('aria-expanded', String(open));
+    body.hidden = !open;
+    selectedStage = undefined;
+    menu.hidePopover();
+    render();
+  }
+
+  toggle.onclick = () => {
+    expand(body.hidden);
+    if (!body.hidden) {
+      const task = nextTask();
+      if (task && !data.stale) {
+        const checkbox = $('task-' + task.id);
+        checkbox.focus({preventScroll:true});
+        checkbox.closest('article').scrollIntoView({block:'nearest'});
+      }
+    }
+  };
+  menu.addEventListener('click', e => { if (e.target.closest('button')) menu.hidePopover(); });
+
+  function actionButton(text, handler) {
+    const button = make('button', 'checklist-action', text);
+    button.type = 'button';
+    button.disabled = working || !!data?.generating;
+    button.onclick = handler;
+    return button;
   }
 
   function render() {
     actions();
-    const plan = data?.plan;
+    const plan = data?.plan, next = nextTask();
     const completed = plan?.tasks.filter(t => t.completed).length || 0;
-    $('checklist-summary').textContent = plan ? `${completed}/${plan.tasks.length} 已完成${data.stale ? ' · 索引已变化' : ''}` : '生成路线，记录进度';
-    $('checklist-progress').max = plan?.tasks.length || 1; $('checklist-progress').value = completed;
-    $('checklist-progress-label').textContent = plan ? `${completed}/${plan.tasks.length} 项任务完成 · 手动记录` : '根据当前仓库证据生成';
-    $('checklist-warning').classList.toggle('hidden', !data?.stale);
-    $('checklist-warning').textContent = data?.stale ? '仓库索引已变化。旧清单仍保留，但进度记录和源码跳转已暂停；重新生成后会使用新索引并重置旧进度。' : '';
-    $('checklist-meta').textContent = plan ? `${plan.fileCount} 个已索引文件 · ${plan.partial ? '部分索引 · ' : ''}commit ${plan.sha.slice(0, 10)} · 更新于 ${new Date(plan.updatedAt).toLocaleString('zh-CN')}` : '每项任务都有文件与行号依据；尚无依据的环节会标记为待确认。';
+    $('checklist-summary').textContent = plan ? completed + '/' + plan.tasks.length + ' 已完成' : '';
+    $('checklist-resume').textContent = !body.hidden ? '收起清单' : data?.stale ? '索引已变化'
+      : failedAction || data?.generationError ? '查看异常' : next ? '继续阅读 ' + next.source.path
+      : plan?.tasks.length ? '查看已完成清单' : data?.generating ? '正在生成…' : '查看清单';
+
+    const warning = $('checklist-warning');
+    warning.replaceChildren();
+    if (data?.stale || data?.generationError || failedAction) {
+      const reason = data?.stale ? '仓库索引已变化，更新清单后可继续记录进度和跳转源码。'
+        : data?.generationError || message;
+      const refresh = failedAction === 'load';
+      warning.append(make('span', '', reason), actionButton(refresh ? '重新加载' : data?.stale ? '重新生成' : '重试生成',
+        () => refresh ? load() : $('checklist-generate').click()));
+      if (message === reason) $('checklist-status').textContent = '';
+    }
+    warning.hidden = !warning.childElementCount;
+    $('checklist-meta').textContent = plan ? (plan.partial ? '部分索引 · ' : '') + plan.fileCount + ' 个文件 · commit ' + plan.sha.slice(0, 10) : '';
     const content = $('checklist-tasks'); content.replaceChildren();
-    if (!plan) { content.append(make('p', 'checklist-empty', loaded ? '点击“生成上手清单”，整理阅读、环境、测试和贡献步骤。' : '正在读取清单…')); return; }
-    if (plan.introduction) content.append(make('p', 'checklist-introduction', plan.introduction));
+    if (!plan) {
+      if (loaded && !working && !data?.generating && warning.hidden)
+        content.append(actionButton('生成上手清单', () => $('checklist-generate').click()));
+      return;
+    }
+    const first = plan.tasks[0];
+    const localIntro = [repo.description?.trim(), first ? '从 ' + first.source.path + ' 开始了解 ' + repo.name + '。'
+      : '当前索引还没有可定位到原文的上手任务。'].filter(Boolean).join(' ');
+    content.append(make('p', 'checklist-introduction', plan.introduction || localIntro));
+    const currentStage = selectedStage === undefined ? (next || first)?.stage : selectedStage;
     for (const stage of data.stages) {
-      const section = make('section', 'checklist-stage'); section.append(make('h3', '', stage.title));
-      for (const task of plan.tasks.filter(t => t.stage === stage.id)) {
+      const tasks = plan.tasks.filter(t => t.stage === stage.id);
+      const section = make('section', 'checklist-stage');
+      const heading = make('h3'), count = tasks.filter(t => t.completed).length;
+      const control = make(tasks.length ? 'button' : 'span', 'checklist-stage-heading');
+      control.append(make('span', '', stage.title), make('small', '', count + '/' + tasks.length));
+      heading.append(control);
+      section.append(heading);
+      content.append(section);
+      if (!tasks.length) continue;
+      control.type = 'button'; control.id = 'stage-toggle-' + stage.id;
+      control.setAttribute('aria-expanded', String(stage.id === currentStage));
+      const rows = make('div'); rows.id = 'stage-tasks-' + stage.id;
+      control.setAttribute('aria-controls', rows.id);
+      section.append(rows); rows.hidden = stage.id !== currentStage;
+      control.onclick = () => {
+        selectedStage = rows.hidden ? stage.id : null;
+        for (const button of content.querySelectorAll('button.checklist-stage-heading')) {
+          const open = button.id === 'stage-toggle-' + selectedStage;
+          button.setAttribute('aria-expanded', String(open));
+          $(button.getAttribute('aria-controls')).hidden = !open;
+        }
+      };
+      for (const task of tasks) {
         const card = make('article', `checklist-task${task.completed ? ' is-complete' : ''}`); card.dataset.task = task.id;
         const label = make('label', 'checklist-task-title');
         const check = make('input'); check.type = 'checkbox'; check.checked = task.completed; check.id = `task-${task.id}`;
         check.disabled = working || data.stale;
         check.onchange = () => mutate('/api/checklist/update', { taskId: task.id, completed: check.checked }, check.id);
         label.append(check, make('span', '', task.title));
-        const source = make('button', 'checklist-source', `${task.source.path} · L${task.source.start}–${task.source.end}`); source.type = 'button';
-        source.disabled = data.stale; source.onclick = () => openFile(repo.id, task.source.path, task.source.start, task.source.end);
+        const source = make('button', 'checklist-source', `${task.source.path}:L${task.source.start}–${task.source.end}`); source.type = 'button';
+        source.disabled = data.stale; source.onclick = () => openFile(repo.id, task.source.path, task.source.start, task.source.end, repo.indexVersion);
         const evidence = make('details', 'checklist-evidence'); evidence.append(make('summary', '', '查看依据原文'), make('pre', '', task.source.text));
         if (task.source.truncated) evidence.append(make('small', '', '此处为截取片段，可打开源码查看完整内容。'));
         const notes = make('details', 'checklist-notes'); notes.open = notesOpen.has(task.id);
@@ -93,17 +175,22 @@ export function createChecklist(openFile) {
         };
         save.onclick = () => mutate('/api/checklist/update', { taskId: task.id, note: text.value }, save.id);
         notes.append(summary, text, save, make('small', '', '保存后可跨会话保留，并包含在导出文件中。'));
-        card.append(label, make('p', 'checklist-description', task.description), source, evidence, notes); section.append(card);
+        card.append(label, make('p', 'checklist-description', task.description), source, evidence, notes); rows.append(card);
       }
-      for (const gap of plan.gaps.filter(g => g.stage === stage.id)) section.append(make('p', 'checklist-gap', `待确认：${gap.message}`));
-      content.append(section);
+    }
+    if (plan.gaps.length) {
+      const gaps = make('details', 'checklist-gaps');
+      gaps.append(make('summary', '', '待确认（' + plan.gaps.length + '）'));
+      const list = make('ul');
+      for (const gap of plan.gaps) list.append(make('li', '', gap.title + '：' + gap.message));
+      gaps.append(list); content.append(gaps);
     }
   }
 
   async function load() {
     if (!repo) return;
     const token = ++version, repoId = repo.id;
-    reader?.abort(); reader = new AbortController(); working = true; message = ''; render();
+    reader?.abort(); reader = new AbortController(); working = true; message = ''; failedAction = ''; render();
     try {
       const next = await request(`/api/checklist?repo=${encodeURIComponent(repoId)}`, undefined, reader.signal);
       if (token === version) {
@@ -111,7 +198,7 @@ export function createChecklist(openFile) {
         if (next.generating) setTimeout(() => { if (token === version) load(); }, 1500);
       }
     } catch (error) {
-      if (token === version && error.name !== 'AbortError') message = error.message;
+      if (token === version && error.name !== 'AbortError') { message = error.message; failedAction = 'load'; }
     } finally { if (token === version) { working = false; render(); } }
   }
 
@@ -119,16 +206,20 @@ export function createChecklist(openFile) {
     if (!repo || working || !loaded) return;
     const token = version, repoId = repo.id;
     const body = { repo: repoId, planId: data.plan?.id ?? null, revision: data.plan?.revision ?? 0, ...extra };
-    working = true; message = ''; render();
+    working = true; message = ''; failedAction = ''; render();
     try {
       const next = await request(path, body);
       if (token !== version) return;
       if (Object.hasOwn(extra, 'note')) drafts.delete(extra.taskId);
+      const previous = nextTask();
       adopt(next);
+      if (extra.completed && previous?.id === extra.taskId && previous.stage !== nextTask()?.stage)
+        selectedStage = undefined;
       message = path.endsWith('/generate') ? '清单已生成。完成状态需手动记录。' : '进度与备注已保存。';
     } catch (error) {
       if (token !== version) return;
       message = error.message;
+      if (path.endsWith('/generate')) failedAction = 'generate';
       if (error.status === 409) {
         try {
           const next = await request(`/api/checklist?repo=${encodeURIComponent(repoId)}`);
@@ -136,7 +227,14 @@ export function createChecklist(openFile) {
         } catch { /* Keep the error and offer an explicit refresh. */ }
       }
     } finally {
-      if (token === version) { working = false; render(); if (focusId) $(focusId)?.focus(); }
+      if (token === version) {
+        working = false;
+        render();
+        if (focusId) {
+          const target = $(focusId);
+          (target?.getClientRects().length ? target : $('task-' + nextTask()?.id) || toggle).focus({preventScroll:true});
+        }
+      }
     }
   }
 
@@ -167,10 +265,13 @@ export function createChecklist(openFile) {
   $('checklist-generate').onclick = async () => {
     if (drafts.size) { message = '请先保存未保存的备注，再重新生成清单。'; actions(); return; }
     if (data?.stale && !confirm('索引已变化，重新生成将重置旧清单的完成状态和备注。继续？')) return;
+    const token = version;
     try {
-      if ((await request('/api/status')).modelConfigured) await mutate('/api/checklist/generate', {generation:'model'});
+      const status = await request('/api/status');
+      if (version !== token) return;
+      if (status.modelConfigured) await mutate('/api/checklist/generate', {generation:'model'});
       else offerChoice();
-    } catch (error) { message = error.message; actions(); }
+    } catch (error) { if (token === version) { message = error.message; failedAction = 'generate'; render(); } }
   };
   $('checklist-refresh').onclick = () => { if (!working) load(); };
   $('checklist-export').onclick = () => {
@@ -180,12 +281,13 @@ export function createChecklist(openFile) {
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
   return {
-    async setRepository(next, prompt=false) {
-      if (!prompt && repo?.id === next.id && repo?.indexedAt === next.indexedAt) return;
+    async setRepository(next, {prompt=false, entering=false, firstVisit=false} = {}) {
+      if (entering || firstVisit) expand(firstVisit);
+      if (!prompt && !firstVisit && repo?.id === next.id && repo?.indexedAt === next.indexedAt) return;
       if (choice.open) choice.close();
-      repo = next; data = null; loaded = false; drafts.clear(); notesOpen.clear();
+      repo = next; data = null; loaded = false; selectedStage = undefined; drafts.clear(); notesOpen.clear();
       await load();
-      if (prompt && next === repo && loaded && !data?.plan) offerChoice();
+      if (prompt && next === repo && loaded && !data?.plan && !$('project').classList.contains('hidden')) offerChoice();
     },
   };
 }
