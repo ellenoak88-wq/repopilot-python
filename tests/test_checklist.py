@@ -30,6 +30,26 @@ def test_tasks_have_real_evidence_and_stable_ids():
         assert task["completed"] is False and task["note"] == ""
 
 
+def test_marketplace_tasks_follow_manifest_and_ci_instead_of_catalog_keywords():
+    files = {
+        "README.md": "# Plugins\n\n| Plugin | Quick install, test and pull request tools |",
+        ".cursor-plugin/marketplace.json": '{"plugins":[{"source":"./sample"}]}',
+        "sample/.cursor-plugin/plugin.json": '{"name":"sample"}',
+        "sample/README.md": "# Sample\n\n## Installation\n/add-plugin sample",
+        ".github/workflows/check.yml": "on:\n  pull_request:\njobs:\n  check:\n    steps:\n      - run: node validate.mjs",
+        "unrelated/cli/index.ts": "export const name = 'cli';",
+    }
+    tasks, gaps = build_tasks([{"path": p, "content": c} for p, c in files.items()])
+    assert not gaps
+    sources = {t["stage"]: t["source"] for t in tasks}
+    assert "/add-plugin sample" in sources["setup"]["text"]
+    assert sources["code"]["path"] == "sample/.cursor-plugin/plugin.json"
+    assert "run: node validate" in sources["test"]["text"]
+    assert sources["contribute"]["start"] == 2
+    _, missing = build_tasks([{"path": "README.md", "content": files["README.md"]}])
+    assert {"setup", "test", "contribute"} <= {g["stage"] for g in missing}
+
+
 def test_missing_evidence_is_marked_without_invented_commands():
     tasks, gaps = build_tasks([{"path": "random.py", "content": "print('hello')"}])
     assert len(tasks) == 1 and tasks[0]["stage"] == "code"

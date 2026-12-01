@@ -158,7 +158,7 @@ async def test_import_uses_configured_model_and_indexes_even_on_generation_error
         assert "简体中文" in messages[0]["content"] and config["key"] == "fixture"
         tasks = json.loads(messages[1]["content"])["tasks"]
         return {"introduction": "先阅读项目说明，再查看测试。" if valid else "Intro",
-                "descriptions": {t["id"]: "阅读文件并核对实现。" for t in tasks}}
+                "descriptions": {t["id"]: {"summary": "核对入口。", "detail": "阅读文件并核对实现。"} for t in tasks}}
 
     monkeypatch.setenv("OPENAI_API_KEY", "fixture")
     monkeypatch.setattr("repopilot.checklist.request_json", generate)
