@@ -1,6 +1,5 @@
 import { createSidebar } from './sidebar.js';
 import { createSessionSync } from './session-sync.js';
-import { createSessionList } from './session-list.js';
 import { createSections } from './sections.js';
 import { createWiki } from './wiki.js';
 import { createDocumentIndex } from './document-index.js';
@@ -13,7 +12,7 @@ import { sortModels, isListedModel } from './model-order.js';
 import { readSSE } from './sse.js';
 import { renderAnswer as renderMarkdownAnswer } from './render.js';
 const $ = id => document.getElementById(id);
-let currentSession = null; let sessions = []; let sessionSearchVersion = 0;
+let currentSession = null;
 let chatController = null; let repoOpenVersion=0;
 let modelCatalog = []; let modelConfigured = false; let active = null; let files = []; let history = []; let busy = false; let toastTimer;
 const sessionSync = createSessionSync(applyChatUpdates, async session => {
@@ -35,8 +34,11 @@ const discovery = createDiscovery(url => importRepository(url, true));
 const openWiki = createWiki({api, openFile});
 $('wiki-open').onclick = () => { if (active && !busy) openWiki(active); };
 const sectionsUI = createSections({api,toast,onChange:refreshRepos});
-const sidebarUI = createSidebar({root:$('repo-list'),onOpen:id=>openRepo(id).catch(e=>toast(e.message)),onRepoAction:repoAction,onSectionAction:sectionAction,onMove:moveRepo});
-const sessionUI = createSessionList({root:$('session-list'),onSelect:id=>openRepo(active.id,id).catch(e=>toast(e.message)),onAction:sessionAction});
+const sidebarUI = createSidebar({
+  root:$('repo-list'), onOpen:(id,sessionId)=>openRepo(id,sessionId).catch(e=>toast(e.message)),
+  onRepoAction:repoAction, onSectionAction:sectionAction, onMove:moveRepo, onSessionAction:sessionAction,
+  loadSessions:(repo,q)=>api('/api/sessions?' + new URLSearchParams({repo,q})),
+});
 const el = (tag, className, text) => { const node = document.createElement(tag); if (className) node.className = className; if (text !== undefined) node.textContent = text; return node; };
 async function api(path, body) {
   const response = await fetch(path, body === undefined ? {} : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
@@ -57,7 +59,6 @@ function setBusy(value) {
   $('send-button').classList.toggle('hidden', !!chatController);
   $('stop-button').disabled = !chatController;
   $('stop-button').classList.toggle('hidden', !chatController);
-  sessionUI.setBusy(value); $('session-search').disabled=value;
   $('sync-button').disabled=value || !active || active.demo;
   if (!value) updateEfforts(false);
 }
@@ -111,12 +112,13 @@ function moveRepo(repo,sectionId){
 }
 function repoAction(action,repo){
   if(busy)return;
+  if(action==='new-session'){createSession(repo.id);return;}
   if(action==='sync'){importRepository(repo.id, false, true);return;}
   if(action==='move'){sectionsUI.open(repo.id);return;}
   if(action==='pin'){sidebarMutation('/api/repos/pin',{repo:repo.id,pinned:!repo.pinned},repo.pinned?'已取消项目置顶。':'项目已在分区内置顶。');return;}
   if(action==='delete'&&confirm(`删除本地项目「${repo.id}」？将删除本地源码索引、该项目的全部会话、Wiki 专题、上手清单和向量索引。GitHub 仓库不受影响。`)){
     sidebarMutation('/api/repos/delete',{repo:repo.id,indexVersion:repo.indexVersion},'本地项目已删除。',()=>{
-      if(active?.id===repo.id){sessionSync.close();++repoOpenVersion;++sessionSearchVersion;active=null;currentSession=null;sessions=[];history=[];files=[];$('question').value='';showView('welcome');$('breadcrumb').textContent='仓库探索';}
+      if(active?.id===repo.id){sessionSync.close();++repoOpenVersion;active=null;currentSession=null;history=[];files=[];$('question').value='';showView('welcome');$('breadcrumb').textContent='仓库探索';}
     });
   }
 }
@@ -242,12 +244,13 @@ function applyChatUpdates(items) {
 }
 async function openRepo(id, sessionId, checklistChoice=false) {
   if (busy) return;
-  const opening=++repoOpenVersion; ++sessionSearchVersion;
+  const opening=++repoOpenVersion;
   const result = await api(`/api/repo?id=${encodeURIComponent(id)}${sessionId ? `&session=${encodeURIComponent(sessionId)}` : ''}`);
   if(opening!==repoOpenVersion || chatController)return;
-  active = result.repo; files = result.files; history = result.history; currentSession=result.session; sessions=result.sessions;
+  active = result.repo; files = result.files; history = result.history; currentSession=result.session;
   renderUpdateNote(result.updateNote);
-  $('session-search').value=''; renderSessions();
+  sidebarUI.revealSession(active, currentSession, result.sessions);
+  $('session-title').textContent = currentSession.title;
   showView('project');
   $('breadcrumb').textContent = active.id; $('project-name').textContent = active.name; $('project-description').textContent = active.description;
   $('project-stats').replaceChildren(...[`${active.language}`, `${active.fileCount} 个文件`, `${active.chunkCount} 个片段`, active.demo ? '内置演示数据' : `commit ${active.sha.slice(0, 7)}`].map(t => el('span', '', t)));
@@ -269,33 +272,33 @@ async function openRepo(id, sessionId, checklistChoice=false) {
   $('sync-button').disabled=!!active.demo;
   $('question').focus();
 }
-function renderSessions(items = sessions) {
-  sessionUI.render(items,currentSession?.id);
-  $('session-title').textContent=currentSession?.title || '会话';
-  $('session-count').textContent=`${items.length} 个会话${$('session-search').value ? ' · 搜索结果':''}`;
-}
 async function refreshSessionList() {
-  const version=++sessionSearchVersion, repo=active?.id;if(!repo)return;
-  const items=await api(`/api/sessions?repo=${encodeURIComponent(repo)}&q=${encodeURIComponent($('session-search').value)}`);
-  if(version===sessionSearchVersion && active?.id===repo){sessions=items;const selected=items.find(s=>s.id===currentSession?.id);if(selected)currentSession=selected;renderSessions(items);}
+  if (active) await sidebarUI.refreshSessions(active.id);
 }
-$('session-search').oninput=()=>refreshSessionList().catch(e=>toast(e.message));
-$('new-session').onclick=async()=>{
-  if(busy||!active)return;const repo=active.id;setBusy(true);
+async function createSession(repo) {
+  if (busy) return;
+  ++repoOpenVersion;
+  setBusy(true);
   try{const session=await api('/api/sessions/create',{repo,title:'新会话'});setBusy(false);await openRepo(repo,session.id);}catch(error){toast(error.message);}finally{setBusy(false);}
-};
-async function sessionAction(action,session) {
-  if(busy||!active)return;
-  const repo=active.id, body={repo,sessionId:session.id};
+}
+async function sessionAction(action,repo,session) {
+  if(busy)return;
+  const body={repo,sessionId:session.id};
   if(action==='delete'&&!confirm(`删除「${session.title}」及其全部对话？此操作无法撤销。`))return;
   if(action==='rename'){const title=prompt('会话名称（最多 80 字）',session.title);if(title===null)return;body.title=title;}
   if(action==='pin')body.pinned=!session.pinned;
-  setBusy(true); ++sessionSearchVersion;
+  ++repoOpenVersion; setBusy(true);
   try{
-    await api(`/api/sessions/${action}`,body);
+    const result = await api(`/api/sessions/${action}`,body);
     if(action==='delete'&&currentSession?.id===session.id){setBusy(false);await openRepo(repo);}
-    else {await refreshSessionList();sessionUI.focusMenu(session.id);}
-  }catch(error){toast(error.message);}finally{setBusy(false);sessionUI.focusMenu(session.id);}
+    else {
+      if (active?.id === repo && currentSession?.id === session.id) {
+        currentSession = result.sessions.find(s=>s.id===session.id) || currentSession;
+        $('session-title').textContent = currentSession.title;
+      }
+      await sidebarUI.refreshSessions(repo);
+    }
+  }catch(error){toast(error.message);}finally{setBusy(false);sidebarUI.focusSessionMenu(session.id);}
 }
 function showView(view) {
   ['welcome', 'project'].forEach(id => $(id).classList.toggle('hidden', id !== view));
