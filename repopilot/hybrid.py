@@ -10,7 +10,7 @@ from pathlib import Path
 
 from typing import NotRequired, TypedDict
 
-from .chunking import search_text
+from .chunking import chunk_file, search_text
 from .completion import load_index
 from .serena_search import explicit_names, named_definitions, search_symbols, symbol_documents
 from .query_rewrite import rewrite_query
@@ -88,7 +88,18 @@ def dense_scores(vectors, query, owners, allowed):
     return sorted(((i, s) for i, s in best.items() if s > 0), key=lambda pair: (-pair[1], pair[0]))
 
 
+DOCUMENT_TYPES = {"markdown": (".md",), "json": (".json",), "yaml": (".yaml", ".yml"),
+                  "toml": (".toml",), "text": (".txt",), "rst": (".rst",)}
+
+
+def document_type(path):
+    suffix = Path(path).suffix.lower()
+    return next((kind for kind, suffixes in DOCUMENT_TYPES.items() if suffix in suffixes), None)
+
+
 def index_tables(scope):
+    if scope in DOCUMENT_TYPES:
+        return f"doc_{scope}_indexes", f"doc_{scope}_batches"
     # Historical tables always contain the complete corpus (including source).
     if scope == "full":
         return "vector_indexes", "vector_batches"
@@ -99,6 +110,8 @@ def index_tables(scope):
 
 def vector_chunks(chunks, scope):
     # Use exactly the same classification used to route semantic candidates.
+    if scope in DOCUMENT_TYPES:
+        return [c for c in chunks if document_type(c["path"]) == scope]
     return chunks if scope == "full" else [c for c in chunks if file_kind(c["path"]) != "source"]
 
 
@@ -115,7 +128,7 @@ class HybridRetrieval:
             raise ValueError("REPO_MAX_VECTOR_WINDOWS 必须为正整数。")
         self.db_file = store.filename
         self.serena_dir = Path(serena_dir) if serena_dir is not None else store.data_dir
-        for scope in ("routed", "full"):
+        for scope in ("routed", "full", *DOCUMENT_TYPES):
             indexes, batches = index_tables(scope)
             with store.db:
                 blob = "BYTEA" if store.postgres else "BLOB"
@@ -144,10 +157,20 @@ class HybridRetrieval:
             return "full", "ready"  # Older full indexes remain usable before a routed build.
         return "routed", state
 
-    async def build(self, repo, progress=lambda *_: None, *, force=False, scope="routed"):
+    async def document_chunks(self, rid, scope):
+        suffixes = DOCUMENT_TYPES[scope]
+        conditions = " OR ".join("lower(path) LIKE ?" for _ in suffixes)
+        rows = self.store.db.execute(f"SELECT path,content FROM files WHERE repo=? AND ({conditions}) ORDER BY {self.store.path_order}",
+                                     (rid, *("%" + suffix for suffix in suffixes))).fetchall()
+        return await asyncio.to_thread(lambda: [chunk for path, content in rows for chunk in chunk_file(path, content)])
+
+    async def build(self, repo, progress=lambda *_: None, *, force=False, scope="routed", on_windows=None, before_publish=None):
         indexes, batches = index_tables(scope)
         async with self.build_lock:
-            chunks = vector_chunks(self.store.chunks(repo["id"]), scope)
+            if scope in DOCUMENT_TYPES:
+                chunks = await self.document_chunks(repo["id"], scope)
+            else:
+                chunks = vector_chunks(self.store.chunks(repo["id"]), scope)
             if not chunks:
                 if scope == "routed":
                     raise ValueError("没有需要向量化的文档或配置。源码仍可检索。")
@@ -167,6 +190,8 @@ class HybridRetrieval:
             if total > self.max_vectors:
                 raise ValueError(f"预检需要 {total:,} 个向量窗口，上限 {self.max_vectors:,}。请缩小索引范围或调整 REPO_MAX_VECTOR_WINDOWS。")
             progress(f"预检通过：{total:,} 个窗口，上限 {self.max_vectors:,}，开始分批写入", 8)
+            if on_windows:
+                on_windows(0, total)
             repo_id = repo["id"]
             generation = uuid.uuid4().hex
             row = self.store.db.execute(f"SELECT payload FROM {indexes} WHERE repo=?", (repo_id,)).fetchone()
@@ -175,9 +200,11 @@ class HybridRetrieval:
             with self.store.db:
                 self.store.db.execute(f"DELETE FROM {batches} WHERE repo=? AND generation<>?", (repo_id, active))
             try:
-                dimension = await self._write_batches(repo_id, generation, chunks, counts, total, progress, batches)
+                dimension = await self._write_batches(repo_id, generation, chunks, counts, total, progress, batches, on_windows)
+                if before_publish:
+                    before_publish()
                 current = self.store.get(repo_id)
-                if not current or fingerprint(current, vector_chunks(self.store.chunks(repo_id), scope), self.embedder.identity) != signature:
+                if not current or (current["indexVersion"], current.get("chunkerVersion")) != (repo["indexVersion"], repo.get("chunkerVersion")):
                     raise ValueError("仓库索引已变化，请重新建立向量索引。")
                 payload = json.dumps(dict(generation=generation, dimension=dimension))
                 with self.store.db:
@@ -190,7 +217,7 @@ class HybridRetrieval:
                 raise
             return self.status(repo, chunks, scope=scope)
 
-    async def _write_batches(self, repo, generation, chunks, counts, total, progress, batches):
+    async def _write_batches(self, repo, generation, chunks, counts, total, progress, batches, on_windows=None):
         import numpy as np
 
         written = dimension = 0
@@ -216,6 +243,8 @@ class HybridRetrieval:
                     self.store.db.execute(f"INSERT INTO {batches} VALUES (?,?,?,?,?)",
                                           (repo, generation, written, positions.tobytes(), (values / norms).astype("<f4", copy=False).tobytes()))
                 written += len(owners)
+                if on_windows:
+                    on_windows(written, total)
                 progress(f"已写入 {written:,}/{total:,} 个向量窗口", 8 + int(89 * written / total))
             if seen != counts[start:start + len(batch)]:
                 raise ValueError("实际向量窗口数量与预检不符。")
@@ -235,7 +264,7 @@ class HybridRetrieval:
         scoped = [doc for doc in cached[2] if doc["path"] in source_paths]
         return scoped, {doc["path"] for doc in scoped}
 
-    async def retrieve(self, repo, chunks, query, limit=6, mode="hybrid", path_filter="", previous_question="", intent_query="") -> RetrievalResult:
+    async def retrieve(self, repo, chunks, query, limit=6, mode="hybrid", path_filter="", previous_question="", intent_query="", document_search=None) -> RetrievalResult:
         if mode not in ("weighted", "hybrid", "bm25"):
             raise ValueError("不支持的检索方式。")
         scoped = [c for c in chunks if path_filter.lower() in c["path"].lower()]
@@ -295,7 +324,12 @@ class HybridRetrieval:
         if indexed_paths or symbols:
             active.append("serena")
         actual, warning = "local", ""
-        if dense_paths:
+        if dense_paths and document_search:
+            semantic = await document_search(rewrite.semantic, pool_size, path_filter)
+            if semantic:
+                active.append("vector")
+                actual = "hybrid"
+        elif dense_paths:
             scope, state = self.routed_read_scope(repo, chunks)
             if state == "ready":
                 try:
@@ -317,10 +351,10 @@ class HybridRetrieval:
                     warning=warning, candidateCount=len(candidates), activeChannels=active,
                     priority=priority, rewrite=dict(terms=list(rewrite.terms), contextual=rewrite.contextual))
 
-    async def _vector_candidates(self, repo, chunks, query, limit, path_filter, *, eligible_paths=None, scope="full"):
+    async def _vector_candidates(self, repo, chunks, query, limit, path_filter, *, eligible_paths=None, scope="full", query_vector=None):
         indexes, batches = index_tables(scope)
         chunks = vector_chunks(chunks, scope)
-        vector = await self.embedder.query(query)
+        vector = await self.embedder.query(query) if query_vector is None else query_vector
         allowed = {i for i, chunk in enumerate(chunks) if path_filter.lower() in chunk["path"].lower()
                    and (eligible_paths is None or chunk["path"] in eligible_paths)}
 

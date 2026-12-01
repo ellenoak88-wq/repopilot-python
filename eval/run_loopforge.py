@@ -18,6 +18,8 @@ from repopilot.embeddings import make_embedder
 from repopilot.hybrid import HybridRetrieval
 from repopilot.store import Store
 from repopilot.database import read_snapshot
+from repopilot.document_index import DocumentIndexes
+from repopilot.hybrid import DOCUMENT_TYPES, index_tables
 from repopilot.export_corpus import copy_postgres_corpus
 
 
@@ -133,8 +135,13 @@ def copy_corpus(db, source_db, repo_id, include_vectors):
             db.execute("INSERT INTO files SELECT * FROM src.files WHERE repo=?", (repo_id,))
             if include_vectors:
                 tables = {row[0] for row in db.execute("SELECT name FROM src.sqlite_master WHERE type='table'")}
-                for prefix in ("", "routed_"):
-                    indexes, batches = prefix+"vector_indexes", prefix+"vector_batches"
+                scopes = ["full", "routed"]
+                if "document_permissions" in tables and db.execute("SELECT 1 FROM src.document_permissions WHERE repo=?", (repo_id,)).fetchone():
+                    DocumentIndexes.ensure_schema(db)
+                    db.execute("INSERT INTO document_permissions SELECT * FROM src.document_permissions WHERE repo=?", (repo_id,))
+                    scopes = [k for k, in db.execute("SELECT kind FROM document_permissions WHERE repo=? AND enabled=1 AND state='ready'", (repo_id,)) if k in DOCUMENT_TYPES]
+                for scope in scopes:
+                    indexes, batches = index_tables(scope)
                     if indexes in tables:
                         db.execute(f"INSERT INTO {indexes} SELECT * FROM src.{indexes} WHERE repo=?", (repo_id,))
                     if batches in tables:
@@ -145,10 +152,10 @@ def copy_corpus(db, source_db, repo_id, include_vectors):
         db.execute("DETACH DATABASE src")
 
 
-async def evaluate(store, retriever, snapshot, cases, mode, split):
+async def evaluate(store, retriever, snapshot, cases, mode, split, document_search=None):
     repo = store.get(snapshot["repo"])
     chunks = store.chunks(repo["id"])
-    if mode == "hybrid" and retriever.routed_read_scope(repo, chunks)[1] != "ready":
+    if mode == "hybrid" and not document_search and retriever.routed_read_scope(repo, chunks)[1] != "ready":
         raise ValueError("此快照的向量索引未就绪。请完成构建后评估 hybrid。")
     selected = [case for case in cases if case["split"] == split]
     scored = [case for case in selected if case["answerable"]]
@@ -156,7 +163,8 @@ async def evaluate(store, retriever, snapshot, cases, mode, split):
         raise ValueError("当前划分没有可评分的题目。")
     rows = []
     for number, case in enumerate(scored, 1):
-        result = await retriever.retrieve(repo, chunks, case["question"], limit=max(CUTOFFS), mode=mode)
+        options = {"document_search": document_search} if document_search else {}
+        result = await retriever.retrieve(repo, chunks, case["question"], limit=max(CUTOFFS), mode=mode, **options)
         if result["actual"] != mode:
             raise ValueError(f"检索降级：{result['warning']}")
         rows.append(score(case, result["items"]))
@@ -200,24 +208,35 @@ async def run(args):
         store = Store(Path(tmp) / "corpus.db")
         try:
             retriever = HybridRetrieval(store, make_embedder(data_dir), serena_dir=data_dir)
+            documents = DocumentIndexes(retriever)
             with closing(sqlite3.connect((Path(tmp) / "corpus.db").as_uri(), uri=True)) as dest:
                 if src:
                     copy_corpus(dest, src, snapshot["repo"], "hybrid" in modes)
                 else:
                     copy_postgres_corpus(dest, snapshot["repo"], "hybrid" in modes)
             validate(store.db, snapshot, cases)
-            if "hybrid" in modes and retriever.routed_read_scope(store.get(snapshot["repo"]), store.chunks(snapshot["repo"]))[1] != "ready":
+            repo = store.get(snapshot["repo"])
+            if repo is None:
+                raise ValueError("找不到评测仓库。")
+            managed = documents.managed(repo["id"])
+            ready_types = documents.ready(repo) if managed else []
+            async def search_documents(query, limit, prefix):
+                return await documents.search(repo, query, limit, prefix)
+            doc_search = search_documents if managed else None
+            if "hybrid" in modes and (not ready_types if managed else retriever.routed_read_scope(repo, store.chunks(repo["id"]))[1] != "ready"):
                 raise ValueError("向量索引尚未就绪，请先完成构建。")
-            results = [await evaluate(store, retriever, snapshot, cases, mode, args.split) for mode in modes]
+            results = [await evaluate(store, retriever, snapshot, cases, mode, args.split, doc_search) for mode in modes]
             if post_search:
                 from eval.post_search import evaluate as evaluate_post_search
-                agent_metrics = await evaluate_post_search(store, retriever, snapshot, cases, args.split, data_dir, src)
+                agent_metrics = await evaluate_post_search(store, retriever, snapshot, cases, args.split, data_dir, src, document_search=doc_search)
             else:
                 agent_metrics = None
         finally:
             store.close()
     report = (dict(snapshot=snapshot, split=args.split, k=5, results={r["mode"]: r for r in results})
               if args.mode == "compare" else results[0])
+    if managed:
+        report["documentIndexTypes"] = ready_types
     if agent_metrics is not None:
         report["postSearch"] = agent_metrics
     report.update(scoringVersion=3, cutoffs=list(CUTOFFS), chunkerVersion=CHUNKER_VERSION, datasetSha256=digest, completedAt=datetime.now(timezone.utc).isoformat(),

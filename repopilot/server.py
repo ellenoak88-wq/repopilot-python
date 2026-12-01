@@ -26,6 +26,7 @@ from .hybrid import HybridRetrieval
 from .gap_retrieval import soft_search
 from .conversation import HISTORY_LIMIT, RECENT_TURNS, compact_turn, continuation_state, followup_search_hint, summarize
 from .sections import SectionConflict, SectionService
+from .document_index import DocumentIndexes
 from .explorer import search_files, validate_search
 from .github import import_github, import_limits, parse_repo
 from .models import MODEL_OPTIONS, discover_models, model_config, select_model
@@ -35,7 +36,7 @@ from .auto_wiki import AutoWiki
 from .wiki_author import write_articles
 
 ROOT = Path(__file__).resolve().parent.parent
-ASSETS = {"/": "index.html", **{f"/{name}": name for name in ("app.js", "style.css", "render.js", "sse.js", "reader.js", "model-order.js", "explorer.js", "checklist.js", "discovery.js", "retrieval.js", "wiki.js", "sections.js", "session-list.js", "session-sync.js", "sidebar.js", "vendor/marked.js", "vendor/purify.js")}}
+ASSETS = {"/": "index.html", **{f"/{name}": name for name in ("app.js", "style.css", "render.js", "sse.js", "reader.js", "model-order.js", "explorer.js", "checklist.js", "discovery.js", "retrieval.js", "document-index.js", "wiki.js", "sections.js", "session-list.js", "session-sync.js", "sidebar.js", "vendor/marked.js", "vendor/purify.js")}}
 SECURITY_HEADERS = {
     "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer", "Cache-Control": "no-store",
     "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
@@ -115,7 +116,20 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
     discovery = DiscoveryService(store, transport=discovery_transport, cache=cache)
     data_dir = os.getenv("DATA_DIR", str(ROOT / "data"))
     hybrid = HybridRetrieval(store, embedder or make_embedder(data_dir), serena_dir=data_dir)
+    documents = DocumentIndexes(hybrid)
+    checklist_jobs = {}
+    checklist_errors = {}
     jobs, tasks = {}, set()
+
+    async def generate_import_plan(repo, config):
+        try:
+            await checklists.generate_model(repo, None, 0, config)
+        except (ValueError, ChecklistConflict) as exc:
+            checklist_errors[repo["id"]] = str(exc)
+        finally:
+            if checklist_jobs.get(repo["id"]) is asyncio.current_task():
+                checklist_jobs.pop(repo["id"], None)
+
     evaluation = Evaluation(store)
     state = {"busy": False}
 
@@ -125,7 +139,12 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
             repo = store.get(repo_id)
             if repo:
                 auto_wiki.request(repo)
+        for rid, in store.db.execute("SELECT DISTINCT repo FROM document_permissions").fetchall():
+            if existing := store.get(rid):
+                documents.prepare(existing)
+                documents.resume(existing)
         yield
+        await documents.close()
         await evaluation.close()
         await auto_wiki.close()
         for task in tasks:
@@ -186,17 +205,18 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
                 try:
                     config = select_model()
                     choice = not bool(config["key"])
-                    if not choice:
-                        job.update(message="正在生成中文上手清单", progress=65)
-                        await checklists.generate_model(repo, None, 0, config)
-                except (ValueError, ChecklistConflict) as exc:
+                    if existing and existing.get("indexVersion") != repo["indexVersion"]:
+                        if pending := checklist_jobs.pop(repo["id"], None):
+                            pending.cancel()
+                    if not choice and repo["id"] not in checklist_jobs:
+                        checklist_errors.pop(repo["id"], None)
+                        task = asyncio.create_task(generate_import_plan(repo, config))
+                        checklist_jobs[repo["id"]] = task
+                        tasks.add(task)
+                        task.add_done_callback(tasks.discard)
+                except ValueError as exc:
                     warnings.append(str(exc))
-            try:
-                if hybrid.status(repo)["chunkCount"]:
-                    await hybrid.build(repo, lambda msg, pct: job.update(message=msg, progress=70 + int(pct * .29)), scope="routed")
-            except Exception:
-                logging.getLogger(__name__).exception("Automatic vector build failed")
-                warnings.append("仓库已导入，文档与配置向量索引建立失败。可通过同步仓库重试。")
+            documents.prepare(repo)
             job.update(state="done", progress=100, message="导入完成", repo=repo,
                        checklistChoice=choice, warnings=warnings)
         except Exception as e:
@@ -206,7 +226,11 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
 
     async def vector_job(repo, job, force, scope):
         try:
-            result = await hybrid.build(repo, lambda message, progress: job.update(message=message, progress=progress), force=force, scope=scope)
+            def legacy_allowed():
+                if documents.managed(repo["id"]):
+                    raise ValueError("项目已改用按类型授权的向量索引。")
+            result = await hybrid.build(repo, lambda message, progress: job.update(message=message, progress=progress),
+                                        force=force, scope=scope, before_publish=legacy_allowed)
             job.update(state="done", progress=100, message="向量索引已就绪", index=result)
         except Exception as e:
             job.update(state="error", error=str(e) if isinstance(e, ValueError) else "向量索引建立失败，请检查模型下载网络、磁盘空间或服务端日志。")
@@ -238,6 +262,11 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
         retrieval_mode = body.get("retrieval", "investigate")
         if retrieval_mode not in ("investigate", "weighted", "hybrid", "bm25"):
             raise ApiError(400, "检索方式无效。")
+        managed = documents.managed(repo["id"])
+        if managed and retrieval_mode == "weighted":
+            raise ApiError(400, "加权全库检索仅供独立评测使用。")
+        async def document_search(query, limit=6, path_filter=""):
+            return await documents.search(repo, query, limit, path_filter)
         context = store.context_history(repo["id"], session["id"], repo["indexVersion"],
                                         HISTORY_LIMIT, before=replace_id)
         summary = summarize(context[:-RECENT_TURNS], question)
@@ -256,7 +285,8 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
             if handoff and query == question:
                 previous = followup_search_hint(handoff)
             result = await hybrid.retrieve(repo, indexed_chunks, query, limit, mode=retrieval_mode,
-                                           previous_question=previous, intent_query=question if query != question else "")
+                                           previous_question=previous, intent_query=question if query != question else "",
+                                           document_search=document_search if managed else None)
             return complete_sources(result)
 
         def complete_sources(result):
@@ -274,6 +304,8 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
             kwargs["continuation"] = handoff
         if investigate:
             kwargs["investigate"] = True
+            if ready := documents.ready(repo):
+                kwargs.update(document_search=document_search, document_types=ready)
         elif retrieval_mode != "bm25":
             kwargs["gap_retriever"] = gap_retrieve
         if hints := auto_wiki.hints(repo, question, evidence=os.getenv("REPOPILOT_WIKI_EVIDENCE", "0") == "1"):
@@ -410,7 +442,13 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
                 raise ApiError(404, "还没有已完成的报告。")
             return FileResponse(report, media_type="application/json", filename=report.name)
         if path == "/api/checklist":
-            return checklists.view(get_repo(q.get("repo")))
+            repo = get_repo(q.get("repo"))
+            return {**checklists.view(repo), "generating": repo["id"] in checklist_jobs,
+                    "generationError": checklist_errors.get(repo["id"])}
+        if path == "/api/document-index":
+            repo = get_repo(q.get("repo"))
+            documents.prepare(repo)
+            return documents.view(repo)
         if path == "/api/search":
             repo = get_repo(q.get("repo"))
             try:
@@ -422,7 +460,10 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
             indexed_files = store.files(repo["id"])
             retrieved = None
             if mode == "hybrid":
-                retrieved = await hybrid.retrieve(repo, store.chunks(repo["id"]), query, 150, path_filter=path_filter)
+                async def document_search(text, count, prefix):
+                    return await documents.search(repo, text, count, prefix)
+                retrieved = await hybrid.retrieve(repo, store.chunks(repo["id"]), query, 150, path_filter=path_filter,
+                    document_search=document_search if documents.managed(repo["id"]) else None)
             result = search_files(indexed_files, query, mode=mode, path_filter=path_filter, limit=limit,
                                   candidates=retrieved["items"] if retrieved else None)
             if retrieved:
@@ -513,6 +554,10 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
             if path.endswith("/pin"):
                 return sections.pin_repository(repo, body.get("pinned"))
             result = sections.delete_repository(repo, body.get("indexVersion"))
+            documents.stop_tasks(repo["id"])
+            if pending := checklist_jobs.get(repo["id"]):
+                pending.cancel()
+            checklist_errors.pop(repo["id"], None)
             auto_wiki.forget(repo["id"])
             return result
         if path in ("/api/sections/create", "/api/sections/rename", "/api/sections/delete", "/api/sections/assign"):
@@ -560,6 +605,12 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
                         raise ApiError(404, "会话不存在或不属于当前仓库。")
                     dismiss(store, repo, sid, body.get("base"), body.get("head"))
                     return {"ok": True}
+                if path == "/api/document-index":
+                    repo = get_repo(body.get("repo"))
+                    if body.get("version") != repo["indexVersion"]:
+                        raise ApiError(409, "仓库已同步，请刷新后重试。")
+                    documents.prepare(repo)
+                    return documents.change(repo, body.get("action"), body.get("kind"))
                 if path == "/api/evaluation/run":
                     repo = get_repo(body.get("repo"))
                     if not evaluation.supports(repo):
@@ -574,6 +625,8 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
                 if path == "/api/retrieval/build":
                     idle()
                     repo = get_repo(body.get("repo"))
+                    if documents.managed(repo["id"]):
+                        raise ApiError(409, "请在项目的文档索引中管理文件类型。")
                     scope = body.get("scope", "routed")
                     if scope not in ("routed", "full"):
                         raise ApiError(400, "不支持的向量索引范围。")

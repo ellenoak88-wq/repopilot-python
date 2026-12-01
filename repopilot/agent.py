@@ -31,7 +31,7 @@ TOOLS = [
 ]
 
 
-async def ask_agent(*, repo, files, chunks, question, history=None, config=None, on_event=None, transport=None, retriever=None, gap_retriever=None, summary=None, wiki_hints=None, continuation=None, investigate=False):
+async def ask_agent(*, repo, files, chunks, question, history=None, config=None, on_event=None, transport=None, retriever=None, gap_retriever=None, summary=None, wiki_hints=None, continuation=None, investigate=False, document_search=None, document_types=()):
     config = config or select_model()
     if not config["key"]:
         raise ValueError("请先为所选模型配置 API Key，再发送问题。")
@@ -62,7 +62,7 @@ async def ask_agent(*, repo, files, chunks, question, history=None, config=None,
         emit({"type": "source", "source": source})
         return source
 
-    inquiry = Investigation(files, cite, record) if investigate else None
+    inquiry = Investigation(files, cite, record, document_search, document_types) if investigate else None
     fact_hint = None if inquiry else next((h for h in wiki_hints or [] if h.get("evidence")), None)
 
     async def retrieve(query, label, kind=None):

@@ -90,7 +90,9 @@ class ReviewedFact(TypedDict):
 
 
 class Investigation:
-    def __init__(self, files, cite, record):
+    def __init__(self, files, cite, record, document_search=None, document_types=()):
+        self.document_search = document_search
+        self.document_types = document_types
         self.files = {f["path"]: f["content"] for f in files}
         self.path_words = {p: set(re.findall(r"[^\W_]+", p.lower())) for p in self.files}
         self.cite = cite
@@ -102,7 +104,14 @@ class Investigation:
 
     @property
     def tools(self):
-        return FOLLOW_TOOLS if self.facts else [PLAN]
+        if not self.facts:
+            return [PLAN]
+        if self.document_search:
+            return [*FOLLOW_TOOLS, tool("search_docs_semantic",
+                "Find passages by meaning for conceptual questions or weak literal matches. Available types: "
+                + ", ".join(self.document_types) + ". Open returned lines with read_file before citing.",
+                schema({"fact": INTEGER, "query": STRING}, ["fact", "query"]))]
+        return FOLLOW_TOOLS
 
     async def search(self, fact, args):
         raw = args.get("terms")
@@ -155,6 +164,11 @@ class Investigation:
         fact = args.get("fact")
         if type(fact) != int or not 1 <= fact <= len(self.facts):
             raise ValueError("Provide a fact number from the plan")
+        if name == "search_docs_semantic" and self.document_search:
+            query = short_text(args.get("query"), 600)
+            items = await self.document_search(query)
+            self.record("文档语义搜索", f"事实 {fact} · {len(items)} 个候选", fact=fact, query=query)
+            return [{"path": c["path"], "start": c["start"], "end": c["end"], "excerpt": c["text"][:360]} for c in items]
         if name == "search_lines":
             return await self.search(fact, args)
         if name == "list_files":

@@ -68,7 +68,7 @@ def navigation_snapshot(store, src, repo):
     return wiki, hashlib.sha256(edition[0].encode()).hexdigest()
 
 
-async def evaluate(store, retriever, snapshot, cases, split, data_dir, src):
+async def evaluate(store, retriever, snapshot, cases, split, data_dir, src, document_search=None):
     config = select_model()
     if not config["key"]:
         raise ValueError("补搜评测需要配置模型 API Key。")
@@ -89,7 +89,8 @@ async def evaluate(store, retriever, snapshot, cases, split, data_dir, src):
 
     for i, case in enumerate(selected, 1):
         question = case["question"]
-        initial = await retriever.retrieve(repo, chunks, question, 5, mode="hybrid")
+        options = {"document_search": document_search} if document_search else {}
+        initial = await retriever.retrieve(repo, chunks, question, 5, mode="hybrid", **options)
         if initial["actual"] != "hybrid" or initial.get("warning"):
             raise ValueError("补搜评测的首轮混合检索发生降级。")
         items, added = complete(initial["items"], source, symbols)
