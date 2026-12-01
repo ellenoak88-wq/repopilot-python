@@ -36,6 +36,19 @@ async def ask_agent(*, repo, files, chunks, question, history=None, config=None,
     if not config["key"]:
         raise ValueError("请先为所选模型配置 API Key，再发送问题。")
     sources, trace = [], []
+    evidence_log = []
+
+    def remember(tool, items):
+        for item in items:
+            start = item.get("start", item.get("line"))
+            row = {"tool": tool, "path": item["path"], "start": start, "end": item.get("end", start)}
+            if item.get("id"):
+                row["id"] = item["id"]
+            evidence_log.append(row)
+
+    def remember_hits(hits):
+        remember("grep", hits.get("lines", []))
+        remember("文件名匹配", [{"path": p} for p in hits.get("matchingPaths", [])])
     usage_totals = {"input": 0, "output": 0, "reportedRounds": 0}
     tool_calls = 0
     emit = on_event or (lambda _: None)
@@ -72,6 +85,7 @@ async def ask_agent(*, repo, files, chunks, question, history=None, config=None,
             if result.get("serenaAddedLines"):
                 detail += f"，Serena 补全 {result['serenaAddedLines']} 行"
             found = [cite(c) for c in result["items"]]
+            remember("BM25 补搜", found)
             record(label, detail, query=query, sourceIds=[c["id"] for c in found])
             return found
         if retriever:
@@ -102,12 +116,14 @@ async def ask_agent(*, repo, files, chunks, question, history=None, config=None,
             if label == "检索仓库" and fact_hint:
                 items = combine(items, fact_hint, 5)
             found = [cite(c) for c in items]
+            remember(method, found)
             record(label, "；".join(details), sourceIds=[c["id"] for c in found])
             return found
         items = search(chunks, query, 5)
         if label == "检索仓库" and fact_hint:
             items = combine(items, fact_hint, 5)
         found = [cite(c) for c in items]
+        remember("BM25", found)
         record(label, f"BM25 检索得到 {len(found)} 个片段", sourceIds=[c["id"] for c in found])
         return found
 
@@ -288,6 +304,16 @@ async def ask_agent(*, repo, files, chunks, question, history=None, config=None,
                         if name not in {t["function"]["name"] for t in available}:
                             raise ValueError("Tool unavailable at this investigation stage")
                         output = await inquiry.run(name,args)
+                        if name == "plan_search" and isinstance(output, list):
+                            for group in output:
+                                if isinstance(group, dict) and isinstance(hits := group.get("hits"), dict):
+                                    remember_hits(hits)
+                        elif name == "search_lines":
+                            remember_hits(output)
+                        elif name == "search_docs_semantic":
+                            remember("文档语义检索", output)
+                        elif name == "read_file":
+                            remember("读取原文", [output])
                     elif name == "search_code":
                         query = args.get("query")
                         if not isinstance(query, str) or len(query) > 2000:
@@ -305,6 +331,8 @@ async def ask_agent(*, repo, files, chunks, question, history=None, config=None,
                             anchor = next((s for s in shown if s["id"] == source_id), None)
                             defs, items, resolved = await asyncio.to_thread(anchored_search, anchor, names, query, kind, shown)
                             output = [cite(item) for item in items]
+                            remember("同文件函数定义", output[:len(defs)])
+                            remember("BM25 补搜", output[len(defs):])
                             strategy = "原问题 BM25 补足候选" if resolved else "未定位同文件定义，改用工具查询词补搜"
                             record("补充检索", f"从 {source_id} 追踪 {', '.join(names)}，新增 {len(defs)} 个定义，{strategy}",
                                    sourceId=source_id, symbols=names, resolved=resolved, definitionIds=[s["id"] for s in output[:len(defs)]],
@@ -322,6 +350,7 @@ async def ask_agent(*, repo, files, chunks, question, history=None, config=None,
                         start = args.get("start", 1)
                         start = max(1, min(len(lines), start if type(start) is int else 1))
                         output = cite(dict(path=file["path"], start=start, end=min(start + 99, len(lines)), text="\n".join(lines[start - 1:start + 99])))
+                        remember("读取原文", [output])
                         record("阅读文件", f"{file['path']}:{start}", sourceIds=[output["id"]])
                     else:
                         raise ValueError("Unknown tool")
@@ -340,4 +369,5 @@ async def ask_agent(*, repo, files, chunks, question, history=None, config=None,
     if (not inquiry or valid_ids) and not re.search(r"\[S\d+\]", answer):
         answer += "\n\n提示：本次回答缺少可核验的仓库引用。"
     record("完成回答", f"{len(sources)} 个可追溯来源")
-    return dict(answer=answer, sources=sources, toolCalls=tool_calls, usage=usage_totals, trace=trace, mode="agent", model=config["model"], effort=config.get("effort", "default"))
+    cited = list(dict.fromkeys(ref for ref in re.findall(r"\[(S\d+)\]", answer) if ref in valid_ids))
+    return dict(evidenceSnapshot={"retrieved": evidence_log, "citedIds": cited}, answer=answer, sources=sources, toolCalls=tool_calls, usage=usage_totals, trace=trace, mode="agent", model=config["model"], effort=config.get("effort", "default"))

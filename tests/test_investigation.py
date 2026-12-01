@@ -111,6 +111,10 @@ async def test_chat_follows_a_name_from_the_opened_caller(monkeypatch):
         ]
         assert "`value <= 16` [S2]" in result["answer"]
         assert "源码证据不足" in result["answer"]
+        snapshot = result["evidenceSnapshot"]
+        assert snapshot["citedIds"] == ["S1", "S2"]
+        assert any(r["tool"] == "grep" and r["path"] == "service.py" for r in snapshot["retrieved"])
+        assert store.history(repo["id"])[-1]["evidenceSnapshot"] == snapshot
     finally:
         store.close()
 

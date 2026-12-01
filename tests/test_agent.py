@@ -126,4 +126,6 @@ async def test_deepseek_flash_stream_replays_reasoning_for_tool_round(dedicated)
                              config=config, on_event=events.append, transport=httpx.MockTransport(handler))
     assert len(requests) == 2
     assert result["answer"] == "安装 [S1]"
+    assert result["evidenceSnapshot"]["citedIds"] == ["S1"]
+    assert any(row["path"] == "README.md" for row in result["evidenceSnapshot"]["retrieved"])
     assert "internal reasoning" not in json.dumps([result, events])
