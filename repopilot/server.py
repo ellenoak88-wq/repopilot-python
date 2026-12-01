@@ -14,6 +14,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response, StreamingRes
 
 from .completion import complete, load_index
 from .agent import ask_agent
+from .feedback import MAX_BYTES, forward_feedback
 from .checklist import ChecklistConflict, ChecklistService
 from .feed_cache import FeedCache
 from .upstream import add_upstream_status
@@ -36,7 +37,7 @@ from .auto_wiki import AutoWiki
 from .wiki_author import write_articles
 
 ROOT = Path(__file__).resolve().parent.parent
-ASSETS = {"/": "index.html", **{f"/{name}": name for name in ("app.js", "style.css", "render.js", "sse.js", "reader.js", "model-order.js", "explorer.js", "checklist.js", "discovery.js", "retrieval.js", "document-index.js", "wiki.js", "sections.js", "session-list.js", "session-sync.js", "sidebar.js", "vendor/marked.js", "vendor/purify.js")}}
+ASSETS = {"/": "index.html", **{f"/{name}": name for name in ("app.js", "feedback.js", "style.css", "render.js", "sse.js", "reader.js", "model-order.js", "explorer.js", "checklist.js", "discovery.js", "retrieval.js", "document-index.js", "wiki.js", "sections.js", "session-list.js", "session-sync.js", "sidebar.js", "vendor/marked.js", "vendor/purify.js")}}
 SECURITY_HEADERS = {
     "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer", "Cache-Control": "no-store",
     "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
@@ -181,10 +182,11 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
         if not request.headers.get("content-type", "").startswith("application/json"):
             raise ApiError(415, "请发送 JSON。")
         raw = bytearray()
+        limit = MAX_BYTES if request.url.path == "/api/feedback" else (64000 if request.url.path.startswith("/api/wiki/") else 20000)
         async for part in request.stream():
-            raw.extend(part)
-            if len(raw) > (64000 if request.url.path.startswith("/api/wiki/") else 20000):
+            if len(raw) + len(part) > limit:
                 raise ApiError(413, "请求过大。")
+            raw.extend(part)
         try:
             body = json.loads(raw or b"{}")
         except (ValueError, UnicodeError) as e:
@@ -602,6 +604,11 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
                 return await handle_get(request, path)
             else:
                 body = await body_json(request)
+                if path == "/api/feedback":
+                    try:
+                        return await forward_feedback(body)
+                    except ConnectionError as exc:
+                        raise ApiError(503, str(exc)) from exc
                 if path == "/api/session/update-note/dismiss":
                     repo = get_repo(body.get("repo"))
                     sid = body.get("session")

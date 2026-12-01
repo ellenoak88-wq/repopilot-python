@@ -1,5 +1,7 @@
 # RepoPilot Python
 
+项目页可提交清单、检索、回答和使用体验反馈。维护者在独立的[中央反馈后台](docs/feedback.md)查看和处理。
+
 开源项目上手助手的独立 Python 版本。输入公开 GitHub 仓库后，检索代码和文档，让 Agent 在回答中直接给出关键代码、配置值或文档原句，并在旁边标注可点击的文件名和行号。后端使用 **FastAPI、HTTPX 和 PostgreSQL**，通过 **Redis Pub/Sub** 通知各端同步已保存的回答。前端使用原生 JavaScript。
 
 ## 功能

@@ -307,6 +307,7 @@ export function createChecklist(openFile) {
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
   return {
+    currentPlan(id) { return repo?.id === id ? data?.plan : null; },
     async setRepository(next, {prompt=false, entering=false, firstVisit=false} = {}) {
       if (entering || firstVisit) expand(firstVisit);
       if (!prompt && !firstVisit && repo?.id === next.id && repo?.indexedAt === next.indexedAt) return;

@@ -1,0 +1,106 @@
+const types = {checklist:'上手清单有误或遗漏',retrieval:'没找到相关内容',answer:'回答有误或缺乏依据',interface:'功能或界面异常',other:'其他反馈或建议'};
+const labels = {project:'仓库名',version:'版本与定位信息',task:'清单条目',question:'用户问题',answer:'模型回答',sentence:'有疑问的句子',retrieved:'当时的检索与已读证据',citations:'最终引用',excerpt:'来源摘录',expected:'预期文件或符号'};
+const element = (tag,text) => {const node=document.createElement(tag);if(text!==undefined)node.textContent=text;return node;};
+const range = source => source.path+(source.start ? ':L'+source.start+(source.end!==source.start?'–'+source.end:'') : '');
+const shorten = text => text.length<=19000 ? text : text.slice(0,18960)+'\n…（仅附以上节选）';
+
+export function openFeedback({repo,session,turns,plan,api}) {
+  if(document.getElementById('project-feedback'))return;
+  const dialog=element('dialog'); dialog.id='project-feedback';dialog.setAttribute('aria-labelledby','feedback-title');
+  // Static markup only. Repository content, user input and previews use DOM text properties.
+  dialog.innerHTML = `<form><div class="fb-heading"><h2 id="feedback-title">项目反馈</h2><button type="button" data-close>关闭</button></div>
+    <section data-compose><label>反馈类型<select data-type></select></label>
+    <label data-picker>关联对象<select data-target></select></label>
+    <label>问题说明<textarea data-description required maxlength="4000" rows="3" placeholder="你遇到了什么？原本预期是什么？"></textarea></label>
+    <fieldset><legend>可选附件</legend><p>勾选要发送的内容，可在预览前编辑或删减。</p><div data-fields></div></fieldset></section>
+    <section data-review hidden><h3>发送预览</h3><div data-preview></div></section>
+    <p data-status role="status"></p><div class="fb-actions"><button type="button" data-back hidden>返回编辑</button><button data-submit>预览反馈</button></div></form>`;
+  const get=name=>dialog.querySelector('[data-'+name+']');
+  const category=get('type'),target=get('target'),form=dialog.querySelector('form');
+  for(const [key,value] of Object.entries(types))category.add(new Option(value,key));
+  let step='edit', pending=false, prior='', requestId='';
+  const chosen=()=>turns.find(t=>String(t.id)===target.value);
+  function options(){
+    target.replaceChildren();
+    if(category.value==='checklist'){
+      target.add(new Option('整份清单或遗漏项',''));
+      for(const t of plan?.tasks||[])target.add(new Option(t.title,t.id));
+    }else if(['retrieval','answer'].includes(category.value)){
+      for(const t of [...turns].reverse())target.add(new Option(t.question.slice(0,90),String(t.id)));
+      if(!target.length)target.add(new Option('当前会话还没有回答',''));
+    }
+    get('picker').hidden=!target.length;fields();
+  }
+  function fields(){
+    const root=get('fields');root.replaceChildren();
+    function add(key,value='',editable=false){
+      if(!value && !editable)return;
+      const row=element('div'),label=element('label'),check=element('input'),edit=element('textarea');
+      check.type='checkbox';check.dataset.field=key;edit.setAttribute('aria-label',labels[key]);
+      edit.maxLength=20000;edit.rows=3;edit.value=shorten(String(value));edit.hidden=true;
+      check.onchange=()=>{edit.hidden=!check.checked;if(check.checked&&!edit.value)edit.focus();};
+      label.append(check,document.createTextNode(labels[key]));row.append(label,edit);root.append(row);
+    }
+    add('project',repo.id);
+    if(category.value==='checklist' && plan){
+      const tasks=target.value?plan.tasks.filter(t=>t.id===target.value):plan.tasks;
+      add('version',[plan.sha,plan.id,'revision '+plan.revision,target.value].filter(Boolean).join(' · '));
+      const gapText=!target.value?(plan.gaps||[]).map(g=>'待确认 · '+g.title+'：'+g.message):[];
+      add('task',[...(!target.value && plan.introduction ? [plan.introduction] : []),...tasks.map(t=>t.title+'\n'+t.description),...gapText].join('\n\n'));
+      add('excerpt',tasks.map(t=>range(t.source)+'\n'+t.source.text).join('\n\n'));
+    }else if(['retrieval','answer'].includes(category.value)){
+      const t=chosen();
+      if(t){
+        add('version',[t.repoSha,session?.id,'回答 '+t.id].filter(Boolean).join(' · '));
+        add('question',t.question);add('answer',t.answer);
+        const snap=t.evidenceSnapshot, sources=t.sources||[];
+        if(snap){
+          add('retrieved',snap.retrieved.map(r=>r.tool+' · '+range(r)+(r.id?' ['+r.id+']':'')).join('\n')||'本轮未返回证据片段。');
+          add('citations',snap.citedIds.map(id=>{const s=sources.find(x=>x.id===id);return '['+id+'] '+(s?range(s):'');}).join('\n')||'本轮没有最终引用。');
+        }else {
+          root.append(element('p','这条历史回答未保存检索快照。可以附上当时的问答或来源摘录。'));
+          add('retrieved','该轮历史检索记录不可用。');
+        }
+        add('excerpt',sources.map(s=>'['+s.id+'] '+range(s)+'\n'+s.text).join('\n\n'));
+      }
+      if(category.value==='retrieval')add('expected','',true);
+      else add('sentence','',true);
+    }
+  }
+  function contents(){
+    const attachments={};
+    for(const check of get('fields').querySelectorAll('input:checked')){
+      const value=check.closest('div').querySelector('textarea').value.trim();
+      if(value)attachments[check.dataset.field]=value;
+    }
+    return {category:category.value,description:get('description').value.trim(),attachments};
+  }
+  function review(show){
+    step=show?'review':'edit';get('compose').hidden=show;get('review').hidden=!show;
+    get('back').hidden=!show;get('submit').textContent=show?'确认发送':'预览反馈';get('status').textContent='';
+  }
+  category.onchange=options;target.onchange=fields;get('back').onclick=()=>review(false);
+  get('close').onclick=()=>dialog.close();dialog.oncancel=e=>{if(pending)e.preventDefault();};
+  dialog.onclose=()=>dialog.remove();
+  form.onsubmit=async event=>{
+    event.preventDefault();if(pending||step==='done')return;
+    const values=contents(), key=JSON.stringify(values);
+    if(!values.description){get('description').focus();return;}
+    if(step==='edit'){
+      if(new TextEncoder().encode(key).length>92000){get('status').textContent='附件过大，请删减后预览。';return;}
+      const preview=get('preview');preview.replaceChildren(element('strong',types[values.category]),element('p',values.description));
+      for(const [name,value] of Object.entries(values.attachments))preview.append(element('h4',labels[name]),element('pre',value));
+      if(!Object.keys(values.attachments).length)preview.append(element('small','仅发送反馈类型和问题说明。'));
+      review(true);get('submit').focus();return;
+    }
+    if(key!==prior){requestId=crypto.randomUUID();prior=key;}
+    pending=true;get('submit').disabled=get('back').disabled=get('close').disabled=true;
+    try{
+      const result=await api('/api/feedback',{requestId,...values});
+      get('review').hidden=true;get('submit').hidden=get('back').hidden=true;
+      get('status').textContent='已收到，反馈编号 FB-'+result.number+'。';step='done';
+    }catch(error){get('status').textContent=error.message+' 表单已保留。';}
+    finally{pending=false;get('submit').disabled=get('back').disabled=get('close').disabled=false;}
+  };
+  options();document.body.append(dialog);dialog.showModal();
+}

@@ -7,6 +7,7 @@ import { createRetrieval } from './retrieval.js';
 import { createReader } from './reader.js';
 import { createExplorer } from './explorer.js';
 import { createDiscovery } from './discovery.js';
+import { openFeedback } from './feedback.js';
 import { createChecklist } from './checklist.js';
 import { sortModels, isListedModel } from './model-order.js';
 import { readSSE } from './sse.js';
@@ -31,6 +32,9 @@ window.addEventListener('pageshow', () => { if (!chatController) sessionSync.res
 const openFile = createReader(message => toast(message));
 const explorer = createExplorer(openFile);
 const checklist = createChecklist(openFile);
+$('feedback-open').onclick = () => {
+  if (active) openFeedback({repo:active, session:currentSession, turns:history, plan:checklist.currentPlan(active.id), api});
+};
 const documentIndex = createDocumentIndex();
 const retrieval = createRetrieval();
 const discovery = createDiscovery(url => importRepository(url, true));
