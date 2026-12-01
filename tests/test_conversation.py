@@ -47,12 +47,6 @@ async def test_long_session_retrieves_old_topic_and_excludes_other_session_and_o
                        for message in requests[0])
         assert sum(message["role"] == "assistant" for message in requests[0]) == 4
 
-        regenerated = await client.post("/api/chat", json={
-            "repo": repo_id, "sessionId": session["id"], "regenerateId": answer["id"], "retrieval": "bm25",
-        })
-        assert regenerated.status_code == 200
-        assert regenerated.json()["sessionSummary"] == summary
-        assert all(message["content"] != "Follow-up " for message in requests[1])
     store.close()
 
 

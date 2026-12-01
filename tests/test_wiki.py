@@ -34,8 +34,6 @@ async def test_wiki_lifecycle(tmp_path):
         assert (await client.post("/api/wiki/merge", json=merge)).json()["revision"] == 2
         assert (await client.post("/api/wiki/merge", json=merge)).status_code == 409
         assert (await client.post("/api/wiki/merge", json={**merge, "revision": 2})).status_code == 409
-        store.add_chat(repo, {"question": "路由呢？", "answer": "更新回答"}, two["sessionId"], two["id"])
-        assert (await client.post("/api/wiki/merge", json={**merge, "revision": 2})).status_code == 409
         store.delete_session(repo, one["sessionId"])
         store.delete_session(repo, two["sessionId"])
         store.save_repository({**DEMO["meta"], "sha": "updated"}, DEMO["files"])

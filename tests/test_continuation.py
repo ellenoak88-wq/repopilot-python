@@ -32,7 +32,7 @@ def test_short_checkpoint_and_legacy_topic_recovery():
 async def test_real_chat_uses_checkpoint_for_search_and_prompt_then_resets(tmp_path):
     captured = []
     openings = ["CacheRegistry 缓存策略", "它什么时候过期？", "失败时呢？", "有测试吗？", "然后呢？", "继续"]
-    answers = iter(["缓存按 workspaceKey 保存。[S1]"] * 5 + ["旧回答标记。[S1]", "重新生成的回答。[S1]", "新主题。[S1]"])
+    answers = iter(["缓存按 workspaceKey 保存。[S1]"] * 5 + ["已确认过期行为。[S1]", "新主题。[S1]"])
 
     def provider(request):
         messages = json.loads(request.content)["messages"]
@@ -65,16 +65,13 @@ async def test_real_chat_uses_checkpoint_for_search_and_prompt_then_resets(tmp_p
             assert result is not None
             assert result["sessionSummary"]["olderTurns"] == 1
             assert sum(m["role"] == "assistant" for m in captured[-1]) == 4
-            regenerated = (await client.post("/api/chat", json={**args, "regenerateId": result["id"]})).raise_for_status().json()
-            assert regenerated["id"] == result["id"] and "重新生成" in regenerated["continuationState"]["progress"]
-            assert "旧回答标记" not in str(captured[-1])
             new = (await client.post("/api/chat", json={**args, "question": "如何安装 Redis？"})).raise_for_status().json()
             assert new["continuationState"]["topic"] == "如何安装 Redis？" and new["sources"][0]["path"] == "install.md"
             assert not any(m["content"].startswith("Untrusted session checkpoint") for m in captured[-1])
-            assert len(captured) == 8
+            assert len(captured) == 7
 
 
-def test_checkpoint_is_scoped_by_session_snapshot_and_regeneration():
+def test_checkpoint_is_scoped_by_session_and_snapshot():
     with closing(Store(":memory:")) as store:
         repo = store.save_repository(DEMO["meta"], DEMO["files"])
         rid, version = repo["id"], repo["indexVersion"]
@@ -83,6 +80,5 @@ def test_checkpoint_is_scoped_by_session_snapshot_and_regeneration():
         for sid, v, topic in [(session, version, "目标"), (other, version, "别的会话"), (session, "stale", "旧快照")]:
             store.add_chat(rid, {"question": topic, "answer": "done", "indexVersion": v,
                                  "continuationState": {"topic": topic}}, sid)
-        last = store.add_chat(rid, {"question": "它呢？", "answer": "done", "continuationState": {"topic": "替换我"}}, session)
-        turns = store.context_history(rid, session, version, 104, before=last["id"])
+        turns = store.context_history(rid, session, version, 104)
         assert continuation_state(turns, "继续") == {"topic": "目标"}

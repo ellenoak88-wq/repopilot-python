@@ -10,7 +10,7 @@ from repopilot.session_updates import SessionUpdates
 from repopilot.store import Store
 
 
-async def test_committed_changes_include_citations_and_replace_regeneration(tmp_path, offline_agent, monkeypatch):
+async def test_committed_changes_include_citations_and_page_new_messages(tmp_path, offline_agent, monkeypatch):
     monkeypatch.setenv("SESSION_REDIS_URL", "")
     store = Store(tmp_path / "sessions.db")
     try:
@@ -27,13 +27,13 @@ async def test_committed_changes_include_citations_and_replace_regeneration(tmp_
             msg = (await client.post("/api/chat", json=payload)).json()
             batch = (await asyncio.wait_for(waiting, 5)).json()
             assert batch["revision"] == 1 and batch["history"] == [msg] and msg["sources"]
-            await client.post("/api/chat/stream", json={**payload, "regenerateId": msg["id"]})
+            await client.post("/api/chat/stream", json={**payload, "question":"另一个问题"})
             store.add_chat(repo, {"question": "private-other"}, other)
             for i in range(25):
                 store.add_chat(repo, {"question": str(i)}, sid)
             params.update(revision=1, after=msg["id"])
             page = (await client.get(uri, params=params)).json()
-            assert page["more"] and page["history"][0]["id"] == msg["id"]
+            assert page["more"] and page["history"][0]["id"] > msg["id"]
             params["after"] = page["history"][-1]["id"]
             tail = (await client.get(uri, params=params)).json()
             assert tail["revision"] == 27 and not tail["more"]

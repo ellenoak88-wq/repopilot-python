@@ -18,19 +18,17 @@ def test_retrieval_lines_and_chinese_query():
     assert search([], "安装") == []
 
 
-def test_session_isolation_regeneration_and_delete():
+def test_session_isolation_append_and_delete():
     s = Store(":memory:")
     s.save_repository(META, FILES)
     a = s.default_session(META["id"])
     b = s.create_session(META["id"], "第二个")
     c = s.add_chat(META["id"], {"question": "启动", "answer": "first"}, a["id"])
     assert s.history(META["id"], b["id"]) == []
-    s.add_chat(META["id"], {"question": "启动", "answer": "second"}, a["id"], c["id"])
-    assert len(s.history(META["id"], a["id"])) == 1
+    s.add_chat(META["id"], {"question": "启动", "answer": "second"}, a["id"])
+    assert len(s.history(META["id"], a["id"])) == 2
     assert s.sessions(META["id"], "second")[0]["id"] == a["id"]
-    with pytest.raises(ValueError):
-        s.add_chat(META["id"], {}, b["id"], c["id"])
-    assert s.history(META["id"], a["id"])[0]["answer"] == "second"
+    assert s.history(META["id"], a["id"])[0] == c
     s.delete_session(META["id"], a["id"])
     s.delete_session(META["id"], b["id"])
     assert len(s.sessions(META["id"])) == 1

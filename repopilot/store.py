@@ -214,14 +214,13 @@ class Store:
         return [{**json.loads(payload), "id": cid, "sessionId": sid} for cid, sid, payload in reversed(rows)]
 
     def history_changes(self, repo, session_id, after, limit=20):
-        # Include the last seen ID so regeneration replaces the visible answer.
         rows = self.db.execute(f"""SELECT id,{self.without('payload','memoriesUsed','contextMemoryRefs')}
-            FROM chats WHERE repo=? AND session_id=? AND id>=? ORDER BY id LIMIT ?""",
+            FROM chats WHERE repo=? AND session_id=? AND id>? ORDER BY id LIMIT ?""",
             (repo, session_id, after, limit + 1)).fetchall()
         return ([{**json.loads(payload), "id": cid, "sessionId": session_id}
                  for cid, payload in rows[:limit]], len(rows) > limit)
 
-    def context_history(self, repo, session_id, version, limit, before=None):
+    def context_history(self, repo, session_id, version, limit):
         rows = self.db.execute(f"""
             SELECT id,
                 substr(coalesce({self.field('payload','question')}, ''), 1, 1500) AS question,
@@ -231,12 +230,11 @@ class Store:
                 -- Exclude turns derived from retired personal records from future model context.
                 AND coalesce({self.array_length('memoriesUsed')},0)=0
                 AND coalesce({self.array_length('contextMemoryRefs')},0)=0
-                AND (CAST(? AS BIGINT) IS NULL OR id<?)
             ORDER BY id DESC LIMIT ?
-        """, (repo, session_id, version, before, before, limit)).fetchall()
+        """, (repo, session_id, version, limit)).fetchall()
         turns = [dict(row) for row in reversed(rows)]
         if turns:
-            # Only the last eligible turn can hand off state, including on regeneration.
+            # Only the last eligible turn can hand off state.
             checkpoint_row = self.db.execute(
                 f"SELECT {self.field('payload', 'continuationState')} FROM chats WHERE id=?", (turns[-1]["id"],)
             ).fetchone()
@@ -244,7 +242,7 @@ class Store:
                 turns[-1]["continuationState"] = json.loads(checkpoint_row[0])
         return turns
 
-    def add_chat(self, repo, payload, session_id=None, replace_id=None):
+    def add_chat(self, repo, payload, session_id=None):
         session = self.get_session(repo, session_id) if session_id else self.default_session(repo)
         if not session:
             raise ValueError("会话不存在。")
@@ -257,16 +255,9 @@ class Store:
             current = self.get(repo) or {}
             payload = {"repoSha": current.get("sha"), "indexVersion": current.get("indexVersion"), **payload}
             encoded = json.dumps(payload, ensure_ascii=False)
-            if replace_id is not None:
-                latest = self._one("SELECT id FROM chats WHERE repo=? AND session_id=? ORDER BY id DESC LIMIT 1", (repo, session["id"]))
-                if not latest or latest["id"] != replace_id:
-                    raise ValueError("只能重新生成当前会话最后一条回答。")
-                self.db.execute("UPDATE chats SET payload=? WHERE id=? AND session_id=?", (encoded, replace_id, session["id"]))
-                chat_id = replace_id
-            else:
-                inserted = self.db.execute("INSERT INTO chats(repo,payload,session_id) VALUES (?,?,?) RETURNING id", (repo, encoded, session["id"])).fetchone()
-                assert inserted is not None  # INSERT ... RETURNING produced a row.
-                chat_id = inserted[0]
+            inserted = self.db.execute("INSERT INTO chats(repo,payload,session_id) VALUES (?,?,?) RETURNING id", (repo, encoded, session["id"])).fetchone()
+            assert inserted is not None  # INSERT ... RETURNING produced a row.
+            chat_id = inserted[0]
             self.db.execute("UPDATE sessions SET updated_at=?,history_revision=history_revision+1 WHERE id=?", (now(), session["id"]))
         return {**payload, "id": chat_id, "sessionId": session["id"]}
 

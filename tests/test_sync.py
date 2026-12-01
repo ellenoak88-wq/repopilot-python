@@ -60,16 +60,14 @@ async def test_sync_reuses_only_matching_git_blobs():
     assert result['files'][1]['content'] == 'print(2)'
 
 
-async def test_old_context_not_used_and_cannot_regenerate():
+async def test_old_context_not_used_after_sync():
     store=Store(':memory:'); store.save_repository(META,FILES)
-    old=store.add_chat(META['id'],dict(question='安装',answer='old'))
+    store.add_chat(META['id'],dict(question='安装',answer='old'))
     store.save_repository({**META,'sha':'new'},FILES)
     async def agent(**kwargs):
         assert kwargs['history'] == []
         return dict(answer='new',sources=[],trace=[],mode='agent')
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=create_app(store=store,agent=agent)),base_url='http://127.0.0.1:3211') as client:
-        response=await client.post('/api/chat',json={'repo':META['id'],'regenerateId':old['id']})
-        assert response.status_code == 409
         response=await client.post('/api/chat',json={'repo':META['id'],'question':'安装'})
         assert response.status_code == 200
         assert response.json()['repoSha'] == 'new'

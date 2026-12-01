@@ -244,17 +244,7 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
             store.get_session(repo["id"], body["sessionId"]) if isinstance(body["sessionId"], str) else None)
         if not session:
             raise ApiError(404, "会话不存在或不属于当前仓库。")
-        replace_id = body.get("regenerateId")
-        if "regenerateId" in body:
-            previous = store.history(repo["id"], session["id"])
-            latest = previous[-1] if previous else None
-            if type(replace_id) is not int or not latest or latest["id"] != replace_id:
-                raise ApiError(400, "只能重新生成当前会话最后一条回答。")
-            if latest.get("indexVersion") != repo["indexVersion"]:
-                raise ApiError(409, "这条回答属于旧索引，请重新提问以使用当前源码。")
-            question = latest["question"]
-        else:
-            question = body.get("question")
+        question = body.get("question")
         if not isinstance(question, str) or not question.strip() or len(question) > 2000:
             raise ApiError(400, "请输入 1–2000 字的问题。")
         if body.get("mode", "agent") != "agent":
@@ -268,7 +258,7 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
         async def document_search(query, limit=6, path_filter=""):
             return await documents.search(repo, query, limit, path_filter)
         context = store.context_history(repo["id"], session["id"], repo["indexVersion"],
-                                        HISTORY_LIMIT, before=replace_id)
+                                        HISTORY_LIMIT)
         summary = summarize(context[:-RECENT_TURNS], question)
         recent = context[-RECENT_TURNS:]
         handoff = continuation_state(context, question)
@@ -329,7 +319,7 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
             payload = {"question": question, **result, "createdAt": now()}
             if summary:
                 payload["sessionSummary"] = summary
-            saved = store.add_chat(repo["id"], payload, session["id"], replace_id)
+            saved = store.add_chat(repo["id"], payload, session["id"])
             await updates.publish(session["id"])
             auto_wiki.request(repo, saved.get("sources") or [])
             return saved

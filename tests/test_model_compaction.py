@@ -19,20 +19,20 @@ def response(raw):
         {"type": "output_text", "text": json.dumps(raw, ensure_ascii=False)}]}]})
 
 
-async def test_generated_checkpoint_reaches_followup_and_regeneration(monkeypatch, tmp_path):
+async def test_generated_checkpoint_reaches_followup(monkeypatch, tmp_path):
     monkeypatch.setenv("OPENAI_API_KEY", "fixture")
     monkeypatch.setenv("LLM_BASE_URL", "https://model.test")
     monkeypatch.setenv("DATA_DIR", str(tmp_path))
     packets, handoffs = [], []
     qs = ["缓存的键如何生成？", "它到期后呢？", "安装命令是什么？"]
-    progress = ["实现委托给 `entryKey`；失效逻辑尚待核实。", "先前生成的状态", "已确认到期返回空。", "新的安装主题"]
+    progress = ["实现委托给 `entryKey`；失效逻辑尚待核实。", "已确认到期返回空。", "新的安装主题"]
 
     def provider(req):
         body = json.loads(req.content)
         assert req.url.path == "/responses" and body["model"] == "gpt-6.2-astra"
         assert body["store"] is False and "tools" not in body
         packets.append(json.loads(body["input"][1]["content"]))
-        return response({"topic": "缓存键与失效" if len(packets) < 4 else "安装", "focus": "本轮的对象",
+        return response({"topic": "缓存键与失效" if len(packets) < 3 else "安装", "focus": "本轮的对象",
                          "progress": progress[len(packets)-1], "sourceId": "S1"})
 
     async def agent(**kw):
@@ -52,14 +52,11 @@ async def test_generated_checkpoint_reaches_followup_and_regeneration(monkeypatc
             latest = events[-1]["result"]
             assert events[-1]["type"] == "done" and latest["answer"] == "模型原回答 [S1]"
             assert handoffs[-1] == first["continuationState"] == packets[1]["previous"]
-            regenerated = (await client.post("/api/chat", json=dict(args, regenerateId=latest["id"]))).raise_for_status().json()
-            assert packets[2]["previous"] == handoffs[-1] == first["continuationState"]
-            assert regenerated["id"] == latest["id"] and regenerated["continuationState"]["progress"] == progress[2]
             await client.post("/api/chat", json=dict(args, question=qs[2]))
-        assert [p["citedFiles"] for p in packets] == [{"S1": "lib.py"}]*4
+        assert [p["citedFiles"] for p in packets] == [{"S1": "lib.py"}]*3
         assert all("repository payload" not in str(p) for p in packets)
         assert packets[-1]["previous"] is None and handoffs[-1] is None
-        assert store.history(repo["id"], first["sessionId"])[1]["continuationState"] == regenerated["continuationState"]
+        assert store.history(repo["id"], first["sessionId"])[1]["continuationState"] == latest["continuationState"]
 
 
 @pytest.mark.parametrize("failure", ["timeout", "bad-json", "invented-source", "oversize", "http", "incomplete"])

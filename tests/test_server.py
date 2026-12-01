@@ -36,10 +36,8 @@ async def test_api_reader_sessions_and_stream(store, offline_agent):
         events = [json.loads(s[6:]) for s in stream.text.split("\n\n") if s.startswith("data: ")]
         assert events[-1]["type"] == "done"
         answer = events[-1]["result"]
-        again = (await c.post("/api/chat", json={**payload, "regenerateId": answer["id"]})).json()
-        assert again["id"] == answer["id"]
         data = (await c.get("/api/repo", params={"id": REPO, "session": session["id"]})).json()
-        assert len(data["history"]) == 1
+        assert data["history"] == [answer]
         assert (await c.post("/api/sessions/rename", json={"repo": REPO, "sessionId": session["id"], "title": "已改名"})).status_code == 200
         assert len((await c.get("/api/sessions", params={"repo": REPO, "q": "已改名"})).json()) == 1
         assert (await c.post("/api/sessions/delete", json={"repo": REPO, "sessionId": session["id"]})).status_code == 200
@@ -54,7 +52,7 @@ async def test_validation_and_security(store):
         assert (await c.post("/api/import", json=[])).status_code == 400
         assert (await c.post("/api/import", content="{", headers={"content-type": "application/json"})).status_code == 400
         assert (await c.post("/api/import", json={"x": "a" * 20001})).status_code == 413
-        for field in [{"question": ""}, {"sessionId": []}, {"model": []}, {"effort": {}}, {"regenerateId": True}, {"mode": "extractive"}]:
+        for field in [{"question": ""}, {"sessionId": []}, {"model": []}, {"effort": {}}, {"mode": "extractive"}]:
             result = await c.post("/api/chat", json={"repo": REPO, "question": "test", **field})
             assert result.status_code in (400, 404), result.text
 
@@ -142,7 +140,7 @@ async def test_stream_error_is_not_saved_and_releases_lock(store):
 async def test_disconnect_cancels_agent_keeps_old_answer_and_unlocks(store, streaming, stage, monkeypatch):
     started, cancelled = asyncio.Event(), asyncio.Event()
     sid = store.default_session(REPO)["id"]
-    old = store.add_chat(REPO, {"question": "启动", "answer": "原回答"}, sid)
+    store.add_chat(REPO, {"question": "启动", "answer": "原回答"}, sid)
     async def block():
         started.set()
         try:
@@ -165,7 +163,7 @@ async def test_disconnect_cancels_agent_keeps_old_answer_and_unlocks(store, stre
     monkeypatch.setenv("OPENAI_API_KEY", "test")
     app = create_app(store=store, agent=agent, port=3211, compaction_transport=httpx.MockTransport(compressor_request))
     incoming = asyncio.Queue()
-    raw = json.dumps({"repo": REPO, "sessionId": sid, "regenerateId": old["id"]}).encode()
+    raw = json.dumps({"repo": REPO, "sessionId": sid, "question": "下一个问题"}).encode()
     incoming.put_nowait({"type": "http.request", "body": raw, "more_body": False})
     scope = {"type": "http", "asgi": {"version": "3.0", "spec_version": "2.4"}, "method": "POST", "scheme": "http",
              "path": "/api/chat/stream" if streaming else "/api/chat", "raw_path": b"/api/chat", "query_string": b"", "root_path": "",
