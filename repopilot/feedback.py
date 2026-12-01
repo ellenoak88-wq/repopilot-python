@@ -1,0 +1,63 @@
+"""Submission contract shared by the local relay and the independent inbox."""
+import json
+import os
+from uuid import UUID
+
+import httpx
+
+MAX_BYTES = 96000
+CATEGORIES = ("checklist", "retrieval", "answer", "interface", "other")
+FIELDS = {"project", "version", "task", "question", "answer", "sentence", "retrieved", "citations", "excerpt", "expected"}
+
+
+def validate_submission(data):
+    if not isinstance(data, dict) or set(data) != {"requestId", "category", "description", "attachments"}:
+        raise ValueError("反馈字段不正确。")
+    try:
+        UUID(str(data["requestId"]))
+    except ValueError as exc:
+        raise ValueError("提交编号无效。") from exc
+    if data["category"] not in CATEGORIES:
+        raise ValueError("请选择有效的反馈类型。")
+    description = data["description"]
+    if not isinstance(description, str) or not description.strip() or len(description) > 4000:
+        raise ValueError("请填写 1–4000 字的问题说明。")
+    fields = data["attachments"]
+    if not isinstance(fields, dict) or fields.keys() - FIELDS:
+        raise ValueError("附件类型无效。")
+    if any(not isinstance(v, str) or not v.strip() or len(v) > 20000 for v in fields.values()):
+        raise ValueError("每项附件须包含文字且不超过 20000 字。")
+    if len(json.dumps(data, ensure_ascii=False).encode()) > MAX_BYTES:
+        raise ValueError("反馈太大，请精简附件。")
+    if any("\x00" in v for v in (description, *fields.values())):
+        raise ValueError("反馈内容含无效字符。")
+
+
+async def forward_feedback(data):
+    validate_submission(data)
+    endpoint = os.getenv("FEEDBACK_SERVICE_URL", "").strip().rstrip("/")
+    if not endpoint:
+        raise ValueError("尚未配置反馈中心，请联系此实例的维护者。")
+    url = httpx.URL(endpoint)
+    if url.scheme != "https" and not (url.scheme == "http" and url.host in {
+        "localhost", "127.0.0.1", "host.docker.internal", "feedback-center"
+    }):
+        raise ValueError("反馈中心需要 HTTPS 地址。")
+    try:
+        async with httpx.AsyncClient(timeout=12, trust_env=False) as client:
+            response = await client.post(endpoint + "/api/feedback", json=data)
+    except httpx.HTTPError as exc:
+        raise ConnectionError("暂时无法连接反馈中心，请稍后重试。") from exc
+    if response.status_code == 429:
+        raise ConnectionError("提交过于频繁，请稍后重试。")
+    if response.status_code == 409:
+        raise ValueError("提交编号已被不同内容使用，请重新打开反馈表单。")
+    if not response.is_success:
+        raise ConnectionError("反馈中心暂未接收，请稍后重试。")
+    try:
+        number = response.json()["number"]
+        if type(number) is not int or number < 1:
+            raise ValueError
+    except (KeyError, ValueError, TypeError) as exc:
+        raise ConnectionError("反馈中心回执无效，可以安全重试。") from exc
+    return {"number": number}

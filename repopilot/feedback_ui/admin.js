@@ -1,0 +1,56 @@
+const $ = id => document.getElementById(id);
+const categories = {checklist:'上手清单',retrieval:'检索召回',answer:'回答与引用',interface:'功能或界面',other:'其他'};
+const states = {open:'待处理',active:'处理中',closed:'已关闭'};
+const fields = {project:'项目',version:'版本与定位',task:'清单内容',question:'问题',answer:'回答',sentence:'有疑问的句子',retrieved:'检索与已读证据',citations:'最终引用',excerpt:'来源摘录',expected:'预期文件或符号'};
+const el = (tag,text) => { const node=document.createElement(tag);node.textContent=text;return node; };
+for (const [id,options] of [['state',states],['category',categories],['edit-state',states],['edit-category',categories]]) {
+  if (!id.startsWith('edit')) $(id).add(new Option('全部',''));
+  for (const [value,label] of Object.entries(options)) $(id).add(new Option(label,value));
+}
+$('state').value='open';
+let cursor=0, selected=null, sequence=0, filters;
+async function api(path,body) {
+  const res=await fetch('/admin/api/feedback'+path,body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{});
+  const data=await res.json();if(!res.ok)throw Error(data.detail || '读取失败');return data;
+}
+async function refresh(append=false) {
+  const token=++sequence;
+  if(!append){filters={state:$('state').value,category:$('category').value,project:$('project').value.trim()};cursor=0;}
+  $('more').disabled=true;
+  try{
+    const result=await api('?'+new URLSearchParams({...filters,before:cursor}));
+    if(token!==sequence)return;
+    const list=$('list');if(!append)list.replaceChildren();
+    for(const row of result.items){
+      const button=el('button','');
+      button.append(el('strong','FB-'+row.number+' · '+categories[row.category]),el('span',row.description),
+        el('small',[states[row.state],row.project,new Date(row.created_at).toLocaleString()].filter(Boolean).join(' · ')));
+      button.onclick=()=>openItem(row.number).catch(e=>$('status').textContent=e.message);list.append(button);cursor=row.number;
+    }
+    $('pending').textContent=result.pending+' 条待处理';
+    $('status').textContent=list.childElementCount?'':'没有符合条件的反馈。';
+    $('more').hidden=!result.more;
+  }catch(e){if(token===sequence)$('status').textContent=e.message;}
+  finally{if(token===sequence)$('more').disabled=false;}
+}
+async function openItem(id){
+  const row=await api('/'+id);selected=row;
+  $('number').textContent='FB-'+row.number;
+  $('received').textContent=new Date(row.created_at).toLocaleString()+' · 提交类型：'+categories[row.snapshot.category];
+  $('description').textContent=row.snapshot.description;$('message').textContent='';
+  $('snapshot').replaceChildren();
+  for(const [key,text] of Object.entries(row.snapshot.attachments)){
+    const box=el('details','');box.append(el('summary',fields[key]||key),el('pre',text));$('snapshot').append(box);
+  }
+  $('edit-category').value=row.category;$('edit-state').value=row.state;$('note').value=row.note;
+  if(!$('item').open)$('item').showModal();
+}
+$('filters').onsubmit=e=>{e.preventDefault();refresh();};
+$('dismiss').onclick=()=>$('item').close();$('more').onclick=()=>refresh(true);
+$('editor').onsubmit=async e=>{
+  e.preventDefault();$('save').disabled=true;
+  try{await api('/'+selected.number,{category:$('edit-category').value,state:$('edit-state').value,note:$('note').value,revision:selected.revision});
+    $('item').close();await refresh();
+  }catch(err){$('message').textContent=err.message;}finally{$('save').disabled=false;}
+};
+refresh();

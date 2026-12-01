@@ -1,0 +1,9 @@
+:root{font:15px/1.6 "Segoe UI","Microsoft YaHei",sans-serif;color:#20352d;background:#f5f7f6}
+*{box-sizing:border-box}main{width:min(880px,100%);margin:6vh auto;padding:0 20px}
+header span,#pending,#received,small{color:#52685c}h1{margin:3px 0}header{border-bottom:1px solid #cad5cf}
+#filters,.choices,.heading{display:flex;gap:12px;align-items:end;flex-wrap:wrap;margin:18px 0}
+label{display:grid;gap:4px;font-size:13px}button,select,input,textarea{font:inherit;border:1px solid #b9c9bf;border-radius:6px;padding:7px 11px;background:white;color:inherit}
+button{cursor:pointer}button:hover{background:#eef6f0}#list button{width:100%;display:grid;gap:4px;text-align:left;margin:0 0 8px}
+#list span,#description,pre{overflow-wrap:anywhere;white-space:pre-wrap}dialog{color:inherit;width:min(680px,94vw);max-height:88vh;padding:22px;border:1px solid #b9c9bf;border-radius:12px}dialog::backdrop{background:#14251c65}
+.heading{justify-content:space-between;align-items:center;margin-top:0}h2,h3{margin:6px 0}details{margin:10px 0}summary{cursor:pointer}
+pre{font:14px/1.6 ui-monospace,monospace;padding:12px;background:#f3f6f4}#save{background:#225742;color:white}
