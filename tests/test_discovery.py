@@ -135,8 +135,12 @@ async def test_reuse_imports_new_repository_through_existing_job(store):
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://127.0.0.1:3211') as client:
         response = await client.post('/api/import', json={'url': 'demo/fieldnotes', 'reuseExisting': True})
         assert response.status_code == 202
-        await asyncio.sleep(0)
-        job = (await client.get('/api/jobs/' + response.json()['id'])).json()
+        job = response.json()
+        for _ in range(100):
+            job = (await client.get('/api/jobs/' + job['id'])).json()
+            if job['state'] != 'running':
+                break
+            await asyncio.sleep(.01)
         assert job['state'] == 'done' and calls == ['demo/fieldnotes']
         assert store.get('demo/fieldnotes')['fileCount'] == len(DEMO['files'])
 

@@ -131,7 +131,8 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
                 checklist_jobs.pop(repo["id"], None)
 
     evaluation = Evaluation(store)
-    state = {"busy": False}
+    foreground_repo: str | None = None
+    importing_repo: str | None = None
 
     @asynccontextmanager
     async def lifespan(app):
@@ -160,11 +161,20 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
     app.add_middleware(LocalOnlyMiddleware, port=port)
     app.state.store = store
 
-    def release():
-        state["busy"] = False
+    def trim_jobs():
+        if len(jobs) >= 30:
+            finished = next((key for key, job in jobs.items() if job["state"] != "running"), None)
+            if finished:
+                del jobs[finished]
 
-    def idle():
-        if state["busy"]:
+    def release():
+        nonlocal foreground_repo
+        foreground_repo = None
+
+    def idle(repo_id=None):
+        if isinstance(repo_id, str) and importing_repo == repo_id.casefold():
+            raise ApiError(409, "此项目正在导入或同步，请稍后重试。其他项目仍可使用。")
+        if foreground_repo is not None:
             raise ApiError(409, "请等待当前任务完成。")
 
     async def body_json(request):
@@ -190,13 +200,15 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
         return sections.annotate(repo)
 
     async def import_job(value, job):
+        nonlocal importing_repo
         try:
             existing = next((r for r in store.list() if r["id"].lower() == value.lower()), None)
             options = {"existing": store.files(existing["id"])} if importer is import_github and existing else {}
             result = await importer(value, lambda message, progress: job.update(message=message, progress=int(progress * .65)), **options)
             if existing:
                 result = {**result, "meta": {**result["meta"], "id": existing["id"]}}
-            repo = store.save_repository(result["meta"], result["files"])
+            job.update(message="正在保存项目快照", progress=70)
+            repo = await store.save_import_repository(result["meta"], result["files"])
             auto_wiki.request(repo)
             warnings = []
             plan = checklists.view(repo)["plan"]
@@ -222,7 +234,7 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
         except Exception as e:
             job.update(state="error", error=str(e) if isinstance(e, ValueError) else "仓库导入失败，请重试。")
         finally:
-            release()
+            importing_repo = None
 
     async def vector_job(repo, job, force, scope):
         try:
@@ -238,7 +250,8 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
             release()
 
     async def chat(request, body, streaming):
-        idle()
+        nonlocal foreground_repo
+        idle(body.get("repo"))
         repo = get_repo(body.get("repo"))
         session = store.default_session(repo["id"]) if "sessionId" not in body else (
             store.get_session(repo["id"], body["sessionId"]) if isinstance(body["sessionId"], str) else None)
@@ -300,7 +313,7 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
             kwargs["gap_retriever"] = gap_retrieve
         if hints := auto_wiki.hints(repo, question, evidence=os.getenv("REPOPILOT_WIKI_EVIDENCE", "0") == "1"):
             kwargs["wiki_hints"] = hints
-        state["busy"] = True
+        foreground_repo = repo["id"].casefold()
 
         async def answer_turn(on_event=None):
             result = await agent(**kwargs, **({"on_event": on_event} if on_event else {}))
@@ -539,7 +552,7 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
             saved = wiki.save(get_repo(body.get("repo")), body, merge=merge)
             return JSONResponse(saved, status_code=200 if merge else 201)
         if path in ("/api/repos/pin", "/api/repos/delete"):
-            idle()
+            idle(body.get("repo"))
             repo = get_repo(body.get("repo"))
             if path.endswith("/pin"):
                 return sections.pin_repository(repo, body.get("pinned"))
@@ -582,6 +595,7 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
 
     @app.api_route("/{path:path}", methods=["GET", "POST"])
     async def route(request: Request, path: str):
+        nonlocal importing_repo, foreground_repo
         path = "/" + path
         try:
             if request.method == "GET":
@@ -613,7 +627,7 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
                 if path.startswith(("/api/wiki/", "/api/repos/", "/api/sections/")):
                     return update_project_data(path, body)
                 if path == "/api/retrieval/build":
-                    idle()
+                    idle(body.get("repo"))
                     repo = get_repo(body.get("repo"))
                     if documents.managed(repo["id"]):
                         raise ApiError(409, "请在项目的文档索引中管理文件类型。")
@@ -622,11 +636,10 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
                         raise ApiError(400, "不支持的向量索引范围。")
                     if "force" in body and type(body["force"]) is not bool:
                         raise ApiError(400, "重建参数必须为布尔值。")
-                    if len(jobs) >= 30:
-                        jobs.pop(next(iter(jobs)))
+                    trim_jobs()
                     job = {"id": str(uuid.uuid4()), "state": "running", "progress": 0, "message": "准备建立向量索引"}
                     jobs[job["id"]] = job
-                    state["busy"] = True
+                    foreground_repo = repo["id"].casefold()
                     task = asyncio.create_task(vector_job(repo, job, body.get("force", False), scope))
                     tasks.add(task)
                     task.add_done_callback(tasks.discard)
@@ -647,7 +660,8 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
                 if path in ("/api/sessions/create", "/api/sessions/rename", "/api/sessions/delete", "/api/sessions/pin"):
                     return update_session(path, body)
                 if path in ("/api/import", "/api/repo/sync"):
-                    idle()
+                    if importing_repo is not None:
+                        raise ApiError(409, "已有项目正在导入或同步，请等待完成。")
                     if path.endswith("/sync"):
                         current = get_repo(body.get("repo"))
                         if current.get("demo"):
@@ -655,17 +669,18 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
                         value = parse_repo(current["id"])
                     else:
                         value = parse_repo(body.get("url"))
+                    if foreground_repo == value.casefold():
+                        raise ApiError(409, "当前项目正在处理任务，请稍后同步。")
                     if "reuseExisting" in body and type(body["reuseExisting"]) is not bool:
                         raise ApiError(400, "复用参数必须为布尔值。")
                     if body.get("reuseExisting"):
                         existing = next((r for r in store.list() if r["id"].lower() == value.lower()), None)
                         if existing:
                             return {"state": "done", "progress": 100, "message": "仓库已导入", "repo": existing}
-                    if len(jobs) >= 30:
-                        jobs.pop(next(iter(jobs)))
+                    trim_jobs()
                     job = {"id": str(uuid.uuid4()), "state": "running", "progress": 0, "message": "准备导入"}
                     jobs[job["id"]] = job
-                    state["busy"] = True
+                    importing_repo = value.casefold()
                     task = asyncio.create_task(import_job(value, job))
                     tasks.add(task)
                     task.add_done_callback(tasks.discard)

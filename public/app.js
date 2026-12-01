@@ -14,6 +14,8 @@ import { renderAnswer as renderMarkdownAnswer } from './render.js';
 const $ = id => document.getElementById(id);
 let currentSession = null;
 let chatController = null; let repoOpenVersion=0;
+let importing = false;
+const pendingChecklistChoices = new Set();
 let modelCatalog = []; let modelConfigured = false; let active = null; let files = []; let history = []; let busy = false; let toastTimer;
 const sessionSync = createSessionSync(applyChatUpdates, async session => {
   sessionSync.close();
@@ -59,7 +61,7 @@ function setBusy(value) {
   $('send-button').classList.toggle('hidden', !!chatController);
   $('stop-button').disabled = !chatController;
   $('stop-button').classList.toggle('hidden', !chatController);
-  $('sync-button').disabled=value || !active || active.demo;
+  syncImportControls();
   if (!value) updateEfforts(false);
 }
 async function refreshRepos() {
@@ -260,7 +262,8 @@ async function openRepo(id, sessionId, checklistChoice=false) {
   const skipped = [active.skippedFileLimit ? `数量限制跳过 ${active.skippedFileLimit} 个` : '', active.skippedByteLimit ? `总量限制跳过 ${active.skippedByteLimit} 个` : '', active.treeTruncated ? 'GitHub 目录树返回不完整' : ''].filter(Boolean).join('；');
   $('coverage').textContent = `当前为部分索引：已收录 ${active.fileCount} 个文件（已发现候选 ${active.totalEligible} 个，失败 ${active.failedFiles?.length || 0} 个）。${skipped ? skipped + '。' : ''}未收录文件不会作为回答依据。`;
   explorer.setRepository(active, files);
-  checklist.setRepository(active, checklistChoice);
+  const offerChecklist = pendingChecklistChoices.delete(id);
+  checklist.setRepository(active, checklistChoice || offerChecklist);
   documentIndex.open(active);
   retrieval.setRepository(active, result.evaluation);
   $('messages').replaceChildren();
@@ -269,7 +272,7 @@ async function openRepo(id, sessionId, checklistChoice=false) {
   sessionSync.open(active.id, currentSession.id, currentSession.history_revision, history.at(-1)?.id ?? 0);
   await refreshRepos();
   if (opening !== repoOpenVersion) return;
-  $('sync-button').disabled=!!active.demo;
+  syncImportControls();
   $('question').focus();
 }
 async function refreshSessionList() {
@@ -305,7 +308,7 @@ function showView(view) {
   $('new-repo').classList.toggle('active', view === 'welcome');
   if (view === 'welcome') { documentIndex.close(); discovery.show(); }
 }
-$('new-repo').onclick = () => { if (busy) return; showView('welcome'); $('breadcrumb').textContent = '仓库探索'; $('repo-url').focus(); };
+$('new-repo').onclick = () => { if (busy) return; ++repoOpenVersion; showView('welcome'); $('breadcrumb').textContent = '仓库探索'; $('repo-url').focus(); };
 const repoInput = $('repo-url'), searchStatus = $('repo-search-status'), searchResults = $('repo-search-results');
 let searchVersion = 0;
 function resetRepoSearch() {
@@ -347,25 +350,44 @@ $('import-form').onsubmit = async event => {
   }
 };
 $('sync-button').onclick = () => { if (active && !active.demo) importRepository(active.id, false, true); };
+function syncImportControls() {
+  $('import-button').disabled = busy || importing;
+  $('sync-button').disabled = busy || importing || !active || active.demo;
+}
 async function importRepository(url, reuseExisting = false, sync = false) {
-  if (busy) return; setBusy(true); $('progress-panel').classList.remove('hidden'); $('progress-text').textContent = '准备导入…'; $('progress-bar').value = 0;
+  if (busy) return;
+  if (importing) { toast('已有项目正在导入或同步。'); return; }
+  const opening = repoOpenVersion;
+  const follow = !$('welcome').classList.contains('hidden') || (sync && active?.id === url);
+  importing = true;
+  syncImportControls();
+  $('progress-panel').classList.remove('hidden');
+  $('progress-text').textContent = url + ' · 准备导入…';
+  $('progress-bar').value = 0;
   try {
     const sessionId = sync && active?.id === url ? currentSession?.id : undefined;
     let job = await api(sync ? '/api/repo/sync' : '/api/import', sync ? {repo: url} : { url, reuseExisting });
     while (job.state === 'running') {
-      $('progress-text').textContent = job.message; $('progress-bar').value = job.progress;
+      $('progress-text').textContent = url + ' · ' + job.message; $('progress-bar').value = job.progress;
       await new Promise(resolve => setTimeout(resolve, 700)); job = await api(`/api/jobs/${job.id}`);
     }
     if (job.state === 'error') throw Error(job.error);
-    setBusy(false); await openRepo(job.repo.id, sessionId, job.checklistChoice);
-    if (job.id && !sync && active?.id === job.repo.id) $('checklist-panel').open = true;
-    if (job.warnings?.length) toast(job.warnings.join(' '));
-  } catch (e) { toast(e.message); } finally { setBusy(false); $('progress-panel').classList.add('hidden'); }
+    if (job.checklistChoice) pendingChecklistChoices.add(job.repo.id);
+    if (follow && opening === repoOpenVersion && !busy) {
+      await openRepo(job.repo.id, sessionId);
+      if (job.id && !sync && active?.id === job.repo.id) $('checklist-panel').open = true;
+      if (job.warnings?.length) toast(job.warnings.join(' '));
+    } else {
+      await refreshRepos();
+      toast([job.repo.id + (sync ? ' 已同步。' : ' 已导入。'), ...(job.warnings || [])].join(' '));
+    }
+  } catch (e) { toast(e.message); } finally { importing = false; syncImportControls(); $('progress-panel').classList.add('hidden'); }
 }
 async function submitQuestion(question) {
   if (!active || busy || !question.trim()) return;
   if (!modelConfigured) { toast('请先配置模型 API Key，再发送问题。'); return; }
   if (!/^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,127}$/.test(selectedModel())) { toast('请选择模型或输入有效的模型 ID。'); return; }
+  ++repoOpenVersion;
   sessionSync.pause();
   chatController = new AbortController();
   setBusy(true); $('send-button').textContent = '生成中…'; $('toast').classList.add('hidden');

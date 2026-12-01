@@ -86,6 +86,67 @@ async def test_import_job_and_busy_lock(store):
         assert local.json()["plan"]["method"] == "evidence"
 
 
+@pytest.mark.parametrize("stream", [False, True])
+async def test_chat_in_other_repo_during_import(tmp_path, monkeypatch, stream):
+    from threading import Event
+
+    store = Store(tmp_path / "projects.db")
+    existing = store.save_repository(DEMO["meta"], DEMO["files"])
+    target = "test/importing"
+    # Sync an existing snapshot to exercise the same-repo write guard too.
+    store.save_repository({**DEMO["meta"], "id":target, "demo":False}, DEMO["files"])
+    writing, finish_write = Event(), Event()
+    answering, finish_answer = asyncio.Event(), asyncio.Event()
+    original_save = Store.save_repository
+    def delayed_save(self, meta, files):
+        writing.set()
+        if not finish_write.wait(5):
+            raise RuntimeError("write was never released")
+        return original_save(self, meta, files)
+    monkeypatch.setattr(Store, "save_repository", delayed_save)
+
+    async def importer(value, progress):
+        return {"meta": {**DEMO["meta"], "id":target, "demo":False, "sha":"new"}, "files":DEMO["files"]}
+    async def agent(**kwargs):
+        assert kwargs["repo"]["id"] == existing["id"]
+        answering.set()
+        await finish_answer.wait()
+        return {"answer":"另一个项目的回答", "sources":[], "trace":[]}
+
+    app = create_app(store=store, importer=importer, agent=agent, embedder=FakeEmbedder())
+    try:
+        async with app.router.lifespan_context(app), httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url=BASE) as c:
+            job = (await c.post("/api/repo/sync", json={"repo":target})).raise_for_status().json()
+            assert await asyncio.to_thread(writing.wait, 2)
+            assert (await c.post("/api/chat", json={"repo":target,"question":"同步中"})).status_code == 409
+            assert (await c.post("/api/repos/delete", json={"repo":target})).status_code == 409
+            session = (await c.post("/api/sessions/create",json={"repo":REPO,"title":"后台导入期间"})).raise_for_status().json()
+            page = (await c.get("/api/repo", params={"id":REPO,"session":session["id"]})).raise_for_status().json()
+            assert page["session"]["id"] == session["id"]
+            body = {"repo":REPO, "sessionId":session["id"], "question":"代码入口？"}
+            reply = asyncio.create_task(c.post("/api/chat/stream" if stream else "/api/chat", json=body))
+            await asyncio.wait_for(answering.wait(), 2)
+            finish_write.set()
+            status = job
+            for _ in range(100):
+                status = (await c.get("/api/jobs/"+job["id"])).json()
+                if status["state"] != "running":
+                    break
+                await asyncio.sleep(.01)
+            assert status["state"] == "done" and status["repo"]["sha"] == "new"
+            # Completing the import must not release the chat's foreground guard.
+            assert (await c.post("/api/chat",json=body)).status_code == 409
+            finish_answer.set()
+            assert (await asyncio.wait_for(reply,2)).status_code == 200
+            assert store.history(REPO,session["id"])[-1]["answer"] == "另一个项目的回答"
+            assert not store.history(target)
+    finally:
+        finish_write.set()
+        finish_answer.set()
+        store.close()
+
+
 @pytest.mark.parametrize("valid", [True, False])
 async def test_import_uses_configured_model_and_indexes_even_on_generation_error(store, monkeypatch, valid):
 
