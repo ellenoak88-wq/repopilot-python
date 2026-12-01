@@ -36,6 +36,13 @@
 
     <section id="project" class="project hidden">
       <div class="project-heading"><div><h1 id="project-name"></h1><p id="project-description"></p></div><button id="sync-button" class="secondary" type="button">同步仓库 ↻</button><button id="export-button" class="secondary">导出笔记 ↓</button></div>
+      <details id="document-index" class="document-index">
+        <summary><span id="doc-state">文档语义索引</span><span class="doc-manage">管理</span></summary>
+        <div id="doc-types"></div>
+        <p class="doc-help">关闭类型会清除其向量；取消构建可稍后重试。原文搜索始终可用。</p>
+        <button id="doc-clear" class="secondary" type="button">清除全部向量索引</button>
+        <span id="doc-error" role="status"></span>
+      </details>
       <label class="project-section-field">所属分区<select id="project-section" aria-label="当前项目所属分区"><option value="">未分区</option></select></label>
 
       <div id="project-stats" class="stats"></div>

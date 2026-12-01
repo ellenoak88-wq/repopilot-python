@@ -3,6 +3,7 @@ import { createSessionSync } from './session-sync.js';
 import { createSessionList } from './session-list.js';
 import { createSections } from './sections.js';
 import { createWiki } from './wiki.js';
+import { createDocumentIndex } from './document-index.js';
 import { createRetrieval } from './retrieval.js';
 import { createReader } from './reader.js';
 import { createExplorer } from './explorer.js';
@@ -28,6 +29,7 @@ window.addEventListener('pageshow', () => { if (!chatController) sessionSync.res
 const openFile = createReader(message => toast(message));
 const explorer = createExplorer(openFile);
 const checklist = createChecklist(openFile);
+const documentIndex = createDocumentIndex();
 const retrieval = createRetrieval();
 const discovery = createDiscovery(url => importRepository(url, true));
 const openWiki = createWiki({api, openFile});
@@ -49,7 +51,7 @@ function setBusy(value) {
   sidebarUI.setBusy(value);
   retrieval.setBusy(value);
   for (const node of document.querySelectorAll('button, #repo-url, #model-choice, #custom-model, #effort-choice')) {
-    if (node.closest('.code-reader, #sources, .repository-browser, #checklist-panel, #discover, #evaluation-panel, .sections-dialog, #repo-list, .sidebar-menu') || node.matches('.citation, .file-item')) continue;
+    if (node.closest('.code-reader, #sources, .repository-browser, #checklist-panel, #discover, #evaluation-panel, #document-index, .sections-dialog, #repo-list, .sidebar-menu') || node.matches('.citation, .file-item')) continue;
     node.disabled = value;
   }
   $('send-button').classList.toggle('hidden', !!chatController);
@@ -258,6 +260,7 @@ async function openRepo(id, sessionId, checklistChoice=false) {
   $('coverage').textContent = `当前为部分索引：已收录 ${active.fileCount} 个文件（已发现候选 ${active.totalEligible} 个，失败 ${active.failedFiles?.length || 0} 个）。${skipped ? skipped + '。' : ''}未收录文件不会作为回答依据。`;
   explorer.setRepository(active, files);
   checklist.setRepository(active, checklistChoice);
+  documentIndex.open(active);
   retrieval.setRepository(active, result.evaluation);
   $('messages').replaceChildren();
   if (!history.length) { const empty = el('div', 'empty-chat'); empty.append(el('b', '', '从好奇，到理解。'), document.createTextNode('选择一个问题，或描述你想了解的代码。')); $('messages').append(empty); }
@@ -301,7 +304,7 @@ $('regenerate-button').onclick=()=>{const latest=history.at(-1);if(latest)submit
 function showView(view) {
   ['welcome', 'project'].forEach(id => $(id).classList.toggle('hidden', id !== view));
   $('new-repo').classList.toggle('active', view === 'welcome');
-  if (view === 'welcome') discovery.show();
+  if (view === 'welcome') { documentIndex.close(); discovery.show(); }
 }
 $('new-repo').onclick = () => { if (busy) return; showView('welcome'); $('breadcrumb').textContent = '仓库探索'; $('repo-url').focus(); };
 const repoInput = $('repo-url'), searchStatus = $('repo-search-status'), searchResults = $('repo-search-results');

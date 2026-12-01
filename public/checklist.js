@@ -42,11 +42,11 @@ export function createChecklist(openFile) {
   }
 
   function actions() {
-    $('checklist-generate').disabled = working || !loaded;
+    $('checklist-generate').disabled = working || !loaded || !!data?.generating;
     $('checklist-refresh').disabled = working;
     $('checklist-export').disabled = working || !data?.plan || drafts.size > 0;
     $('checklist-generate').textContent = data?.plan ? '重新生成清单' : '生成上手清单';
-    $('checklist-status').textContent = message || (working ? '正在加载…' : '');
+    $('checklist-status').textContent = message || (data?.generating ? '正在后台生成中文上手清单…' : data?.generationError && !data?.plan ? data.generationError : working ? '正在加载…' : '');
   }
 
   function adopt(next) {
@@ -106,7 +106,10 @@ export function createChecklist(openFile) {
     reader?.abort(); reader = new AbortController(); working = true; message = ''; render();
     try {
       const next = await request(`/api/checklist?repo=${encodeURIComponent(repoId)}`, undefined, reader.signal);
-      if (token === version) adopt(next);
+      if (token === version) {
+        adopt(next);
+        if (next.generating) setTimeout(() => { if (token === version) load(); }, 1500);
+      }
     } catch (error) {
       if (token === version && error.name !== 'AbortError') message = error.message;
     } finally { if (token === version) { working = false; render(); } }

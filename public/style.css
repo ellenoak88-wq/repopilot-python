@@ -370,3 +370,12 @@
 #checklist-choice h3 { margin:0; }
 #checklist-choice p { line-height:1.65; overflow-wrap:anywhere; }
 #checklist-choice button { margin:.25rem .35rem 0 0; }
+
+.document-index { margin:0 0 1rem; color:#43554e; font-size:.85rem; }
+.document-index summary { cursor:pointer; width:fit-content; }
+.doc-manage { margin-inline-start:1em; color:#256853; }
+.doc-row { display:flex; flex-wrap:wrap; align-items:center; gap:.65rem; margin:.55rem 0; }
+.doc-row label { min-width:9rem; }
+.doc-row progress { width:8rem; accent-color:#35765e; }
+.doc-help { margin:.65rem 0; }
+#doc-error { color:#97442d; }
