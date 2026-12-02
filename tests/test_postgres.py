@@ -100,3 +100,34 @@ def test_import_error_rolls_back(pg,tmp_path):
         old.db.execute('UPDATE files SET content=?',('fixed',))
     result = migrate(src)
     assert result and result['files'] == 2
+
+
+async def test_feedback_issue_tracking_across_revisions(pg, monkeypatch):
+    from psycopg.rows import DictRow, dict_row
+    from fastapi import HTTPException
+    from repopilot import feedback_center as center
+
+    def connect():
+        return psycopg.Connection[DictRow].connect(os.environ["DATABASE_URL"], row_factory=dict_row)
+
+    monkeypatch.setattr(center, "connect", connect)
+    monkeypatch.setenv("FEEDBACK_ADMIN_PASSWORD", "test")
+    async with center.lifespan(center.app):
+        ids = []
+        for _ in range(2):
+            body = {"requestId": str(uuid.uuid4()), "category": "other", "description": "fixture", "attachments": {}}
+            ids.append(center.save_submission(body)["number"])
+        base = {"category": "retrieval", "note": "核对完毕", "state": "active", "revision": 1}
+        for number in ids:
+            center.save_update(number, {**base, "issue": "owner/repo#12", "regression": "suite::case", "fixed_in": "v2"})
+        with pytest.raises(HTTPException) as conflict:
+            center.save_update(ids[0], base)
+        assert conflict.value.status_code == 409
+        center.save_update(ids[0], {**base, "state": "closed", "revision": 2})
+        rows = center.inbox(state="", issue="https://github.com/Owner/Repo/issues/12")["items"]
+        assert [r["number"] for r in rows] == ids[::-1]
+        row = center.detail(ids[0])
+        assert (row["issue"], row["regression"], row["fixed_in"]) == ("owner/repo#12", "suite::case", "v2")
+        assert row["snapshot"]["attachments"] == {}
+        center.save_update(ids[0], {**base, "revision": 3, "issue": ""})
+        assert len(center.inbox(state="", issue="owner/repo#12")["items"]) == 1

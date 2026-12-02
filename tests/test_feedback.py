@@ -4,7 +4,7 @@ import httpx
 import pytest
 
 from repopilot.feedback import MAX_BYTES, validate_submission
-from repopilot.feedback_center import app
+from repopilot.feedback_center import app, normalize_issue
 
 
 def sample():
@@ -29,3 +29,10 @@ async def test_admin_auth_and_public_input_boundaries(monkeypatch):
                              headers={"Content-Type": "application/json"})).status_code == 413
         assert (await c.post("/admin/api/feedback/1", data={"state": "closed"},
                              auth=("admin", "test-password"))).status_code == 415
+
+
+def test_issue_links_have_one_key():
+    assert normalize_issue("https://github.com/Owner/Repo/issues/12/") == normalize_issue("owner/repo#12")
+    with pytest.raises(ValueError):
+        normalize_issue("https://github.com/Owner/Repo/pull/12")
+    validate_submission({**sample(), "attachments": {"appRelease": "build-a"}})

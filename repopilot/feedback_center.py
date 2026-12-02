@@ -1,6 +1,7 @@
 """Independent, single-worker feedback inbox. No dependency on RepoPilot project data."""
 import json
 import os
+import re
 import secrets
 import time
 from contextlib import asynccontextmanager
@@ -33,6 +34,11 @@ async def lifespan(_app):
             number BIGSERIAL PRIMARY KEY, request_id UUID UNIQUE NOT NULL, snapshot JSONB NOT NULL,
             category TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'open', note TEXT NOT NULL DEFAULT '',
             revision INTEGER NOT NULL DEFAULT 1, created_at TIMESTAMPTZ NOT NULL DEFAULT now())""")
+        db.execute("""ALTER TABLE feedback
+            ADD COLUMN IF NOT EXISTS issue TEXT NOT NULL DEFAULT '',
+            ADD COLUMN IF NOT EXISTS regression TEXT NOT NULL DEFAULT '',
+            ADD COLUMN IF NOT EXISTS fixed_in TEXT NOT NULL DEFAULT ''""")
+        db.execute("CREATE INDEX IF NOT EXISTS feedback_issue ON feedback(issue, number DESC) WHERE issue <> ''")
         db.execute("CREATE INDEX IF NOT EXISTS feedback_inbox ON feedback(state, number DESC)")
     yield
 
@@ -135,16 +141,33 @@ def asset(name: str):
     return FileResponse(STATIC / name)
 
 
+def normalize_issue(value: str) -> str:
+    value = value.strip()
+    if not value:
+        return ""
+    repo = r"([A-Za-z0-9-]+/[A-Za-z0-9_.-]+)"
+    issue = (re.fullmatch(r"https://github\.com/" + repo + r"/issues/([1-9][0-9]*)/?", value, re.I)
+             or re.fullmatch(repo + r"#([1-9][0-9]*)", value))
+    if not issue:
+        raise ValueError("请填写 GitHub Issue 地址或 owner/repo#编号。")
+    return issue[1].lower() + "#" + issue[2]
+
+
 @app.get("/admin/api/feedback", dependencies=[Depends(admin)])
-def inbox(state: str = "open", category: str = "", project: str = "", before: int = 0):
+def inbox(state: str = "open", category: str = "", project: str = "", before: int = 0, issue: str = ""):
     if state not in (*STATES, "") or category not in (*CATEGORIES, "") or len(project) > 256:
         raise HTTPException(400, "筛选无效。")
+    try:
+        issue = normalize_issue(issue)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
     with connect() as db:
-        rows = db.execute("""SELECT number,category,state,created_at, left(snapshot->>'description',120) AS description,
+        rows = db.execute("""SELECT number,category,state,issue,created_at, left(snapshot->>'description',120) AS description,
             snapshot->'attachments'->>'project' AS project FROM feedback
             WHERE (%s='' OR state=%s) AND (%s='' OR category=%s) AND (%s=0 OR number<%s)
             AND (%s='' OR strpos(lower(snapshot->'attachments'->>'project'),lower(%s))>0)
-            ORDER BY number DESC LIMIT 51""", (state,state,category,category,before,before,project,project)).fetchall()
+            AND (%s='' OR issue=%s)
+            ORDER BY number DESC LIMIT 51""", (state,state,category,category,before,before,project,project,issue,issue)).fetchall()
         count = db.execute("SELECT count(*) AS count FROM feedback WHERE state='open'").fetchone()
         return {"items": rows[:50], "more": len(rows)>50, "pending": count["count"] if count else 0}
 
@@ -152,7 +175,7 @@ def inbox(state: str = "open", category: str = "", project: str = "", before: in
 @app.get("/admin/api/feedback/{number}", dependencies=[Depends(admin)])
 def detail(number: int):
     with connect() as db:
-        row = db.execute("SELECT number,category,state,note,revision,created_at,snapshot FROM feedback WHERE number=%s", (number,)).fetchone()
+        row = db.execute("SELECT number,category,state,note,issue,regression,fixed_in,revision,created_at,snapshot FROM feedback WHERE number=%s", (number,)).fetchone()
         if not row:
             raise HTTPException(404, "反馈不存在。")
         return row
@@ -166,14 +189,27 @@ async def update(number: int, request: Request):
     note = data.get("note")
     if not isinstance(note,str) or len(note)>4000 or "\x00" in note or (data["state"]=="closed" and not note.strip()):
         raise HTTPException(400, "请填写有效的处理备注，关闭时须记录结论。")
+    for field, limit in (("issue", 512), ("regression", 2000), ("fixed_in", 160)):
+        if field not in data:
+            continue
+        value = data[field]
+        if not isinstance(value, str) or len(value) > limit or "\x00" in value:
+            raise HTTPException(400, "工程跟踪字段无效或过长。")
+        data[field] = value.strip()
+    if "issue" in data:
+        try:
+            data["issue"] = normalize_issue(data["issue"])
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
     return await run_in_threadpool(save_update, number, data)
 
 
 def save_update(number, data):
     with connect() as db:
-        result = db.execute("""UPDATE feedback SET category=%s,state=%s,note=%s,revision=revision+1
+        result = db.execute("""UPDATE feedback SET category=%s,state=%s,note=%s,
+            issue=COALESCE(%s,issue),regression=COALESCE(%s,regression),fixed_in=COALESCE(%s,fixed_in),revision=revision+1
             WHERE number=%s AND revision=%s RETURNING revision""",
-            (data["category"],data["state"],data["note"],number,data["revision"])).fetchone()
+            (data["category"],data["state"],data["note"],data.get("issue"),data.get("regression"),data.get("fixed_in"),number,data["revision"])).fetchone()
         if not result:
             raise HTTPException(409, "反馈已变更，请重新打开后处理。")
         return result

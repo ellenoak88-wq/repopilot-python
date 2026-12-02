@@ -21,3 +21,19 @@ docker compose --env-file .env.feedback -f compose.feedback.yaml up -d --build -
 ## 证据范围
 
 新回答记录实际返回给模型的检索命中、已读片段、路径、行号与工具，以及最终回答中的引用编号。清单和关联问答取自表单打开时的项目快照。历史回答缺少检索快照时，界面会提示并允许附上已有的问答和原文。可选附件允许编辑，超过单项长度的节选会明确标注在预览中。
+
+## 关联缺陷与上线验收
+
+确认缺陷后，在反馈详情的「工程跟踪」填写 GitHub Issue URL 或 `owner/repo#编号`。同一缺陷的反馈使用同一个编号，可点击「查看同一 Issue 的全部反馈」跨状态查看，或直接在列表按 Issue 筛选。需要建 Issue 时，在对应仓库填写脱敏后的复现材料，再将链接粘贴回来。反馈中心仅保存关联，用户提交的附件保存在反馈中心。
+
+在「回归用例」填写可定位的 pytest 节点（例如 `tests/test_checklist.py::test_marketplace_tasks_follow_manifest_and_ci_instead_of_catalog_keywords`）或评测集和样例 ID。修复部署并验收后再填写「修复上线版本」，在处理备注记录验证结论。每条反馈独立验收，可关联同一 Issue。
+
+新清单和回答在生成时保存 RepoPilot 发布版本，用户可在发送预览前勾选；界面类问题取当前运行版本。项目提交 SHA 仍由「仓库版本与定位信息」单独提供。旧清单、旧问答和未附版本的反馈保留未知状态。
+
+发布时优先升级中央服务，再升级提交端。构建镜像前可设置 `REPOPILOT_RELEASE` 为发布标签或构建提交 SHA，直接从源码运行时也支持此环境变量。未指定时取 `pyproject.toml` 中的项目版本。例如，在干净的工作区运行：
+
+```powershell
+$env:REPOPILOT_RELEASE = git rev-parse --short=12 HEAD
+docker compose --env-file .env.feedback -f compose.feedback.yaml up -d --build --wait
+docker compose up -d --wait app
+```

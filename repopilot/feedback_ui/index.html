@@ -3,11 +3,17 @@
 <title>反馈管理 · RepoPilot</title><link rel="stylesheet" href="/admin/assets/admin.css"></head>
 <body><main><header><span>RepoPilot</span><h1>反馈管理</h1><p id="pending"></p></header>
 <form id="filters"><label>状态<select id="state"></select></label><label>反馈类型<select id="category"></select></label>
-<label>项目<input id="project" maxlength="256" placeholder="仓库名"></label><button>筛选</button></form>
+<label>项目<input id="project" maxlength="256" placeholder="仓库名"></label><label>关联 Issue<input id="issue-filter" maxlength="512" placeholder="owner/repo#编号"></label><button>筛选</button></form>
 <p role="status" id="status"></p><section id="list" aria-label="反馈列表"></section><button id="more" hidden>加载更多</button>
 <dialog id="item"><form id="editor"><div class="heading"><h2 id="number"></h2><button type="button" id="dismiss">关闭窗口</button></div>
 <p id="received"></p><h3>用户说明</h3><p id="description"></p><section id="snapshot"></section>
 <div class="choices"><label>类型<select id="edit-category"></select></label><label>状态<select id="edit-state"></select></label></div>
+<fieldset><legend>工程跟踪</legend>
+<p id="release"></p>
+<label>关联 GitHub Issue<input id="edit-issue" maxlength="512" placeholder="Issue 地址或 owner/repo#编号"></label>
+<p id="issue-actions" hidden><a id="visit-issue" target="_blank" rel="noopener noreferrer">在 GitHub 查看</a> · <button id="related" type="button">查看同一 Issue 的全部反馈</button></p>
+<label>回归用例<textarea id="regression" rows="2" maxlength="2000" placeholder="测试文件::用例名，或评测集及样例 ID"></textarea></label>
+<label>修复上线版本<input id="fixed-in" maxlength="160" placeholder="部署验收后填写版本号或构建标识"></label></fieldset>
 <label>处理备注<textarea id="note" maxlength="4000" rows="4"></textarea></label><p id="message" role="status"></p>
 <button id="save">保存处理结果</button></form></dialog></main>
 <script type="module" src="/admin/assets/admin.js"></script></body></html>
