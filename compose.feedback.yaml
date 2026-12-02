@@ -2,7 +2,10 @@ name: repopilot-feedback
 services:
   feedback-center:
     image: repopilot-python:local
-    build: .
+    build:
+      context: .
+      args:
+        REPOPILOT_RELEASE: "${REPOPILOT_RELEASE:-}"
     command: ["uvicorn","repopilot.feedback_center:app","--host","0.0.0.0","--port","3212","--no-proxy-headers"]
     ports:
       - "127.0.0.1:${FEEDBACK_PORT:-3212}:3212"

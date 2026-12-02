@@ -18,6 +18,7 @@ let chatController = null; let repoOpenVersion=0;
 let importing = false;
 const pendingChecklistChoices = new Set();
 const firstChecklistVisits = new Set();
+let appRelease = null;
 let modelCatalog = []; let modelConfigured = false; let active = null; let files = []; let history = []; let busy = false; let toastTimer;
 const sessionSync = createSessionSync(applyChatUpdates, async session => {
   sessionSync.close();
@@ -33,7 +34,7 @@ const openFile = createReader(message => toast(message));
 const explorer = createExplorer(openFile);
 const checklist = createChecklist(openFile);
 $('feedback-open').onclick = () => {
-  if (active) openFeedback({repo:active, session:currentSession, turns:history, plan:checklist.currentPlan(active.id), api});
+  if (active) openFeedback({repo:active, appRelease, session:currentSession, turns:history, plan:checklist.currentPlan(active.id), api});
 };
 const documentIndex = createDocumentIndex();
 const retrieval = createRetrieval();
@@ -554,6 +555,7 @@ async function init() {
   discovery.show();
   try {
     const status = await api('/api/status'); modelConfigured = status.modelConfigured;
+    appRelease = status.appRelease;
     modelCatalog = status.models;
     let savedModel, savedEffort;
     try { savedModel = localStorage.getItem('repopilot-model'); savedEffort = localStorage.getItem('repopilot-effort'); } catch {}

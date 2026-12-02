@@ -7,7 +7,7 @@ import httpx
 
 MAX_BYTES = 96000
 CATEGORIES = ("checklist", "retrieval", "answer", "interface", "other")
-FIELDS = {"project", "version", "task", "question", "answer", "sentence", "retrieved", "citations", "excerpt", "expected"}
+FIELDS = {"appRelease", "project", "version", "task", "question", "answer", "sentence", "retrieved", "citations", "excerpt", "expected"}
 
 
 def validate_submission(data):
@@ -27,6 +27,8 @@ def validate_submission(data):
         raise ValueError("附件类型无效。")
     if any(not isinstance(v, str) or not v.strip() or len(v) > 20000 for v in fields.values()):
         raise ValueError("每项附件须包含文字且不超过 20000 字。")
+    if len(fields.get("appRelease", "")) > 160:
+        raise ValueError("RepoPilot 版本最多 160 字。")
     if len(json.dumps(data, ensure_ascii=False).encode()) > MAX_BYTES:
         raise ValueError("反馈太大，请精简附件。")
     if any("\x00" in v for v in (description, *fields.values())):

@@ -61,6 +61,7 @@ def test_progress_notes_persist_and_regeneration_preserves_same_evidence(state):
     store, repo, service = state
     assert service.view(repo)["plan"] is None
     plan = service.generate(repo, None, 0)["plan"]
+    assert plan["appRelease"]
     body = dict(planId=plan["id"], revision=1, taskId=plan["tasks"][0]["id"], completed=True, note="已阅读，准备运行测试")
     updated = service.update(repo, body)["plan"]
     assert updated["revision"] == 2 and updated["tasks"][0]["completed"]

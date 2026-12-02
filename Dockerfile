@@ -17,6 +17,9 @@ RUN python -m pytest -q && touch /tests-passed
 FROM base AS runtime
 RUN groupadd --gid 1000 app && useradd --uid 1000 --gid app --create-home app \
     && mkdir /app/data && chown app:app /app/data
+ARG REPOPILOT_RELEASE
+ENV REPOPILOT_RELEASE=$REPOPILOT_RELEASE
+COPY pyproject.toml ./
 COPY --from=test /tests-passed /tests-passed
 COPY --chown=app:app repopilot ./repopilot
 COPY --chown=app:app public ./public

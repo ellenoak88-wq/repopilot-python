@@ -14,6 +14,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response, StreamingRes
 
 from .completion import complete, load_index
 from .agent import ask_agent
+from .release import app_release
 from .feedback import MAX_BYTES, forward_feedback
 from .checklist import ChecklistConflict, ChecklistService
 from .feed_cache import FeedCache
@@ -331,7 +332,7 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
                     "continuationState": checkpoint, "continuationStateMethod": method}
 
         async def save(result):
-            payload = {"question": question, **result, "createdAt": now()}
+            payload = {"question": question, **result, "createdAt": now(), "appRelease": app_release()}
             if summary:
                 payload["sessionSummary"] = summary
             saved = store.add_chat(repo["id"], payload, session["id"])
@@ -404,7 +405,7 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
             options = MODEL_OPTIONS[:]
             if not any(m["id"] == cfg["model"] for m in options):
                 options.append({"id": cfg["model"], "label": cfg["model"] + " · 服务端配置", "efforts": []})
-            return {"modelConfigured": bool(cfg["key"] or cfg["deepseek_key"]), "model": cfg["model"], "models": options, "backend": "python", "importLimits": import_limits()}
+            return {"appRelease": app_release(), "modelConfigured": bool(cfg["key"] or cfg["deepseek_key"]), "model": cfg["model"], "models": options, "backend": "python", "importLimits": import_limits()}
         if path == "/api/models":
             return {"models": await discover_models()}
         if path == "/api/repos/search":

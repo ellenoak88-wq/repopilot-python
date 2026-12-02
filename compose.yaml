@@ -78,7 +78,10 @@ services:
     depends_on:
       db:
         condition: service_healthy
-    build: .
+    build:
+      context: .
+      args:
+        REPOPILOT_RELEASE: "${REPOPILOT_RELEASE:-}"
     image: repopilot-python:local
     init: true
     restart: unless-stopped

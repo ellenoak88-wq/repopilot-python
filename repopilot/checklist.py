@@ -6,6 +6,7 @@ import uuid
 from pathlib import PurePosixPath
 
 from .store import now
+from .release import app_release
 from .model_json import request_json
 
 STAGES = [
@@ -226,7 +227,7 @@ class ChecklistService:
                 for task in tasks:
                     if task["id"] in saved:
                         task.update(completed=saved[task["id"]]["completed"], note=saved[task["id"]]["note"])
-            plan = {"id": str(uuid.uuid4()), "repo": repo["id"], "sha": repo["sha"], "indexSignature": signature,
+            plan = {"id": str(uuid.uuid4()), "appRelease": app_release(), "repo": repo["id"], "sha": repo["sha"], "indexSignature": signature,
                     "revision": 1, "createdAt": now(), "updatedAt": now(), "tasks": tasks, "gaps": gaps,
                     "partial": repo.get("partial", False), "fileCount": len(files), "method": method, "introduction": intro}
             self.store.db.execute("INSERT INTO checklists VALUES (?,?) ON CONFLICT(repo) DO UPDATE SET payload=excluded.payload", (repo["id"], json.dumps(plan, ensure_ascii=False)))
