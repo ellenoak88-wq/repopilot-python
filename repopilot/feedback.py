@@ -1,13 +1,17 @@
 """Submission contract shared by the local relay and the independent inbox."""
 import json
 import os
+import re
 from uuid import UUID
 
 import httpx
 
+from . import telemetry
+from opentelemetry.trace import SpanKind
+
 MAX_BYTES = 96000
 CATEGORIES = ("checklist", "retrieval", "answer", "interface", "other")
-FIELDS = {"appRelease", "project", "version", "task", "question", "answer", "sentence", "retrieved", "citations", "excerpt", "expected"}
+FIELDS = {"traceId", "appRelease", "project", "version", "task", "question", "answer", "sentence", "retrieved", "citations", "excerpt", "expected"}
 
 
 def validate_submission(data):
@@ -27,6 +31,8 @@ def validate_submission(data):
         raise ValueError("附件类型无效。")
     if any(not isinstance(v, str) or not v.strip() or len(v) > 20000 for v in fields.values()):
         raise ValueError("每项附件须包含文字且不超过 20000 字。")
+    if "traceId" in fields and not re.fullmatch(r"[0-9a-f]{32}", fields["traceId"]):
+        raise ValueError("追踪编号需为 32 位小写十六进制字符。")
     if len(fields.get("appRelease", "")) > 160:
         raise ValueError("RepoPilot 版本最多 160 字。")
     if len(json.dumps(data, ensure_ascii=False).encode()) > MAX_BYTES:
@@ -45,21 +51,22 @@ async def forward_feedback(data):
         "localhost", "127.0.0.1", "host.docker.internal", "feedback-center"
     }):
         raise ValueError("反馈中心需要 HTTPS 地址。")
-    try:
-        async with httpx.AsyncClient(timeout=12, trust_env=False) as client:
-            response = await client.post(endpoint + "/api/feedback", json=data)
-    except httpx.HTTPError as exc:
-        raise ConnectionError("暂时无法连接反馈中心，请稍后重试。") from exc
-    if response.status_code == 429:
-        raise ConnectionError("提交过于频繁，请稍后重试。")
-    if response.status_code == 409:
-        raise ValueError("提交编号已被不同内容使用，请重新打开反馈表单。")
-    if not response.is_success:
-        raise ConnectionError("反馈中心暂未接收，请稍后重试。")
-    try:
-        number = response.json()["number"]
-        if type(number) is not int or number < 1:
-            raise ValueError
-    except (KeyError, ValueError, TypeError) as exc:
-        raise ConnectionError("反馈中心回执无效，可以安全重试。") from exc
+    with telemetry.operation("feedback.forward", kind=SpanKind.CLIENT):
+        try:
+            async with httpx.AsyncClient(timeout=12, trust_env=False) as client:
+                response = await client.post(endpoint + "/api/feedback", json=data, headers=telemetry.outgoing_headers())
+        except httpx.HTTPError as exc:
+            raise ConnectionError("暂时无法连接反馈中心，请稍后重试。") from exc
+        if response.status_code == 429:
+            raise ConnectionError("提交过于频繁，请稍后重试。")
+        if response.status_code == 409:
+            raise ValueError("提交编号已被不同内容使用，请重新打开反馈表单。")
+        if not response.is_success:
+            raise ConnectionError("反馈中心暂未接收，请稍后重试。")
+        try:
+            number = response.json()["number"]
+            if type(number) is not int or number < 1:
+                raise ValueError
+        except (KeyError, ValueError, TypeError) as exc:
+            raise ConnectionError("反馈中心回执无效，可以安全重试。") from exc
     return {"number": number}

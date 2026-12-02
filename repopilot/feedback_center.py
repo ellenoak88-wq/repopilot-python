@@ -15,6 +15,7 @@ from psycopg.rows import DictRow, dict_row
 from starlette.concurrency import run_in_threadpool
 from psycopg.types.json import Jsonb
 
+from . import telemetry
 from .feedback import CATEGORIES, MAX_BYTES, validate_submission
 
 STATIC = Path(__file__).with_name("feedback_ui")
@@ -113,7 +114,8 @@ async def submit(request: Request):
         validate_submission(data)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
-    return await run_in_threadpool(save_submission, data)
+    with telemetry.operation("feedback.persist"):
+        return await run_in_threadpool(save_submission, data)
 
 
 def save_submission(data):
@@ -178,6 +180,10 @@ def detail(number: int):
         row = db.execute("SELECT number,category,state,note,issue,regression,fixed_in,revision,created_at,snapshot FROM feedback WHERE number=%s", (number,)).fetchone()
         if not row:
             raise HTTPException(404, "反馈不存在。")
+        base = os.getenv("JAEGER_UI_URL", "").rstrip("/")
+        tid = row["snapshot"]["attachments"].get("traceId", "")
+        if base.startswith(("http://", "https://")) and re.fullmatch(r"[0-9a-f]{32}", tid):
+            row["traceUrl"] = f"{base}/trace/{tid}"
         return row
 
 
@@ -213,3 +219,6 @@ def save_update(number, data):
         if not result:
             raise HTTPException(409, "反馈已变更，请重新打开后处理。")
         return result
+
+
+telemetry.install(app, "repopilot-feedback")

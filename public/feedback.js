@@ -1,5 +1,5 @@
 const types = {checklist:'上手清单有误或遗漏',retrieval:'没找到相关内容',answer:'回答有误或缺乏依据',interface:'功能或界面异常',other:'其他反馈或建议'};
-const labels = {project:'仓库名',appRelease:'RepoPilot 发布版本',version:'仓库版本与定位信息',task:'清单条目',question:'用户问题',answer:'模型回答',sentence:'有疑问的句子',retrieved:'当时的检索与已读证据',citations:'最终引用',excerpt:'来源摘录',expected:'预期文件或符号'};
+const labels = {traceId:'原始操作的追踪编号',project:'仓库名',appRelease:'RepoPilot 发布版本',version:'仓库版本与定位信息',task:'清单条目',question:'用户问题',answer:'模型回答',sentence:'有疑问的句子',retrieved:'当时的检索与已读证据',citations:'最终引用',excerpt:'来源摘录',expected:'预期文件或符号'};
 const element = (tag,text) => {const node=document.createElement(tag);if(text!==undefined)node.textContent=text;return node;};
 const range = source => source.path+(source.start ? ':L'+source.start+(source.end!==source.start?'–'+source.end:'') : '');
 const shorten = text => text.length<=19000 ? text : text.slice(0,18960)+'\n…（仅附以上节选）';
@@ -44,6 +44,7 @@ export function openFeedback({repo,appRelease,session,turns,plan,api}) {
     const artifact = category.value==='checklist' ? plan : ['retrieval','answer'].includes(category.value) ? chosen() : null;
     if (artifact && !artifact.appRelease) root.append(element('p','这项历史内容没有记录生成时的 RepoPilot 版本。'));
     add('appRelease', artifact ? artifact.appRelease : appRelease);
+    add('traceId',artifact?.traceId);
     add('project',repo.id);
     if(category.value==='checklist' && plan){
       const tasks=target.value?plan.tasks.filter(t=>t.id===target.value):plan.tasks;

@@ -1,7 +1,7 @@
 const $ = id => document.getElementById(id);
 const categories = {checklist:'上手清单',retrieval:'检索召回',answer:'回答与引用',interface:'功能或界面',other:'其他'};
 const states = {open:'待处理',active:'处理中',closed:'已关闭'};
-const fields = {project:'项目',version:'版本与定位',task:'清单内容',question:'问题',answer:'回答',sentence:'有疑问的句子',retrieved:'检索与已读证据',citations:'最终引用',excerpt:'来源摘录',expected:'预期文件或符号'};
+const fields = {traceId:'原始操作的追踪编号',project:'项目',version:'版本与定位',task:'清单内容',question:'问题',answer:'回答',sentence:'有疑问的句子',retrieved:'检索与已读证据',citations:'最终引用',excerpt:'来源摘录',expected:'预期文件或符号'};
 const el = (tag,text) => { const node=document.createElement(tag);node.textContent=text;return node; };
 for (const [id,options] of [['state',states],['category',categories],['edit-state',states],['edit-category',categories]]) {
   if (!id.startsWith('edit')) $(id).add(new Option('全部',''));
@@ -42,6 +42,10 @@ async function openItem(id){
   for(const [key,text] of Object.entries(row.snapshot.attachments)){
     if(key==='appRelease')continue;
     const box=el('details','');box.append(el('summary',fields[key]||key),el('pre',text));$('snapshot').append(box);
+  }
+  if(row.traceUrl){
+    const link=el('a','在 Jaeger 查看原始操作');link.href=row.traceUrl;link.target='_blank';link.rel='noopener noreferrer';
+    $('snapshot').append(link);
   }
   $('edit-category').value=row.category;$('edit-state').value=row.state;$('note').value=row.note;
   $('release').textContent='RepoPilot 发布版本 · '+(row.snapshot.attachments.appRelease || '未提供');
