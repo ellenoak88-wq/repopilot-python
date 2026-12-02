@@ -6,6 +6,7 @@ import uuid
 from pathlib import PurePosixPath
 
 from .store import now
+from . import telemetry
 from .release import app_release
 from .model_json import request_json
 
@@ -177,6 +178,7 @@ class ChecklistService:
         if (plan["id"] if plan else None) != plan_id or (plan["revision"] if plan else 0) != revision:
             raise ChecklistConflict("清单已在其他页面更新，请刷新清单后重试。")
 
+    @telemetry.measured("checklist.generate")
     async def generate_model(self, repo, plan_id, revision, config):
         files = self.store.files(repo["id"])
         tasks, gaps = build_tasks(files)
@@ -230,6 +232,8 @@ class ChecklistService:
             plan = {"id": str(uuid.uuid4()), "appRelease": app_release(), "repo": repo["id"], "sha": repo["sha"], "indexSignature": signature,
                     "revision": 1, "createdAt": now(), "updatedAt": now(), "tasks": tasks, "gaps": gaps,
                     "partial": repo.get("partial", False), "fileCount": len(files), "method": method, "introduction": intro}
+            if tid := telemetry.trace_id():
+                plan["traceId"] = tid
             self.store.db.execute("INSERT INTO checklists VALUES (?,?) ON CONFLICT(repo) DO UPDATE SET payload=excluded.payload", (repo["id"], json.dumps(plan, ensure_ascii=False)))
         return self.view(repo)
 

@@ -7,6 +7,7 @@ from urllib.parse import quote
 
 import httpx
 
+from . import telemetry
 from .definitions import already_visible, called_definition
 from .gap_retrieval import KINDS, soft_search
 from .investigation import INSTRUCTIONS, Investigation
@@ -39,6 +40,8 @@ async def ask_agent(*, repo, files, chunks, question, history=None, config=None,
     evidence_log = []
 
     def remember(tool, items):
+        if tool not in {"读取原文", "文件名匹配"}:
+            telemetry.record_hits("grep" if tool == "grep" else "semantic" if tool == "文档语义检索" else "ranked", len(items))
         for item in items:
             start = item.get("start", item.get("line"))
             row = {"tool": tool, "path": item["path"], "start": start, "end": item.get("end", start)}
@@ -78,6 +81,7 @@ async def ask_agent(*, repo, files, chunks, question, history=None, config=None,
     inquiry = Investigation(files, cite, record, document_search, document_types) if investigate else None
     fact_hint = None if inquiry else next((h for h in wiki_hints or [] if h.get("evidence")), None)
 
+    @telemetry.measured("retrieval.search")
     async def retrieve(query, label, kind=None):
         if kind is not None and gap_retriever:
             result = await gap_retriever(query, kind)
@@ -239,28 +243,31 @@ async def ask_agent(*, repo, files, chunks, question, history=None, config=None,
             if on_event:
                 body["stream"] = True
             endpoint = "responses" if responses_api else "chat/completions"
-            try:
-                async with asyncio.timeout(120):
-                    async with client.stream("POST", f"{config['base']}/{endpoint}", json=body, headers={"Authorization": f"Bearer {config['key']}"}) as response:
-                        if not response.is_success:
-                            raise ValueError(f"模型服务请求失败 ({response.status_code})。请检查 API Key、模型名和接口地址。")
-                        streaming = on_event and "text/event-stream" in response.headers.get("content-type", "")
-                        if streaming:
-                            result = await consume_provider_stream(
-                                response, responses_api, lambda d: emit({"type": "delta", "delta": d}) if publish else None,
-                                capture_reasoning=deepseek,
-                            )
-                        else:
-                            await response.aread()
-                            result = response.json()
-            except (httpx.HTTPError, TimeoutError) as e:
-                raise ValueError("无法连接模型服务或请求超时。请检查 LLM_BASE_URL 和网络。") from e
-            usage = result.get("usage") or {}
-            tally_usage(usage)
-            if result.get("status") == "incomplete":
-                raise ValueError("模型推理或输出达到预算上限，请降低思考强度或缩小问题范围。")
-            if result.get("error") or result.get("status") == "failed":
-                raise ValueError("模型响应失败，请重试或更换模型。")
+            with telemetry.operation("llm.round") as span:
+                try:
+                    async with asyncio.timeout(120):
+                        async with client.stream("POST", f"{config['base']}/{endpoint}", json=body, headers={"Authorization": f"Bearer {config['key']}"}) as response:
+                            if not response.is_success:
+                                raise ValueError(f"模型服务请求失败 ({response.status_code})。请检查 API Key、模型名和接口地址。")
+                            streaming = on_event and "text/event-stream" in response.headers.get("content-type", "")
+                            if streaming:
+                                result = await consume_provider_stream(
+                                    response, responses_api, lambda d: emit({"type": "delta", "delta": d}) if publish else None,
+                                    capture_reasoning=deepseek,
+                                )
+                            else:
+                                await response.aread()
+                                result = response.json()
+                except (httpx.HTTPError, TimeoutError) as e:
+                    raise ValueError("无法连接模型服务或请求超时。请检查 LLM_BASE_URL 和网络。") from e
+                span.set_attribute("repopilot.round", round_index + 1)
+                usage = result.get("usage") or {}
+                telemetry.record_tokens(usage)
+                tally_usage(usage)
+                if result.get("status") == "incomplete":
+                    raise ValueError("模型推理或输出达到预算上限，请降低思考强度或缩小问题范围。")
+                if result.get("error") or result.get("status") == "failed":
+                    raise ValueError("模型响应失败，请重试或更换模型。")
             if responses_api:
                 output = result.get("output", [])
                 response_input.extend(output)  # Includes reasoning.encrypted_content and call IDs.
@@ -303,7 +310,8 @@ async def ask_agent(*, repo, files, chunks, question, history=None, config=None,
                     if inquiry:
                         if name not in {t["function"]["name"] for t in available}:
                             raise ValueError("Tool unavailable at this investigation stage")
-                        output = await inquiry.run(name,args)
+                        with telemetry.operation("agent." + name):
+                            output = await inquiry.run(name,args)
                         if name == "plan_search" and isinstance(output, list):
                             for group in output:
                                 if isinstance(group, dict) and isinstance(hits := group.get("hits"), dict):
@@ -370,4 +378,5 @@ async def ask_agent(*, repo, files, chunks, question, history=None, config=None,
         answer += "\n\n提示：本次回答缺少可核验的仓库引用。"
     record("完成回答", f"{len(sources)} 个可追溯来源")
     cited = list(dict.fromkeys(ref for ref in re.findall(r"\[(S\d+)\]", answer) if ref in valid_ids))
+    telemetry.record_citations(len(cited))
     return dict(evidenceSnapshot={"retrieved": evidence_log, "citedIds": cited}, answer=answer, sources=sources, toolCalls=tool_calls, usage=usage_totals, trace=trace, mode="agent", model=config["model"], effort=config.get("effort", "default"))

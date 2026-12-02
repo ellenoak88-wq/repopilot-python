@@ -15,6 +15,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response, StreamingRes
 from .completion import complete, load_index
 from .agent import ask_agent
 from .release import app_release
+from . import telemetry
 from .feedback import MAX_BYTES, forward_feedback
 from .checklist import ChecklistConflict, ChecklistService
 from .feed_cache import FeedCache
@@ -207,11 +208,13 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
         try:
             existing = next((r for r in store.list() if r["id"].lower() == value.lower()), None)
             options = {"existing": store.files(existing["id"])} if importer is import_github and existing else {}
-            result = await importer(value, lambda message, progress: job.update(message=message, progress=int(progress * .65)), **options)
+            with telemetry.operation("import.fetch"):
+                result = await importer(value, lambda message, progress: job.update(message=message, progress=int(progress * .65)), **options)
             if existing:
                 result = {**result, "meta": {**result["meta"], "id": existing["id"]}}
             job.update(message="正在保存项目快照", progress=70)
-            repo = await store.save_import_repository(result["meta"], result["files"])
+            with telemetry.operation("import.persist"):
+                repo = await store.save_import_repository(result["meta"], result["files"])
             auto_wiki.request(repo)
             warnings = []
             plan = checklists.view(repo)["plan"]
@@ -318,11 +321,13 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
             kwargs["wiki_hints"] = hints
         foreground_repo = repo["id"].casefold()
 
+        @telemetry.measured("chat.answer")
         async def answer_turn(on_event=None):
             result = await agent(**kwargs, **({"on_event": on_event} if on_event else {}))
-            checkpoint, method = await compact_turn(
-                question, result["answer"], result.get("sources") or [], handoff, config, compaction_transport
-            )
+            with telemetry.operation("chat.compact"):
+                checkpoint, method = await compact_turn(
+                    question, result["answer"], result.get("sources") or [], handoff, config, compaction_transport
+                )
             step = {"label": "更新会话状态", "detail": (
                 "已由本轮模型压缩，供连续追问使用" if method == "model" else "本轮采用本地提取"
             )}
@@ -331,8 +336,11 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
             return {**result, "trace": [*result.get("trace", []), step],
                     "continuationState": checkpoint, "continuationStateMethod": method}
 
+        @telemetry.measured("chat.persist")
         async def save(result):
             payload = {"question": question, **result, "createdAt": now(), "appRelease": app_release()}
+            if tid := telemetry.trace_id():
+                payload["traceId"] = tid
             if summary:
                 payload["sessionSummary"] = summary
             saved = store.add_chat(repo["id"], payload, session["id"])
@@ -711,4 +719,5 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
             logging.getLogger(__name__).exception("Request failed")
             return JSONResponse({"error": "请求处理失败，请查看服务端日志。"}, status_code=500)
 
+    telemetry.install(app, "repopilot")
     return app

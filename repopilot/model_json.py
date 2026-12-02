@@ -4,10 +4,12 @@ import re
 
 import httpx
 
+from . import telemetry
 from .models import DEEPSEEK_FLASH, uses_responses
 from .stream import consume_provider_stream
 
 
+@telemetry.measured("llm.structured")
 async def request_json(messages, config, transport=None, *, max_tokens, timeout=90, on_usage=None):
     model = config["model"]
     responses = uses_responses(model)
@@ -29,6 +31,7 @@ async def request_json(messages, config, transport=None, *, max_tokens, timeout=
                 data = await consume_provider_stream(response, responses, lambda delta: None)
             else:
                 data = json.loads(await response.aread())
+    telemetry.record_tokens(data.get("usage") or {})
     if on_usage:
         on_usage(data.get("usage") or {})
     if responses:
