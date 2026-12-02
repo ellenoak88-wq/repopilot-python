@@ -10,6 +10,10 @@ services:
     ports:
       - "127.0.0.1:${FEEDBACK_PORT:-3212}:3212"
     environment:
+      OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: "${OTEL_EXPORTER_OTLP_TRACES_ENDPOINT:-}"
+      OTEL_EXPORTER_OTLP_METRICS_ENDPOINT: "${OTEL_EXPORTER_OTLP_METRICS_ENDPOINT:-}"
+      JAEGER_UI_URL: "${JAEGER_UI_URL:-}"
+      NO_PROXY: "localhost,127.0.0.1,host.docker.internal"
       PGHOST: inbox-db
       PGDATABASE: feedback
       PGUSER: feedback
@@ -24,6 +28,8 @@ services:
       interval: 10s
       timeout: 5s
       retries: 6
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     read_only: true
     tmpfs: [/tmp]
   inbox-db:

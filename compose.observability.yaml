@@ -1,0 +1,22 @@
+name: repopilot-observability
+services:
+  jaeger:
+    image: cr.jaegertracing.io/jaegertracing/jaeger:2.16.0@sha256:bf7f805da4c2bc8d58a6c81ee650fdb6b8e4287698f95fbe231c09c865bc397f
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:16687:16686"
+      - "127.0.0.1:14318:4318"
+  prometheus:
+    image: prom/prometheus:v3.13.5@sha256:aafa9d694e6a883c02db516d9f6e5b84e14195f49a2a6456a4cca815edda72b9
+    restart: unless-stopped
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --web.enable-otlp-receiver
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=7d
+    ports:
+      - "127.0.0.1:19091:9090"
+    volumes:
+      - metrics:/prometheus
+volumes:
+  metrics:
