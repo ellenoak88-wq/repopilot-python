@@ -37,14 +37,29 @@ export function openFeedback({repo,appRelease,session,turns,plan,api}) {
       if(!value && !editable)return;
       const row=element('div'),label=element('label'),check=element('input'),edit=element('textarea');
       check.type='checkbox';check.dataset.field=key;edit.setAttribute('aria-label',labels[key]);
-      edit.maxLength=key==='appRelease'?160:20000;edit.rows=3;edit.value=shorten(String(value));edit.hidden=true;
+      edit.readOnly=key==='traceId';edit.maxLength=key==='appRelease'?160:20000;edit.rows=3;edit.value=shorten(String(value));edit.hidden=true;
       check.onchange=()=>{edit.hidden=!check.checked;if(check.checked&&!edit.value)edit.focus();};
       label.append(check,document.createTextNode(labels[key]));row.append(label,edit);root.append(row);
     }
     const artifact = category.value==='checklist' ? plan : ['retrieval','answer'].includes(category.value) ? chosen() : null;
     if (artifact && !artifact.appRelease) root.append(element('p','这项历史内容没有记录生成时的 RepoPilot 版本。'));
     add('appRelease', artifact ? artifact.appRelease : appRelease);
-    add('traceId',artifact?.traceId);
+    if (artifact?.traceId) {
+      add('traceId',artifact.traceId);
+    } else {
+      const label=element('label'), check=element('input'), hint=element('small');
+      check.type='checkbox';check.dataset.field='traceId';check.disabled=true;
+      hint.id='feedback-trace-hint';check.setAttribute('aria-describedby',hint.id);
+      if (category.value==='checklist') {
+        hint.textContent=artifact?'这份清单生成时未记录追踪编号。':'当前没有可关联的清单。';
+      } else if (['answer','retrieval'].includes(category.value)) {
+        hint.textContent=artifact?'这条回答生成时未记录追踪编号。':'当前没有可关联的回答。';
+      } else {
+        hint.textContent='选择清单、检索或回答反馈，可关联对应操作的追踪编号。';
+      }
+      label.append(check,document.createTextNode(labels.traceId));
+      const row=element('div');row.append(label,hint);root.append(row);
+    }
     add('project',repo.id);
     if(category.value==='checklist' && plan){
       const tasks=target.value?plan.tasks.filter(t=>t.id===target.value):plan.tasks;
