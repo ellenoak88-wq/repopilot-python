@@ -4,7 +4,7 @@
 
 ## 打开反馈管理
 
-在 expense-review 工作台的顶部导航点击「反馈管理」，或打开 http://127.0.0.1:8787/admin/feedback。管理员账号、密码和评审执行器配置位于 expense-review-agent 的 `.env`。反馈与复现报告存入工作台 PostgreSQL。
+在 expense-review 工作台的顶部导航点击「反馈管理」，或打开 http://127.0.0.1:8787/admin/feedback。反馈后台无需登录。评审执行器配置位于 expense-review-agent 的 `.env`。反馈与复现报告存入工作台 PostgreSQL。
 
 ## 配置提交端
 
