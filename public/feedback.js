@@ -1,4 +1,4 @@
-const types = {checklist:'上手清单有误或遗漏',retrieval:'没找到相关内容',answer:'回答有误或缺乏依据',interface:'功能或界面异常',other:'其他反馈或建议'};
+const types = {checklist:'上手清单有误或遗漏',retrieval:'没找到相关内容',answer:'当前回答（自动调查）',interface:'功能或界面异常',other:'其他反馈或建议'};
 const labels = {reviewRef:'授权复现此回答的引用与检索记录',traceId:'原始操作的追踪编号',project:'仓库名',appRelease:'RepoPilot 发布版本',version:'仓库版本与定位信息',task:'清单条目',question:'用户问题',answer:'模型回答',sentence:'有疑问的句子',retrieved:'当时的检索与已读证据',citations:'最终引用',excerpt:'来源摘录',expected:'预期文件或符号'};
 const element = (tag,text) => {const node=document.createElement(tag);if(text!==undefined)node.textContent=text;return node;};
 const range = source => source.path+(source.start ? ':L'+source.start+(source.end!==source.start?'–'+source.end:'') : '');
@@ -9,7 +9,7 @@ export function openFeedback({repo,appRelease,session,turns,plan,api}) {
   const dialog=element('dialog'); dialog.id='project-feedback';dialog.setAttribute('aria-labelledby','feedback-title');
   // Static markup only. Repository content, user input and previews use DOM text properties.
   dialog.innerHTML = `<form><div class="fb-heading"><h2 id="feedback-title">项目反馈</h2><button type="button" data-close>关闭</button></div>
-    <section data-compose><label>关联内容<select data-type></select></label>
+    <section data-compose><label>反馈对象<select data-type></select></label>
     <label data-picker>关联对象<select data-target></select></label>
     <label>问题说明<textarea data-description required maxlength="4000" rows="3" placeholder="你遇到了什么？原本预期是什么？"></textarea></label>
     <fieldset><legend>调查授权</legend><label><input type="checkbox" data-bound checked>冻结所选回答或清单、当时的证据和仓库版本供本机核对</label>

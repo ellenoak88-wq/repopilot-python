@@ -18,6 +18,8 @@ def schema(store):
     store.db.execute("""CREATE TABLE IF NOT EXISTS issue_captures(
         ref TEXT PRIMARY KEY, signature TEXT NOT NULL, snapshot TEXT NOT NULL,
         digest TEXT REFERENCES issue_corpora(digest))""")
+    store.db.execute("""CREATE TABLE IF NOT EXISTS issue_releases(
+        ref TEXT PRIMARY KEY, signature TEXT NOT NULL)""")
     store.db.execute("""CREATE TABLE IF NOT EXISTS issue_attempts(
         ref TEXT REFERENCES issue_captures(ref) ON DELETE CASCADE, run TEXT, step TEXT,
         result TEXT, PRIMARY KEY(ref,run,step))""")
@@ -45,7 +47,8 @@ def capture(store, data):
     signature = hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
     with store.db:
         schema(store)
-        existing = store._one("SELECT signature FROM issue_captures WHERE ref=?", (ref,))
+        existing = store._one("""SELECT signature FROM issue_captures WHERE ref=? UNION ALL
+                              SELECT signature FROM issue_releases WHERE ref=?""", (ref,ref))
         if existing:
             if existing["signature"] != signature:
                 raise ValueError("反馈编号对应的对象或授权已改变。")
@@ -94,7 +97,9 @@ def load_capture(store, ref):
 
 def discard(store, ref):
     with store.db:
-        row = store._one("SELECT digest FROM issue_captures WHERE ref=?", (ref,))
+        row = store._one("SELECT digest,signature FROM issue_captures WHERE ref=?", (ref,))
+        if row:
+            store.db.execute("INSERT INTO issue_releases VALUES (?,?) ON CONFLICT DO NOTHING",(ref,row["signature"]))
         store.db.execute("DELETE FROM issue_attempts WHERE ref=?", (ref,))
         store.db.execute("DELETE FROM issue_captures WHERE ref=?", (ref,))
         if row and row["digest"]:

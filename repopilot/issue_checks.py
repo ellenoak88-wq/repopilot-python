@@ -84,7 +84,8 @@ def check(repo, obj, files, spec):
             lines = docs.get(src.get("path"), "").splitlines()
             if src.get("text") and isinstance(src.get("start"), int) and isinstance(src.get("end"), int):
                 actual = "\n".join(lines[src["start"]-1:src["end"]])
-                if src["text"].strip() != actual.strip():
+                expected = actual[:2400] if src.get("truncated") else actual
+                if src["text"].strip() != expected.strip():
                     report.update(historical="confirmed", stage="清单来源")
                     report["evidence"].append(f"{task['title']} · {src.get('path')} L{src['start']}–{src['end']} 的原文与清单摘录不同。")
         if not report["evidence"]:
