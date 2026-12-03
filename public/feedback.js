@@ -9,15 +9,19 @@ export function openFeedback({repo,appRelease,session,turns,plan,api}) {
   const dialog=element('dialog'); dialog.id='project-feedback';dialog.setAttribute('aria-labelledby','feedback-title');
   // Static markup only. Repository content, user input and previews use DOM text properties.
   dialog.innerHTML = `<form><div class="fb-heading"><h2 id="feedback-title">项目反馈</h2><button type="button" data-close>关闭</button></div>
-    <section data-compose><label>反馈类型<select data-type></select></label>
+    <section data-compose><label>关联内容<select data-type></select></label>
     <label data-picker>关联对象<select data-target></select></label>
     <label>问题说明<textarea data-description required maxlength="4000" rows="3" placeholder="你遇到了什么？原本预期是什么？"></textarea></label>
-    <fieldset><legend>可选附件</legend><p>勾选要发送的内容，可在预览前编辑或删减。</p><div data-fields></div></fieldset></section>
+    <fieldset><legend>调查授权</legend><label><input type="checkbox" data-bound checked>冻结所选回答或清单、当时的证据和仓库版本供本机核对</label>
+    <label><input type="checkbox" data-model>允许维护者的模型服务读取本次问题、回答及相关仓库片段，运行一次诊断和一次端到端验证</label>
+    <label><input type="checkbox" data-keep>保存为长期回归用例，允许维护者再次运行已授权的验证</label></fieldset>
+    <fieldset><legend>发送到维护者后台的附件</legend><p>勾选要发送的内容，可在预览前编辑或删减。</p><div data-fields></div></fieldset></section>
     <section data-review hidden><h3>发送预览</h3><div data-preview></div></section>
     <p data-status role="status"></p><div class="fb-actions"><button type="button" data-back hidden>返回编辑</button><button data-submit>预览反馈</button></div></form>`;
   const get=name=>dialog.querySelector('[data-'+name+']');
   const category=get('type'),target=get('target'),form=dialog.querySelector('form');
   for(const [key,value] of Object.entries(types))category.add(new Option(value,key));
+  category.value=turns.length?'answer':plan?'checklist':'other';
   let step='edit', pending=false, prior='', requestId='';
   const chosen=()=>turns.find(t=>String(t.id)===target.value);
   function options(){
@@ -39,10 +43,12 @@ export function openFeedback({repo,appRelease,session,turns,plan,api}) {
       check.type='checkbox';check.dataset.field=key;edit.setAttribute('aria-label',labels[key]);
       edit.readOnly=['reviewRef','traceId'].includes(key);edit.maxLength=key==='appRelease'?160:20000;edit.rows=3;edit.value=shorten(String(value));edit.hidden=true;
       check.onchange=()=>{edit.hidden=!check.checked;if(check.checked&&!edit.value)edit.focus();};
+      check.checked=Boolean(value) && ['appRelease','project','version','question','answer','task','traceId','retrieved','citations'].includes(key);
       label.append(check,document.createTextNode(labels[key]));row.append(label,edit);root.append(row);
       if(key==='reviewRef'){
-        check.onchange=null;
-        row.append(element('small','允许本机评审器核对本次回答与仓库证据。检索反馈同时附上原问题后，维护者可保存回归用例并用模型重新验证。'));
+        row.hidden=true;
+        check.checked=get('bound').checked;
+        
       }
     }
     const artifact = category.value==='checklist' ? plan : ['retrieval','answer'].includes(category.value) ? chosen() : null;
@@ -97,12 +103,19 @@ export function openFeedback({repo,appRelease,session,turns,plan,api}) {
       const value=check.closest('div').querySelector('textarea').value.trim();
       if(value)attachments[check.dataset.field]=value;
     }
-    return {category:category.value,description:get('description').value.trim(),attachments};
+    const bound=get('bound').checked;
+    const kind=bound && category.value==='checklist' && plan && attachments.project && attachments.version?'checklist':bound && attachments.reviewRef?'turn':'none';
+    if(kind==='none')delete attachments.reviewRef;
+    return {consent:{target:kind,model:kind!=='none' && get('model').checked,regression:kind!=='none' && get('keep').checked},category:category.value,description:get('description').value.trim(),attachments};
   }
   function review(show){
     step=show?'review':'edit';get('compose').hidden=show;get('review').hidden=!show;
     get('back').hidden=!show;get('submit').textContent=show?'确认发送':'预览反馈';get('status').textContent='';
   }
+  get('bound').onchange=()=>{
+    const ref=get('fields').querySelector('[data-field="reviewRef"]');if(ref)ref.checked=get('bound').checked;
+    get('model').disabled=get('keep').disabled=!get('bound').checked;
+  };
   category.onchange=options;target.onchange=fields;get('back').onclick=()=>review(false);
   get('close').onclick=()=>dialog.close();dialog.oncancel=e=>{if(pending)e.preventDefault();};
   dialog.onclose=()=>dialog.remove();
@@ -113,6 +126,9 @@ export function openFeedback({repo,appRelease,session,turns,plan,api}) {
     if(step==='edit'){
       if(new TextEncoder().encode(key).length>92000){get('status').textContent='附件过大，请删减后预览。';return;}
       const preview=get('preview');preview.replaceChildren(element('strong',types[values.category]),element('p',values.description));
+      preview.append(element('p',values.consent.target==='none'?'仅提交所选附件。':[
+        '已绑定当前对象及其仓库快照',values.consent.model?'允许维护者模型核对':'仅本地核对',
+        values.consent.regression?'保留回归用例':'仅本次调查，结束后释放本地调查快照'].join(' · ')));
       for(const [name,value] of Object.entries(values.attachments))preview.append(element('h4',labels[name]),element('pre',name==='reviewRef'?'仅授权核对此次回答':value));
       if(!Object.keys(values.attachments).length)preview.append(element('small','仅发送反馈类型和问题说明。'));
       review(true);get('submit').focus();return;

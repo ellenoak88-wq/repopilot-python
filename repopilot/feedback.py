@@ -21,7 +21,7 @@ def review_authorized(value):
 
 
 def validate_submission(data):
-    if not isinstance(data, dict) or set(data) != {"requestId", "category", "description", "attachments"}:
+    if not isinstance(data, dict) or set(data) - {"consent"} != {"requestId", "category", "description", "attachments"}:
         raise ValueError("反馈字段不正确。")
     try:
         UUID(str(data["requestId"]))
@@ -29,6 +29,12 @@ def validate_submission(data):
         raise ValueError("提交编号无效。") from exc
     if data["category"] not in CATEGORIES:
         raise ValueError("请选择有效的反馈类型。")
+    if "consent" in data:
+        consent = data["consent"]
+        if (not isinstance(consent, dict) or set(consent) != {"target","model","regression"}
+                or consent["target"] not in ("turn","checklist","none")
+                or any(type(consent[k]) is not bool for k in ("model","regression"))):
+            raise ValueError("调查授权格式无效。")
     description = data["description"]
     if not isinstance(description, str) or not description.strip() or len(description) > 4000:
         raise ValueError("请填写 1–4000 字的问题说明。")
@@ -59,6 +65,17 @@ async def forward_feedback(data):
         "localhost", "127.0.0.1", "host.docker.internal", "feedback-center"
     }):
         raise ValueError("反馈中心需要 HTTPS 地址。")
+    if data.get("consent", {}).get("target") != "none" and "consent" in data:
+        from .issue_capture import capture
+        from .store import Store
+        from starlette.concurrency import run_in_threadpool
+        def freeze_object():
+            local = Store(initialize_schema=False, upgrade_existing=False)
+            try:
+                capture(local, data)
+            finally:
+                local.db.close()
+        await run_in_threadpool(freeze_object)
     with telemetry.operation("feedback.forward", kind=SpanKind.CLIENT):
         try:
             async with httpx.AsyncClient(timeout=12, trust_env=False) as client:
