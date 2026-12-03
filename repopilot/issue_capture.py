@@ -1,0 +1,141 @@
+"""Capture one explicitly selected object. The shared corpus stays on its origin."""
+import asyncio
+import gzip
+import hashlib
+import json
+import os
+import uuid
+
+from .checklist import ChecklistService, index_signature
+from .feedback_replay import authorized_turn
+from .issue_checks import check
+from .release import app_release
+from .store import index_version
+
+
+def schema(store):
+    store.db.execute("""CREATE TABLE IF NOT EXISTS issue_corpora(
+        digest TEXT PRIMARY KEY, contents BYTEA NOT NULL)""")
+    store.db.execute("""CREATE TABLE IF NOT EXISTS issue_captures(
+        ref TEXT PRIMARY KEY, signature TEXT NOT NULL, snapshot TEXT NOT NULL,
+        digest TEXT REFERENCES issue_corpora(digest))""")
+    store.db.execute("""CREATE TABLE IF NOT EXISTS issue_attempts(
+        ref TEXT REFERENCES issue_captures(ref) ON DELETE CASCADE, run TEXT, step TEXT,
+        result TEXT, PRIMARY KEY(ref,run,step))""")
+
+
+def get_turn(store, ref):
+    item = authorized_turn(store, ref)
+    if not item:
+        raise ValueError("关联回答已删除或授权已过期。")
+    rid, original = item
+    obj = {k: original[k] for k in ("question", "answer", "trace", "sources", "evidenceSnapshot",
+           "appRelease", "repoSha", "indexVersion", "versionInferred") if k in original}
+    repo = store.get(rid) or {"id": rid}
+    files = store.files(rid) if repo.get("sha") == obj.get("repoSha") and not obj.get("versionInferred") else []
+    if files and index_version(repo["sha"], files) != obj.get("indexVersion"):
+        files = []
+    obj["kind"] = "turn"
+    return {**repo, "sha": obj.get("repoSha")}, obj, files
+
+
+def capture(store, data):
+    policy = data["consent"]
+    spec = data["attachments"]
+    ref = data["requestId"]
+    signature = hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
+    with store.db:
+        schema(store)
+        existing = store._one("SELECT signature FROM issue_captures WHERE ref=?", (ref,))
+        if existing:
+            if existing["signature"] != signature:
+                raise ValueError("反馈编号对应的对象或授权已改变。")
+            return
+        if spec.get("reviewRef"):
+            repo, obj, files = get_turn(store, spec["reviewRef"])
+        elif policy["target"] == "checklist":
+            repo = store.get(spec.get("project"))
+            if not repo:
+                raise ValueError("关联项目已删除。")
+            plan = ChecklistService(store)._read(repo["id"])
+            if not plan or spec.get("version", "").split(" · ")[:3] != [
+                    plan["sha"], plan["id"], "revision " + str(plan["revision"])]:
+                raise ValueError("清单已更新，请重新选择反馈对象。")
+            parts = spec["version"].split(" · ")
+            tasks = [t for t in plan["tasks"] if len(parts) == 3 or t["id"] == parts[3]]
+            obj = {"kind": "checklist", "tasks": tasks, "appRelease": plan.get("appRelease"),
+                   "introduction": plan.get("introduction", "") if len(parts) == 3 else ""}
+            files = store.files(repo["id"])
+            if index_signature(repo, files) != plan["indexSignature"]:
+                files = []
+            repo = {**repo, "sha": plan["sha"]}
+        else:
+            return
+        digest = None
+        if files:
+            digest = index_version(repo["sha"], files)
+            if not store._one("SELECT digest FROM issue_corpora WHERE digest=?", (digest,)):
+                blob = gzip.compress(json.dumps(files, ensure_ascii=False).encode(), compresslevel=3)
+                store.db.execute("INSERT INTO issue_corpora VALUES (?,?) ON CONFLICT DO NOTHING", (digest, blob))
+        snapshot = {"repo": {k: repo[k] for k in ("sha","id","description","url","demo") if k in repo},
+                    "object": obj, "consent": policy, "spec": {"category": data["category"],
+                    "description": data["description"], "expected": spec.get("expected",""), "sentence": spec.get("sentence","")}}
+        store.db.execute("INSERT INTO issue_captures VALUES (?,?,?,?)",
+                         (ref, signature, json.dumps(snapshot, ensure_ascii=False), digest))
+
+
+def load_capture(store, ref):
+    row = store._one("""SELECT snapshot,contents FROM issue_captures LEFT JOIN issue_corpora USING(digest)
+                      WHERE ref=?""", (ref,))
+    if not row:
+        raise ValueError("本机缺少该反馈的冻结对象。")
+    files = json.loads(gzip.decompress(bytes(row["contents"]))) if row["contents"] else []
+    return json.loads(row["snapshot"]), files
+
+
+def discard(store, ref):
+    with store.db:
+        row = store._one("SELECT digest FROM issue_captures WHERE ref=?", (ref,))
+        store.db.execute("DELETE FROM issue_attempts WHERE ref=?", (ref,))
+        store.db.execute("DELETE FROM issue_captures WHERE ref=?", (ref,))
+        if row and row["digest"]:
+            store.db.execute("""DELETE FROM issue_corpora WHERE digest=? AND NOT EXISTS
+                (SELECT 1 FROM issue_captures WHERE digest=?)""", (row["digest"], row["digest"]))
+
+
+async def inspect_issue(store, body):
+    action = body["action"]
+    if action == "issue-history":
+        repo, obj, files = get_turn(store, body.get("ref"))
+        return {**check(repo, obj, files, body), "runnerRelease": app_release()}
+    ref = str(uuid.UUID(body["capture"]))
+    schema(store)
+    if action == "issue-forget":
+        discard(store, ref)
+        return {"released": True}
+    snapshot, files = load_capture(store, ref)
+    repo, obj, spec = snapshot["repo"], snapshot["object"], snapshot["spec"]
+    if action == "issue-inspect":
+        return {**check(repo, obj, files, spec), "runnerRelease": app_release()}
+    if action not in {"issue-stage","issue-run"} or not snapshot["consent"]["model"]:
+        raise ValueError("此反馈未授权模型运行。")
+    run = str(uuid.UUID(body["run"]))
+    old = store._one("SELECT result FROM issue_attempts WHERE ref=? AND run=? AND step=?", (ref,run,action))
+    if old:
+        return json.loads(old["result"]) if old["result"] else {"verdict":"unknown","reason":"上次执行未完成，预算已保留。"}
+    with store.db:
+        inserted = store.db.execute("INSERT INTO issue_attempts VALUES (?,?,?,NULL) ON CONFLICT DO NOTHING",
+                                    (ref,run,action)).rowcount
+    if not inserted:
+        return {"verdict":"unknown","reason":"同一验证已在执行。"}
+    from .issue_playback import playback
+    try:
+        async with asyncio.timeout(150):
+            result = await playback(action, repo, obj, files, spec)
+    except (TimeoutError, ValueError, KeyError, TypeError, IndexError, OSError) as exc:
+        result = {"verdict":"unknown", "reason": "回放无法完成：" + type(exc).__name__}
+    result["release"] = app_release()
+    with store.db:
+        store.db.execute("UPDATE issue_attempts SET result=? WHERE ref=? AND run=? AND step=?",
+                         (json.dumps(result, ensure_ascii=False), ref, run, action))
+    return result
