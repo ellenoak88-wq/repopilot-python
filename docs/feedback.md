@@ -2,21 +2,13 @@
 
 使用项目标题旁的「反馈」选择问题类型和关联对象。在预览中核对将要发出的文字，可返回编辑或删除附件。默认只提交类型和说明，发送成功后会得到 FB 编号。断线后保留打开的表单，用相同内容重试会返回同一编号。
 
-## 启动中央服务
+## 打开反馈管理
 
-在中央服务器的项目目录创建仅管理员可读的 `.env.feedback`。设置 `FEEDBACK_ADMIN_USER`、`FEEDBACK_ADMIN_PASSWORD`、`FEEDBACK_DB_PASSWORD`，为两个密码分别生成随机值。Compose 自动创建独立数据库和持久化卷。
+在 expense-review 工作台的顶部导航点击「反馈管理」，或打开 http://127.0.0.1:8787/admin/feedback。管理员账号、密码和评审执行器配置位于 expense-review-agent 的 `.env`。反馈与复现报告存入工作台 PostgreSQL。
 
-```powershell
-docker compose --env-file .env.feedback -f compose.feedback.yaml up -d --build --wait
-```
+## 配置提交端
 
-打开 http://127.0.0.1:3212/admin/feedback ，在浏览器的登录窗口填写管理员凭据。默认列出「待处理」，可以按状态、类型、已附上的项目名筛选。点开一条反馈可以调整分类，填写处理备注并关闭。原始快照保留用户提交时的内容。可以从浏览器私密窗口登录，在窗口关闭时结束该窗口的认证会话。
-
-## 配置 RepoPilot 实例
-
-在每个提交端的服务端环境中设置 `FEEDBACK_SERVICE_URL` 为中央服务的根地址。Docker Desktop 同机联调使用 `http://host.docker.internal:3212`，直接在主机运行 RepoPilot 可使用 `http://127.0.0.1:3212`。更改项目的 `.env` 后运行 `docker compose up -d app`。
-
-公网部署时用 HTTPS 反向代理连接中央服务的回环端口，例如配置为 `https://feedback.example.org`。管理员使用 HTTP Basic 认证，公网连接必须启用 TLS。匿名收件与受保护的管理 API 共用应用；管理凭据只配置在中央服务。服务按连接来源每分钟限制提交和失败的认证尝试，反向代理场景应同时在代理层按真实客户端限流。部署默认使用单 worker。数据库使用独立的 `inbox` 卷，备份此数据库即可保留反馈和处理结果。
+在 RepoPilot 的 `.env` 中设置 `FEEDBACK_SERVICE_URL=http://host.docker.internal:8787` 并运行 `docker compose up -d app`。直接从宿主机启动时使用 `http://127.0.0.1:8787`。远程实例应配置中央服务的 HTTPS 地址；公开收件只需转发 `POST /api/feedback`，工作台管理及本地执行接口应限维护网络访问。
 
 ## 证据范围
 
@@ -26,7 +18,7 @@ docker compose --env-file .env.feedback -f compose.feedback.yaml up -d --build -
 
 用户在「回答有误或缺乏依据」或「没找到相关内容」中选择原回答，勾选「授权复现此回答的引用与检索记录」。反馈后台详情中的「复现评审」接受来源编号及逐字引文，或一个预期命中的仓库相对路径。点击发起后可关闭窗口；任务、租约和报告保存在反馈数据库，重新打开可继续查看。相同反馈与检查条件复用已完成的报告。没有授权的旧反馈可针对原回答重新提交。
 
-本机部署时，将同一个随机生成的 `FEEDBACK_REVIEW_KEY` 配置到 RepoPilot 的 `.env`、`.env.feedback` 和 expense-review-agent 的 `.env`。构建 RepoPilot 时将 `REPOPILOT_RELEASE` 设为 Git 提交编号，重建主应用与反馈中心。在 expense-review-agent 目录运行 `docker compose build api` 和 `docker compose --profile feedback up -d feedback-worker`。执行器默认访问 Docker Desktop 宿主机端口 3211、3212，可通过 `FEEDBACK_REPLAY_URL` 和 `FEEDBACK_INBOX_URL` 显式指定。复现服务应指向保存原回答的实例，当前部署面向单个受信任的本机实例。
+在两个项目的 `.env` 中配置相同的 `FEEDBACK_REVIEW_KEY`。expense-review 执行器从工作台内部 API 领取任务，并按 `FEEDBACK_REPLAY_URL` 访问保存原回答的 RepoPilot 实例。
 
 评审先核对原回答，再按回答保存的构建编号、仓库 SHA 与文件快照指纹重放。引用评审检查和 [S编号] 相邻的逐字引文及其原行范围。检索评审核对历史返回路径，并用保存的词与 glob 重放原始字面搜索。报告只返回判定、路径、版本、行号或搜索次数。语义重新检索、重新调用模型、任意文件上传和自动改代码不属于本版。缺少构建、回答或快照时，报告列出原因。
 
@@ -42,6 +34,5 @@ docker compose --env-file .env.feedback -f compose.feedback.yaml up -d --build -
 
 ```powershell
 $env:REPOPILOT_RELEASE = git rev-parse --short=12 HEAD
-docker compose --env-file .env.feedback -f compose.feedback.yaml up -d --build --wait
 docker compose up -d --wait app
 ```

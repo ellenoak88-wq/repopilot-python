@@ -7,21 +7,21 @@
 | 模型调用慢，还是查代码慢？ | 比较 `llm.round`、`agent.search_lines`、`agent.read_file`。结构化输出走 `llm.structured`。 |
 | 哪轮开始缺少证据？ | 按时间查看 `agent.plan_search`、搜索、读文件、`agent.review_facts` 的顺序。原始证据通过获得授权的反馈附件查看。 |
 | 导入或清单生成慢在哪里？ | 展开导入请求的 `import.fetch`、`import.persist`，或清单的 `checklist.generate`。 |
-| 用户反馈是否送到中央后台？ | 查 `POST /api/feedback`，展开主应用的 `feedback.forward`、反馈服务的接收请求和 `feedback.persist`。 |
+| 用户反馈是否送到中央后台？ | 查 `POST /api/feedback`，展开主应用的 `feedback.forward`、`expense-review-feedback` 的接收请求和 `feedback.persist`。 |
 
 回答和清单在已采样时保存操作的 Trace ID。提交反馈时可附上这个编号，在后台详情点击追踪链接可打开**生成该内容时**的链路。反馈提交请求本身另有 Trace ID，记录在其响应头 `X-Trace-Id`。已有历史内容仅在生成时启用追踪才有编号。
 
 ## 启用本机 Docker 环境
 
 1. 运行 `docker compose -f compose.observability.yaml up -d`。Jaeger 的 OTLP/HTTP 入口映射到宿主机 14318；Prometheus 使用 19091。
-2. 在主服务的 `.env` 和反馈中心的 `.env.feedback` 设置下列两项。在 `.env.feedback` 另设 `JAEGER_UI_URL=http://localhost:16687`，地址应从维护者浏览器可达。
+2. 在主服务的 `.env` 和expense-review-agent 的 `.env` 设置下列两项。在 expense-review-agent 的 `.env` 另设 `JAEGER_UI_URL=http://localhost:16687`，地址应从维护者浏览器可达。
 
    ```dotenv
    OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=http://host.docker.internal:14318/v1/traces
    OTEL_EXPORTER_OTLP_METRICS_ENDPOINT=http://host.docker.internal:19091/api/v1/otlp/v1/metrics
    ```
 
-3. 运行 `docker compose up -d --build app` 和 `docker compose --env-file .env.feedback -f compose.feedback.yaml up -d --build`。本机直接运行 Python 时将上述两个采集地址的主机改为 `127.0.0.1`。
+3. 运行 `docker compose up -d --build app` ，并在 expense-review-agent 目录运行 `docker compose --profile feedback up -d --build api feedback-worker`。本机直接运行 Python 时将上述两个采集地址的主机改为 `127.0.0.1`。
 4. 完成一次问答或提交反馈。Jaeger 批量接收已结束的节点，Prometheus 通常在约 10 秒后收到首批指标。清空对应 endpoint 再重建服务可单独关闭某项导出。
 
 ## 指标查询
