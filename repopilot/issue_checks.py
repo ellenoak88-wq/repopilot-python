@@ -97,8 +97,10 @@ def check(repo, obj, files, spec):
                           evidence=[f"用户指出应覆盖 {path}，固定版本存在该文件，选定清单中{'已' if hit else '未'}出现。"])
         return report
     quote = spec.get("sentence", "")
+    pairs = re.findall(r"\x60+([^\x60]+?)\x60+\s*\[(S\d+)\]", obj.get("answer", ""))
+    if not quote and len(pairs) == 1 and any(word in clue for word in ("引文","逐字","引用有误","引用错误")):
+        quote = pairs[0][0]
     if quote:
-        pairs = re.findall(r"\x60+([^\x60]+?)\x60+\s*\[(S\d+)\]", obj.get("answer", ""))
         for literal, sid in pairs:
             src = next((s for s in sources if s["id"] == sid), None)
             if src and literal.strip() == quote.strip():

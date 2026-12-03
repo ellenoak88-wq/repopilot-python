@@ -43,6 +43,14 @@ def validate_submission(data):
         raise ValueError("附件类型无效。")
     if any(not isinstance(v, str) or not v.strip() or len(v) > 20000 for v in fields.values()):
         raise ValueError("每项附件须包含文字且不超过 20000 字。")
+    policy = data.get("consent")
+    if policy:
+        if policy["target"] == "turn" and not fields.get("reviewRef"):
+            raise ValueError("请选择带调查授权的回答。")
+        if policy["target"] == "checklist" and not (fields.get("project") and fields.get("version")):
+            raise ValueError("请提供关联清单的标识。")
+        if policy["target"] == "none" and (policy["model"] or policy["regression"] or fields.get("reviewRef")):
+            raise ValueError("未绑定对象时不能授权回放。")
     if "reviewRef" in fields and not re.fullmatch(r"[1-9][0-9]{0,17}\.[a-f0-9]{64}", fields["reviewRef"]):
         raise ValueError("复现授权编号无效。")
     if "traceId" in fields and not re.fullmatch(r"[0-9a-f]{32}", fields["traceId"]):

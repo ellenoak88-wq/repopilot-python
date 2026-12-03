@@ -3,7 +3,6 @@ import json
 
 import httpx
 
-from repopilot.issue_playback import run
 from repopilot.issue_checks import score_catalog
 
 
