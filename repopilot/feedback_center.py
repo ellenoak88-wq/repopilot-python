@@ -15,8 +15,8 @@ from psycopg.rows import DictRow, dict_row
 from starlette.concurrency import run_in_threadpool
 from psycopg.types.json import Jsonb
 
-from . import telemetry
-from .feedback import CATEGORIES, MAX_BYTES, validate_submission
+from . import feedback_jobs, telemetry
+from .feedback import CATEGORIES, MAX_BYTES, review_authorized, validate_submission
 
 STATIC = Path(__file__).with_name("feedback_ui")
 STATES = ("open", "active", "closed")
@@ -40,6 +40,7 @@ async def lifespan(_app):
             ADD COLUMN IF NOT EXISTS regression TEXT NOT NULL DEFAULT '',
             ADD COLUMN IF NOT EXISTS fixed_in TEXT NOT NULL DEFAULT ''""")
         db.execute("CREATE INDEX IF NOT EXISTS feedback_issue ON feedback(issue, number DESC) WHERE issue <> ''")
+        db.execute(feedback_jobs.SCHEMA)
         db.execute("CREATE INDEX IF NOT EXISTS feedback_inbox ON feedback(state, number DESC)")
     yield
 
@@ -180,6 +181,7 @@ def detail(number: int):
         row = db.execute("SELECT number,category,state,note,issue,regression,fixed_in,revision,created_at,snapshot FROM feedback WHERE number=%s", (number,)).fetchone()
         if not row:
             raise HTTPException(404, "反馈不存在。")
+        row["review"] = feedback_jobs.latest(db, number)
         base = os.getenv("JAEGER_UI_URL", "").rstrip("/")
         tid = row["snapshot"]["attachments"].get("traceId", "")
         if base.startswith(("http://", "https://")) and re.fullmatch(r"[0-9a-f]{32}", tid):
@@ -219,6 +221,29 @@ def save_update(number, data):
         if not result:
             raise HTTPException(409, "反馈已变更，请重新打开后处理。")
         return result
+
+
+def run_job(fn, *args):
+    with connect() as db:
+        return fn(db, *args)
+
+
+@app.post("/admin/api/feedback/{number}/review", dependencies=[Depends(admin)])
+async def review(number: int, request: Request):
+    if not os.getenv("FEEDBACK_REVIEW_KEY"):
+        raise HTTPException(503, "尚未配置复现执行器。")
+    return await run_in_threadpool(run_job, feedback_jobs.enqueue, number, await payload(request))
+
+
+@app.post("/internal/reviews/{action}")
+async def review_worker(action: str, request: Request):
+    if not review_authorized(request.headers.get("x-review-key")):
+        raise HTTPException(403, "执行器凭据无效。")
+    if action == "claim":
+        return await run_in_threadpool(run_job, feedback_jobs.claim)
+    if action == "finish":
+        return await run_in_threadpool(run_job, feedback_jobs.finish, await payload(request))
+    raise HTTPException(404)
 
 
 telemetry.install(app, "repopilot-feedback")

@@ -7,6 +7,11 @@
 <p role="status" id="status"></p><section id="list" aria-label="反馈列表"></section><button id="more" hidden>加载更多</button>
 <dialog id="item"><form id="editor"><div class="heading"><h2 id="number"></h2><button type="button" id="dismiss">关闭窗口</button></div>
 <p id="received"></p><h3>用户说明</h3><p id="description"></p><section id="snapshot"></section>
+<fieldset id="review-panel" hidden><legend>复现评审</legend>
+<label id="path-field">预期命中的仓库相对路径<input id="expected-path" maxlength="1000"></label>
+<label id="source-field">原回答中的引用编号<input id="source-id" placeholder="S1"></label>
+<label id="quote-field">该编号对应的逐字引文<textarea id="quote" rows="2" maxlength="1000"></textarea></label>
+<button type="button" id="run-review">发起复现评审</button><div id="review-status" role="status"></div></fieldset>
 <div class="choices"><label>类型<select id="edit-category"></select></label><label>状态<select id="edit-state"></select></label></div>
 <fieldset><legend>工程跟踪</legend>
 <p id="release"></p>
