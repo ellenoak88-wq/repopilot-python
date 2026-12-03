@@ -16,7 +16,8 @@ from .completion import complete, load_index
 from .agent import ask_agent
 from .release import app_release
 from . import telemetry
-from .feedback import MAX_BYTES, forward_feedback
+from .feedback_replay import measure
+from .feedback import review_authorized, MAX_BYTES, forward_feedback
 from .checklist import ChecklistConflict, ChecklistService
 from .feed_cache import FeedCache
 from .upstream import add_upstream_status
@@ -70,6 +71,8 @@ class LocalOnlyMiddleware:
                 message["headers"] = list(message.get("headers", [])) + [(k.lower().encode(), v.encode()) for k, v in SECURITY_HEADERS.items()]
             await send(message)
 
+        if scope["path"] == "/api/feedback/replay" and not origin:
+            allowed.update(f"host.docker.internal:{p}" for p in ports)
         if host not in allowed or (origin and origin not in {f"http://{h}" for h in allowed}):
             return await JSONResponse({"error": "仅允许本机同源访问。"}, status_code=403)(scope, receive, secure_send)
         await self.app(scope, receive, secure_send)
@@ -613,6 +616,10 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
                 return await handle_get(request, path)
             else:
                 body = await body_json(request)
+                if path == "/api/feedback/replay":
+                    if not review_authorized(request.headers.get("x-review-key")):
+                        raise ApiError(403, "评审凭据无效。")
+                    return await measure(store, body)
                 if path == "/api/feedback":
                     try:
                         return await forward_feedback(body)

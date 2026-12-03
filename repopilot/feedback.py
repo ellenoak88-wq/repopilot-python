@@ -1,4 +1,5 @@
 """Submission contract shared by the local relay and the independent inbox."""
+import hmac
 import json
 import os
 import re
@@ -11,7 +12,12 @@ from opentelemetry.trace import SpanKind
 
 MAX_BYTES = 96000
 CATEGORIES = ("checklist", "retrieval", "answer", "interface", "other")
-FIELDS = {"traceId", "appRelease", "project", "version", "task", "question", "answer", "sentence", "retrieved", "citations", "excerpt", "expected"}
+FIELDS = {"reviewRef", "traceId", "appRelease", "project", "version", "task", "question", "answer", "sentence", "retrieved", "citations", "excerpt", "expected"}
+
+
+def review_authorized(value):
+    expected = os.getenv("FEEDBACK_REVIEW_KEY", "")
+    return bool(expected and value and hmac.compare_digest(expected.encode(), value.encode()))
 
 
 def validate_submission(data):
@@ -31,6 +37,8 @@ def validate_submission(data):
         raise ValueError("附件类型无效。")
     if any(not isinstance(v, str) or not v.strip() or len(v) > 20000 for v in fields.values()):
         raise ValueError("每项附件须包含文字且不超过 20000 字。")
+    if "reviewRef" in fields and not re.fullmatch(r"[1-9][0-9]{0,17}\.[a-f0-9]{64}", fields["reviewRef"]):
+        raise ValueError("复现授权编号无效。")
     if "traceId" in fields and not re.fullmatch(r"[0-9a-f]{32}", fields["traceId"]):
         raise ValueError("追踪编号需为 32 位小写十六进制字符。")
     if len(fields.get("appRelease", "")) > 160:

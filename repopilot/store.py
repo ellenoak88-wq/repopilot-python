@@ -9,6 +9,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
+from .feedback_replay import with_review_ref
 from .database import Postgres
 from .chunking import CHUNKER_VERSION, chunk_file
 
@@ -226,13 +227,13 @@ class Store:
     def history(self, repo, session_id=None):
         session_id = session_id or self.default_session(repo)["id"]
         rows = self.db.execute(f"SELECT id,session_id,{self.without('payload','memoriesUsed','contextMemoryRefs')} AS payload FROM chats WHERE repo=? AND session_id=? ORDER BY id DESC LIMIT 20", (repo, session_id)).fetchall()
-        return [{**json.loads(payload), "id": cid, "sessionId": sid} for cid, sid, payload in reversed(rows)]
+        return [with_review_ref({**json.loads(payload), "id": cid, "sessionId": sid}) for cid, sid, payload in reversed(rows)]
 
     def history_changes(self, repo, session_id, after, limit=20):
         rows = self.db.execute(f"""SELECT id,{self.without('payload','memoriesUsed','contextMemoryRefs')}
             FROM chats WHERE repo=? AND session_id=? AND id>? ORDER BY id LIMIT ?""",
             (repo, session_id, after, limit + 1)).fetchall()
-        return ([{**json.loads(payload), "id": cid, "sessionId": session_id}
+        return ([with_review_ref({**json.loads(payload), "id": cid, "sessionId": session_id})
                  for cid, payload in rows[:limit]], len(rows) > limit)
 
     def context_history(self, repo, session_id, version, limit):
@@ -274,7 +275,7 @@ class Store:
             assert inserted is not None  # INSERT ... RETURNING produced a row.
             chat_id = inserted[0]
             self.db.execute("UPDATE sessions SET updated_at=?,history_revision=history_revision+1 WHERE id=?", (now(), session["id"]))
-        return {**payload, "id": chat_id, "sessionId": session["id"]}
+        return with_review_ref({**payload, "id": chat_id, "sessionId": session["id"]})
 
     def close(self):
         self.db.close()
