@@ -42,7 +42,7 @@ export function openFeedback({repo,appRelease,session,turns,plan,api}) {
       label.append(check,document.createTextNode(labels[key]));row.append(label,edit);root.append(row);
       if(key==='reviewRef'){
         check.onchange=null;
-        row.append(element('small','允许本机评审器核对所选回答的引用、检索记录与对应版本的仓库文件。'));
+        row.append(element('small','允许本机评审器核对本次回答与仓库证据。检索反馈同时附上原问题后，维护者可保存回归用例并用模型重新验证。'));
       }
     }
     const artifact = category.value==='checklist' ? plan : ['retrieval','answer'].includes(category.value) ? chosen() : null;

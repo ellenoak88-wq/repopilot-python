@@ -45,6 +45,8 @@ async def ask_agent(*, repo, files, chunks, question, history=None, config=None,
         for item in items:
             start = item.get("start", item.get("line"))
             row = {"tool": tool, "path": item["path"], "start": start, "end": item.get("end", start)}
+            if tool == "文档语义检索" and isinstance(start, int) and item.get("excerpt"):
+                row["end"] = min(row["end"], start + len(item["excerpt"].splitlines()) - 1)
             if item.get("id"):
                 row["id"] = item["id"]
             evidence_log.append(row)

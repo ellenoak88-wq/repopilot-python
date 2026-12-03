@@ -18,23 +18,29 @@ def with_review_ref(turn):
     return turn
 
 
-async def measure(store, spec):
-    ref = spec.get("ref", "")
-    unknown = {"missing": "缺少已授权的原始回答，或该回答已删除。"}
+def authorized_turn(store, ref):
     if not isinstance(ref, str) or not re.fullmatch(r"[1-9][0-9]{0,17}\.[a-f0-9]{64}", ref):
-        return unknown
+        return None
     cid = int(ref.split(".")[0])
     row = store._one("SELECT repo,session_id,payload FROM chats WHERE id=?", (cid,))
     if not row:
-        return unknown
+        return None
     turn = json.loads(row["payload"])
     signature = with_review_ref({**turn, "id": cid, "sessionId": row["session_id"]}).get("reviewRef", "")
     if not hmac.compare_digest(signature, ref):
-        return unknown
+        return None
+    return row["repo"], turn
+
+
+async def measure(store, spec):
+    item = authorized_turn(store, spec.get("ref"))
+    if not item:
+        return {"missing": "缺少已授权的原始回答，或该回答已删除。"}
+    rid, turn = item
     evidence = turn.get("evidenceSnapshot") or {}
     release = turn.get("appRelease") or ""
-    result = {"repo": row["repo"], "sha": turn.get("repoSha"), "release": release, "runnerRelease": app_release()}
-    repo = store.get(row["repo"])
+    result = {"repo": rid, "sha": turn.get("repoSha"), "release": release, "runnerRelease": app_release()}
+    repo = store.get(rid)
     same = (repo and not turn.get("versionInferred") and repo["sha"] == turn.get("repoSha")
             and repo["indexVersion"] == turn.get("indexVersion"))
     reason = ""
@@ -64,7 +70,7 @@ async def measure(store, spec):
         return {**result, "missing": reason}
     if repo is None:
         return {**result, "missing": "原仓库已删除。"}
-    files = store.files(row["repo"])
+    files = store.files(rid)
     from .store import index_version
     if await asyncio.to_thread(index_version, repo["sha"], files) != turn["indexVersion"]:
         return {**result, "missing": "快照校验失败。"}
