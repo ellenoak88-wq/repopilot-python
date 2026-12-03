@@ -3,7 +3,6 @@ import asyncio
 import gzip
 import hashlib
 import json
-import os
 import uuid
 
 from .checklist import ChecklistService, index_signature
@@ -63,7 +62,7 @@ def capture(store, data):
                 raise ValueError("清单已更新，请重新选择反馈对象。")
             parts = spec["version"].split(" · ")
             tasks = [t for t in plan["tasks"] if len(parts) == 3 or t["id"] == parts[3]]
-            obj = {"kind": "checklist", "tasks": tasks, "appRelease": plan.get("appRelease"),
+            obj = {"kind": "checklist", "tasks": tasks, "method":plan.get("method"), "appRelease": plan.get("appRelease"),
                    "introduction": plan.get("introduction", "") if len(parts) == 3 else ""}
             files = store.files(repo["id"])
             if index_signature(repo, files) != plan["indexSignature"]:
@@ -77,7 +76,7 @@ def capture(store, data):
             if not store._one("SELECT digest FROM issue_corpora WHERE digest=?", (digest,)):
                 blob = gzip.compress(json.dumps(files, ensure_ascii=False).encode(), compresslevel=3)
                 store.db.execute("INSERT INTO issue_corpora VALUES (?,?) ON CONFLICT DO NOTHING", (digest, blob))
-        snapshot = {"repo": {k: repo[k] for k in ("sha","id","description","url","demo") if k in repo},
+        snapshot = {"repo": {k: repo[k] for k in ("sha","id","description","url","demo","indexVersion") if k in repo},
                     "object": obj, "consent": policy, "spec": {"category": data["category"],
                     "description": data["description"], "expected": spec.get("expected",""), "sentence": spec.get("sentence","")}}
         store.db.execute("INSERT INTO issue_captures VALUES (?,?,?,?)",

@@ -23,10 +23,16 @@ def catalog_gold(repo, question, files):
 
 def score_catalog(gold, text):
     """Exclude adjacent citation excerpts and qualifiers from the enumeration itself."""
-    prose = re.split(r"\n\s*\n[\x60]{1,}", text)[0]
-    sections = re.split(r"\*\*[^*\n]*(?:斜杠命令|slash commands)[^*\n]*\*\*", prose, maxsplit=1, flags=re.I)
-    skills_text = sections[0] if len(sections) > 1 else prose
-    commands_text = sections[-1].split("注意：")[0]
+    # Exclude separate source quotations. Inline list items can themselves carry citations.
+    prose = re.sub(r"(?m)^[ \t]*(\x60+)(?=\S)([^\n]*?)\1[ \t]*\n?[ \t]*\[S\d+\][ \t]*$", "", text)
+    prose = re.sub(r"(?ms)^[ \t]*(\x60{3,})[ \t]*\n.*?^\1[ \t]*\n?\[S\d+\]", "", prose)
+    parts = re.split(r"(?im)^\s*(?:\*\*|#{1,5}\s+)([^\n*]*(?:技能|斜杠命令|skills|slash commands)[^\n*]*)\*{0,2}\s*$", prose)
+    groups = {"技能":[], "命令":[]}
+    for heading, block in zip(parts[1::2], parts[2::2]):
+        label = "命令" if re.search("命令|commands", heading, re.I) else "技能"
+        groups[label].append(block)
+    skills_text = "\n".join(groups["技能"]) or prose
+    commands_text = ("\n".join(groups["命令"]) or prose).split("注意：")[0]
     result = {}
     for label, block in (("技能", skills_text), ("命令", commands_text)):
         expected = gold[label]
@@ -83,6 +89,11 @@ def check(repo, obj, files, spec):
                     report["evidence"].append(f"{task['title']} · {src.get('path')} L{src['start']}–{src['end']} 的原文与清单摘录不同。")
         if not report["evidence"]:
             report["evidence"].append("已核对清单引用的原文。判断语义错误或遗漏还需要具体预期。")
+        if target.get("unique") and any(word in clue for word in ("遗漏","漏掉","未提及","缺少","缺失")):
+            path = target["candidates"][0]
+            hit = any(t.get("source",{}).get("path") == path or path in t.get("description","") for t in obj.get("tasks",[]))
+            report.update(historical="not_confirmed" if hit else "confirmed",stage="清单文件覆盖",expected=path,
+                          evidence=[f"用户指出应覆盖 {path}，固定版本存在该文件，选定清单中{'已' if hit else '未'}出现。"])
         return report
     quote = spec.get("sentence", "")
     if quote:
@@ -94,7 +105,7 @@ def check(repo, obj, files, spec):
                 report.update(historical="not_confirmed" if hit else "confirmed", stage="回答引用",
                               evidence=[f"{sid} · {src['path']} L{src['start']}–{src['end']}，逐字核对{'一致' if hit else '不一致'}。"])
                 return report
-    if target.get("unique") and isinstance(facts.get("retrieved"), list) and spec.get("category") == "retrieval":
+    if target.get("unique") and isinstance(facts.get("retrieved"), list) and (spec.get("category") == "retrieval" or any(word in clue for word in ("没找到","漏召回","检索遗漏","未检索到"))):
         path = target["candidates"][0]
         hits = [r for r in facts["retrieved"] if r.get("path") == path]
         report.update(historical="not_confirmed" if hits else "confirmed", stage="检索召回",

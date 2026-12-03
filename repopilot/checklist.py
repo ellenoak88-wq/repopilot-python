@@ -179,7 +179,7 @@ class ChecklistService:
             raise ChecklistConflict("清单已在其他页面更新，请刷新清单后重试。")
 
     @telemetry.measured("checklist.generate")
-    async def generate_model(self, repo, plan_id, revision, config):
+    async def generate_model(self, repo, plan_id, revision, config, *, transport=None):
         files = self.store.files(repo["id"])
         tasks, gaps = build_tasks(files)
         self._expect(self._read(repo["id"]), plan_id, revision)
@@ -195,7 +195,8 @@ class ChecklistService:
             "只引用该任务的 source，区分仓库全局与单个组件的要求。证据有限时指出具体缺口；不要凑字或编造运行结果。")},
             {"role": "user", "content": json.dumps(packet, ensure_ascii=False)}]
         try:
-            result = await request_json(messages, config, max_tokens=min(9000, 1000 + 760 * len(tasks)))
+            result = await request_json(messages, config, max_tokens=min(9000, 1000 + 760 * len(tasks)),
+                                        **({"transport":transport} if transport is not None else {}))
             intro = result["introduction"].strip()
             descriptions = result["descriptions"]
             if not intro or not re.search(r"[一-鿿]", intro) or not isinstance(descriptions, dict):

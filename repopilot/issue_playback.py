@@ -72,6 +72,27 @@ async def run(action, repo, obj, files, spec, config, transport):
         if not transport.calls:
             return {"verdict":"unknown","reason":"此构建没有触发独立核验。"}
         answer = inquiry.answer()
+    elif obj.get("kind") == "checklist" and files:
+        # Use the ordinary generator against an isolated, in-memory repository.
+        from .store import Store
+        from .checklist import ChecklistService
+        local = Store(":memory:")
+        try:
+            local.db.execute("INSERT INTO repositories(id,metadata) VALUES (?,?)",(repo["id"],json.dumps(repo)))
+            local.db.executemany("INSERT INTO files(repo,path,content) VALUES (?,?,?)",
+                                 [(repo["id"],f["path"],f["content"]) for f in files])
+            checklist = ChecklistService(local)
+            if obj.get("method") == "model":
+                result = await checklist.generate_model(repo,None,0,config,transport=transport)
+            else:
+                result = checklist.generate(repo,None,0)
+            measured = check(repo,{"kind":"checklist","tasks":result["plan"]["tasks"]},files,spec)
+            previous = check(repo,obj,files,spec)
+            known = previous["stage"] in {"清单来源","清单文件覆盖"}
+            verdict = ("fail" if measured["historical"] == "confirmed" else "pass") if known else "unknown"
+            return {"verdict":verdict,"evidence":measured["evidence"],"model":config["model"] if obj.get("method") == "model" else None}
+        finally:
+            local.db.close()
     else:
         if not files or obj.get("kind") != "turn":
             return {"verdict":"unknown","reason":"此对象没有可用于对话盲测的固定仓库和原问题。"}
@@ -79,11 +100,10 @@ async def run(action, repo, obj, files, spec, config, transport):
         result = await ask_agent(repo=repo, files=files, chunks=[], question=question,
                                  config=config, transport=transport, investigate=True)
         answer = result["answer"]
-        if spec["category"] == "retrieval":
-            report = check(repo, {**result,"question":question}, files, spec)
-            if report.get("expected"):
-                return {"verdict":"fail" if report["historical"] == "confirmed" else "pass",
-                        "evidence":report["evidence"],"model":config["model"]}
+        report = check(repo, {**result,"question":question}, files, spec)
+        if report.get("expected") or report["stage"] == "回答引用":
+            return {"verdict":"fail" if report["historical"] == "confirmed" else "pass",
+                    "evidence":report["evidence"],"model":config["model"]}
     gold = catalog_gold(repo, question, files)
     if gold:
         scores = score_catalog(gold, answer)
