@@ -39,6 +39,11 @@ def score_catalog(gold, text):
         tokens = TOKEN.findall(block)
         # Mark explicit code/list identifiers as candidate extras. Ordinary English prose is not a list.
         explicit = set(re.findall(r"\x60([a-zA-Z][\w-]*)\x60", block)) if label == "技能" else set()
+        if label == "技能":
+            for field in re.split(r"[、,，;；\n]",block):
+                bare = field.strip().lstrip("-* ").strip("\x60 .。")
+                if re.fullmatch(r"[A-Za-z][\w-]*",bare):
+                    explicit.add(bare)
         candidates = [s for s in tokens if s.startswith("/")] if label == "命令" else [
             s for s in tokens if s in expected or s in explicit or ("-" in s and not s.startswith("/"))]
         counts = Counter(candidates)

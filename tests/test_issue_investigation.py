@@ -89,8 +89,8 @@ async def test_verifier_stage_uses_actual_audit_with_frozen_reads():
 
 def test_catalog_unordered_duplicates_and_extra():
     gold={"技能":{"alpha-one","beta-two"},"命令":{"/first","/second"}}
-    result=score_catalog(gold,"**斜杠命令**\n/second、/first、/first、/third\n**技能**\n\x60beta-two\x60、alpha-one")
-    assert result["技能"]["found"]==2 and result["技能"]["extra"]==[]
+    result=score_catalog(gold,"**斜杠命令**\n/second、/first、/first、/third\n**技能**\n\x60beta-two\x60、alpha-one、banana")
+    assert result["技能"]["found"]==2 and result["技能"]["extra"]==["banana"]
     assert result["命令"]["duplicates"]==["/first"] and result["命令"]["extra"]==["/third"]
 
 
