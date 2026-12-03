@@ -37,6 +37,19 @@ async def measure(store, spec):
     if not item:
         return {"missing": "缺少已授权的原始回答，或该回答已删除。"}
     rid, turn = item
+    if spec.get("action") == "locate-path":
+        from .feedback_paths import locate
+        from .store import index_version
+        repo = store.get(rid)
+        if not repo or turn.get("versionInferred") or repo["sha"] != turn.get("repoSha") or repo["indexVersion"] != turn.get("indexVersion"):
+            return {"missing":"原回答使用的仓库快照不可用，请核对后手动指定预期文件。"}
+        files = store.files(rid)
+        if await asyncio.to_thread(index_version, repo["sha"], files) != turn["indexVersion"]:
+            return {"missing":"仓库快照发生变化，请重新核对文件。"}
+        clue = spec.get("clue")
+        if not isinstance(clue,str) or len(clue)>4000:
+            raise ValueError("文件线索格式无效。")
+        return await asyncio.to_thread(locate, files, clue, turn.get("question",""))
     evidence = turn.get("evidenceSnapshot") or {}
     release = turn.get("appRelease") or ""
     result = {"repo": rid, "sha": turn.get("repoSha"), "release": release, "runnerRelease": app_release()}
