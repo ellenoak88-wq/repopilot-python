@@ -96,7 +96,8 @@ class ReviewedFact(TypedDict):
 
 
 class Investigation:
-    def __init__(self, files, cite, record, document_search=None, document_types=()):
+    def __init__(self, files, cite, record, document_search=None, document_types=(), on_catalog_read=None):
+        self.on_catalog_read = on_catalog_read
         self.captured_reads_only = False
         self.document_search = document_search
         self.document_types = document_types
@@ -415,9 +416,10 @@ class Investigation:
                     replacement = row
             self.findings[i - 1] = replacement
             self.record(
-                "复核通过" if replacement["evidence"] else "复核证据不足",
+                "复核通过" if replacement["evidence"] else ("复核中断" if replacement.get("audit_error") else "复核证据不足"),
                 replacement["finding"],
                 fact=i,
+                findingLength=lengths.get(i),
                 evidence=replacement["evidence"],
                 sourceIds=list(dict.fromkeys(p["source"] for p in replacement["evidence"])),
             )

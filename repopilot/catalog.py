@@ -1,6 +1,10 @@
 """Extract a named Markdown column or a heading-scoped list from a pinned file."""
 import re
 from collections import Counter
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .investigation import Investigation, ReviewedFact
 
 HEADING = re.compile(r"^ {0,3}(#{1,6})\s+(.+?)\s*#*\s*$")
 BULLET = re.compile(r"^\s*(?:[-+*]|\d+[.)])\s+(.+)$")
@@ -81,15 +85,13 @@ def simple_column(fact):
     return None
 
 
-def collect(inquiry, fact, path, column, heading="", expected=None):
+def collect(inquiry: "Investigation", fact: int, path: str, column: str, heading: str = "",
+            expected: int | None = None) -> "ReviewedFact | None":
     if not column and not heading:
         raise ValueError("A list requires a named section")
     sources = [s for s in inquiry.opened.values() if s["path"]==path]
     if not sources or not path.lower().endswith((".md",".markdown",".mdx")):
         raise ValueError("Read the Markdown catalog first")
-    if path not in inquiry.files:
-        return None
-    lines = inquiry.files[path].split("\n")
     if inquiry.captured_reads_only:
         captured = [""] * max(s["end"] for s in sources)
         for source in sources:
@@ -97,6 +99,10 @@ def collect(inquiry, fact, path, column, heading="", expected=None):
                 if n < len(captured):
                     captured[n] = line
         lines = captured
+    elif path in inquiry.files:
+        lines = inquiry.files[path].split("\n")
+    else:
+        return None
     rows, skipped = extract(lines,column,heading)
     if not rows:
         return None
@@ -122,6 +128,8 @@ def collect(inquiry, fact, path, column, heading="", expected=None):
         inquiry.opened[source["id"]] = source
         supplementary += 1
         inquiry.record("阅读文件",f"补读清单 {path} L{start}–{end}",fact=fact,sourceIds=[source["id"]])
+        if inquiry.on_catalog_read:
+            inquiry.on_catalog_read(source)
         missing = [n for n in missing if n>end]
     last = None
     for section,number,name in rows:
