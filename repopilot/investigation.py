@@ -6,7 +6,7 @@ import json
 import httpx
 import re
 from fnmatch import fnmatchcase
-from typing import TypedDict
+from typing import NotRequired, TypedDict
 
 from .line_search import grep_lines
 from .model_json import request_json
@@ -84,6 +84,7 @@ def short_text(value, limit):
 
 
 class ReviewedFact(TypedDict):
+    audit_error: NotRequired[str]
     fact: int
     finding: str
     evidence: list[dict[str, str]]
@@ -307,7 +308,10 @@ class Investigation:
         )
         facts = [{"fact": i, "question": fact} for i, fact in enumerate(self.facts, 1)]
         audited: dict[int, ReviewedFact] = {}
-        self.record("复核调用关系", f"用 {len(evidence)} 段已读原文独立核对调用方和执行对象")
+        failures = {}
+        lengths = {}
+        request_error = ""
+        self.record("复核调用关系", f"用 {len(evidence)} 段已读原文独立核对调用方和执行对象", sourceIds=sorted(shown))
         try:
             result = await request_json(
                 [
@@ -325,25 +329,37 @@ class Investigation:
                 on_usage=on_usage,
             )
             for row in result["findings"]:
-                i = row["fact"]
+                if not isinstance(row, dict):
+                    continue
+                i = row.get("fact")
                 if type(i) is not int or i in audited or not 1 <= i <= len(self.facts):
                     continue
-                proofs = row["evidence"]
+                finding = row.get("finding")
+                lengths[i] = len(finding) if isinstance(finding, str) else None
+                proofs = row.get("evidence")
                 if not isinstance(proofs, list) or len(proofs) > 8:
+                    failures[i] = "证据列表格式或数量无效"
+                    continue
+                if not isinstance(finding, str) or not finding.strip() or len(finding) > 900:
+                    failures[i] = "结论为空或超过 900 字符"
                     continue
                 try:
                     verified = [self.resolve_proof(p, i) for p in proofs]
                     if all(p["source"] in shown for p in verified):
                         audited[i] = ReviewedFact(fact=i, finding=short_text(row["finding"], 900), evidence=verified)
+                    else:
+                        failures[i] = "引用来源未送入核验器"
                 except (TypeError, ValueError, KeyError):
-                    continue
-        except (httpx.HTTPError, TimeoutError, ValueError, KeyError, IndexError, TypeError):
-            pass
+                    failures[i] = "逐字引文与来源无法对齐"
+        except (httpx.HTTPError, TimeoutError, ValueError, KeyError, IndexError, TypeError) as exc:
+            request_error = "核验请求或响应异常：" + type(exc).__name__
         for row in self.findings:
             i = row["fact"]
             replacement = audited.get(i)
             if replacement is None:
-                replacement = ReviewedFact(fact=i, finding="已读片段未通过本轮独立核验。", evidence=[]) if row["evidence"] else row
+                reason = failures.get(i) or request_error or "核验响应缺少该项"
+                replacement = ReviewedFact(fact=i, finding="已读片段未通过本轮独立核验。", evidence=[], audit_error=reason)
+                self.record("核验未完成", reason, fact=i, findingLength=lengths.get(i), sourceIds=sorted(shown))
             self.findings[i - 1] = replacement
             self.record(
                 "复核通过" if replacement["evidence"] else "复核证据不足",
@@ -362,6 +378,9 @@ class Investigation:
         for row in self.findings:
             fact = self.facts[row["fact"] - 1]
             finding = re.sub(r"\[S\d+\]", "", row["finding"]).strip()
+            if row.get("audit_error"):
+                sections.append(f"**{fact}**\n\n本项核验未完成。{row.get('audit_error')}。")
+                continue
             if not row["evidence"]:
                 sections.append(f"**{fact}**\n\n源码证据不足。{finding}")
                 continue
