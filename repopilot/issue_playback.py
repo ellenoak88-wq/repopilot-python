@@ -59,7 +59,8 @@ async def run(action, repo, obj, files, spec, config, transport):
                        {"role":"user","content":json.dumps(packet,ensure_ascii=False)[:24000]}],
                        config, transport, max_tokens=1500)
             return {"verdict":"unknown","reason":str(observation["observation"])[:1800],"model":config["model"]}
-        inquiry = Investigation([], lambda x:x, lambda *a, **kw:None)
+        inquiry = Investigation(files, lambda x:x, lambda *a, **kw:None)
+        inquiry.captured_reads_only = True
         inquiry.facts = facts
         read_ids = {i for t in trace if t["label"] == "阅读文件" for i in t.get("sourceIds",[])}
         inquiry.opened = {s["id"]:s for s in obj.get("sources",[]) if s["id"] in read_ids}
@@ -69,7 +70,7 @@ async def run(action, repo, obj, files, spec, config, transport):
             return {"verdict":"unknown","reason":"未保存完整的核验前事实。"}
         inquiry.findings = [rows[i] for i in sorted(rows)]
         await inquiry.audit_links(question, config, transport, lambda usage:None)
-        if not transport.calls:
+        if not transport.calls and not any(row.get("catalog") for row in inquiry.findings):
             return {"verdict":"unknown","reason":"此构建没有触发独立核验。"}
         answer = inquiry.answer()
     elif obj.get("kind") == "checklist" and files:
