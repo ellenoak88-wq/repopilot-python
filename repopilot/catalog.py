@@ -90,6 +90,13 @@ def collect(inquiry, fact, path, column, heading="", expected=None):
     if path not in inquiry.files:
         return None
     lines = inquiry.files[path].split("\n")
+    if inquiry.captured_reads_only:
+        captured = [""] * max(s["end"] for s in sources)
+        for source in sources:
+            for n,line in enumerate(source["text"].split("\n"), source["start"]-1):
+                if n < len(captured):
+                    captured[n] = line
+        lines = captured
     rows, skipped = extract(lines,column,heading)
     if not rows:
         return None
@@ -101,7 +108,8 @@ def collect(inquiry, fact, path, column, heading="", expected=None):
         if not any(s["start"]<=number<=s["end"] for s in sources):
             missing.append(number)
     # Re-open only uncovered rows, in bounded read_file-sized windows.
-    while missing and not getattr(inquiry,"captured_reads_only",False) and len(proofs)<32:
+    supplementary = 0
+    while missing and not inquiry.captured_reads_only and supplementary < 32:
         start = missing[0]
         end = min(start+39,len(lines))
         while end>start and len("\n".join(lines[start-1:end]))>9000:
@@ -112,10 +120,9 @@ def collect(inquiry, fact, path, column, heading="", expected=None):
         source = inquiry.cite(dict(path=path,start=start,end=end,text=text))
         sources.append(source)
         inquiry.opened[source["id"]] = source
-        proofs[source["id"]] = source
+        supplementary += 1
         inquiry.record("阅读文件",f"补读清单 {path} L{start}–{end}",fact=fact,sourceIds=[source["id"]])
         missing = [n for n in missing if n>end]
-    proofs.clear()
     last = None
     for section,number,name in rows:
         s = next((s for s in sources if s["start"]<=number<=s["end"]),None)
@@ -146,6 +153,8 @@ def collect(inquiry, fact, path, column, heading="", expected=None):
         title = re.sub(r"[\x60\[\]\r\n]","",title)
         prefix = f"\x60{title}\x60 · " if title else ""
         report.append(prefix+"、".join(f"\x60{n}\x60" for n in items)+f" [L{start}–{end}] [{sid}]")
+    if inquiry.captured_reads_only:
+        report.append("核对范围为历史已读取的原文行。")
     if expected and expected!=len(names):
         report.append(f"题目预期 {expected} 项，与核实数量相差 {abs(expected-len(names))} 项。")
     if skipped or missing:

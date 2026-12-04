@@ -97,6 +97,7 @@ class ReviewedFact(TypedDict):
 
 class Investigation:
     def __init__(self, files, cite, record, document_search=None, document_types=()):
+        self.captured_reads_only = False
         self.document_search = document_search
         self.document_types = document_types
         self.files = {f["path"]: f["content"] for f in files}
@@ -263,6 +264,9 @@ class Investigation:
         paths = {s["path"] for s in self.opened.values() if s["path"].lower().endswith((".md",".markdown",".mdx"))
                  and any(column.casefold() in [v.strip().casefold() for v in line.split("|")]
                          for line in s["text"].splitlines() if "|" in line)}
+        if len(paths) > 1:
+            title = re.compile(r"^#\s+(?:"+re.escape(column)+r"s?\s+(?:catalog|directory|index|reference)|"+re.escape(column)+r"s)\s*$", re.I|re.M)
+            paths = {s["path"] for s in self.opened.values() if s["path"] in paths and title.search(s["text"])}
         if len(paths) == 1:
             return collect(self, fact, paths.pop(), column, expected=self.expected_count(fact))
         return None
@@ -271,6 +275,7 @@ class Investigation:
         if not isinstance(rows, list):
             raise ValueError("Provide a findings array")
         seen = set()
+        rejected = []
         for row in rows:
             if not isinstance(row, dict):
                 raise ValueError("Invalid finding")
@@ -284,15 +289,20 @@ class Investigation:
             if catalog:
                 self.checked[i] = catalog
                 continue
-            finding = short_text(row.get("finding"), 900)
-            evidence = row.get("evidence")
-            if not isinstance(evidence, list) or len(evidence) > 8:
-                raise ValueError("Invalid evidence list")
-            self.checked[i] = ReviewedFact(fact=i, finding=finding, evidence=[self.resolve_proof(p, i) for p in evidence])
+            value = row.get("finding")
+            try:
+                finding = short_text(value, 900)
+                evidence = row.get("evidence")
+                if not isinstance(evidence, list) or len(evidence) > 8:
+                    raise ValueError("Invalid evidence list")
+                self.checked[i] = ReviewedFact(fact=i, finding=finding, evidence=[self.resolve_proof(p, i) for p in evidence])
+            except ValueError as exc:
+                self.record("初审未完成", str(exc), fact=i, findingLength=len(value) if isinstance(value,str) else None)
+                rejected.append(str(exc))
         missing = [f"{i}: {fact}" for i, fact in enumerate(self.facts, 1) if i not in self.checked]
         if missing:
             raise ValueError(
-                "Reviewed entries saved. Provide the remaining fact numbers, using [] evidence if unknown: "
+                " ".join(rejected) + " Reviewed entries saved. Provide the remaining fact numbers, using [] evidence if unknown: "
                 + "; ".join(missing)
             )
         return self.finish_review()
@@ -401,6 +411,8 @@ class Investigation:
                 reason = failures.get(i) or request_error or "核验响应缺少该项"
                 replacement = ReviewedFact(fact=i, finding="已读片段未通过本轮独立核验。", evidence=[], audit_error=reason)
                 self.record("核验未完成", reason, fact=i, findingLength=lengths.get(i), sourceIds=sorted(shown))
+                if not row["evidence"] and reason == "核验响应缺少该项":
+                    replacement = row
             self.findings[i - 1] = replacement
             self.record(
                 "复核通过" if replacement["evidence"] else "复核证据不足",
