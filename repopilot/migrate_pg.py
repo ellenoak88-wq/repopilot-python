@@ -12,11 +12,14 @@ from .wiki import Wiki
 from .auto_wiki import AutoWiki
 from .checklist import ChecklistService
 from .discovery import DiscoveryService
-from .hybrid import HybridRetrieval
+from .hybrid import DOCUMENT_TYPES, HybridRetrieval, index_tables
+from .document_index import DocumentIndexes
 
 
 TABLES = ('repositories','files','sessions','chats','project_sections','repo_sections','repo_preferences',
-          'checklists','discovery_cache','wiki_pages','wiki_entries','wiki_editions','wiki_focus','vector_indexes','vector_batches','routed_vector_indexes','routed_vector_batches')
+          'upstream_checks','update_notes','update_dismissals',
+          'checklists','discovery_cache','wiki_pages','wiki_entries','wiki_editions','wiki_focus','vector_indexes','vector_batches','routed_vector_indexes','routed_vector_batches',
+          'document_permissions', *(table for kind in DOCUMENT_TYPES for table in index_tables(kind)))
 ORDERED = {'repositories','sessions','project_sections','wiki_pages','wiki_focus'}
 MARK = 'sqlite-import-v1'
 
@@ -28,9 +31,11 @@ def install_schema(store):
     ChecklistService(store)
     DiscoveryService(store)
     HybridRetrieval(store, None)
+    DocumentIndexes.ensure_schema(store.db)
 
 
 def migrate(source):
+    """Copy supported SQLite tables into empty PostgreSQL storage atomically. A completed migration returns None."""
     source = Path(source).resolve(strict=True)
     # Check before opening the obsolete file: normal restarts never scan the legacy store.
     with closing(Postgres()) as pg, pg:

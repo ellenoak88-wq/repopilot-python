@@ -41,6 +41,10 @@ async def test_import_and_use_live_data(pg, tmp_path):
                          dict(path="Zulu/setup.py", content="value = 3")]
         repo = old.save_repository(META, mixed)
         sid = old.default_session(rid)['id']
+        with old.db:
+            old.db.execute("INSERT INTO upstream_checks VALUES (?,?,?,?,?,?)", (rid, repo['indexVersion'], 'head', 'tag', 'today', ''))
+            old.db.execute("INSERT INTO update_notes VALUES (?,?,?,?,?,?,?)", (rid, 'base', 'head', 'summary', 5, 'claim', 1))
+            old.db.execute("INSERT INTO update_dismissals VALUES (?,?,?)", (sid, 'base', 'head'))
         state = {'topic':'启动'}
         first = old.add_chat(rid, dict(question='怎么启动？', answer='运行 python。', continuationState=state), sid)
         wiki = Wiki(old)
@@ -51,6 +55,9 @@ async def test_import_and_use_live_data(pg, tmp_path):
     assert migrate(src) is None
     with closing(Store()) as live:
         assert live.get(rid) == repo
+        assert live._one("SELECT remote_sha FROM upstream_checks WHERE repo=?", (rid,)) == {'remote_sha': 'head'}
+        assert live._one("SELECT ahead FROM update_notes WHERE repo=?", (rid,)) == {'ahead': 5}
+        assert live._one("SELECT head FROM update_dismissals WHERE session_id=?", (sid,)) == {'head': 'head'}
         assert [f["path"] for f in live.files(rid)] == sorted(f["path"] for f in mixed)
         assert live.default_session(rid)['id'] == sid
         assert live.sessions(rid)[0]['messageCount'] == 1
