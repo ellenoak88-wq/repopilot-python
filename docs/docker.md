@@ -2,6 +2,8 @@
 
 在项目目录运行 `docker compose up -d --build --wait`，访问 <http://127.0.0.1:3211>。基础镜像使用 Docker 官方 Python 镜像在 AWS Public ECR 的副本，便于网络受限环境拉取。
 
+默认启动后，在 Docker Desktop 的 Containers 页面展开 `repopilot-python` 即可看到 `nginx`。本机浏览器通过它访问 Python API，默认地址为 <http://127.0.0.1:3211>。使用 `docker compose ps nginx` 可查看入口的状态和端口映射。
+
 ## 配置
 
 从 `.env.example` 创建 `.env`，填写随机的 `POSTGRES_PASSWORD` 和所需模型配置。数据库端口不映射到宿主机。`REPOPILOT_PORT` 控制宿主机端口，容器内固定 3211。`REPOPILOT_DATA_DIR` 控制模型、报告和旧 SQLite 文件所在目录，默认 `./data`。Linux bind mount 目录需允许 UID/GID 1000 写入，例如先 `mkdir -p data`，必要时由管理员设置该目录所有者。
@@ -30,7 +32,7 @@ docker compose up -d --no-build --wait
    CHAT_MAX_CONCURRENT=20
    ```
 
-4. 在项目目录运行以下命令。Compose 需支持 `!reset`。登录后打开项目即可提问。
+4. 在项目目录运行以下命令。Compose 需支持 `!override`。登录后打开项目即可提问。
 
    ```sh
    docker compose -f compose.yaml -f compose.production.yaml config -q

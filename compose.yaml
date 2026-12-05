@@ -112,6 +112,21 @@ services:
       interval: 5s
       timeout: 5s
       retries: 12
+  nginx:
+    image: nginx:stable-alpine
+    restart: unless-stopped
+    depends_on:
+      app: {condition: service_healthy}
+    ports:
+      - "127.0.0.1:${REPOPILOT_PORT:-3211}:80"
+    volumes:
+      - ./deploy/nginx/local.conf.template:/etc/nginx/templates/default.conf.template:ro
+    healthcheck:
+      test: ["CMD", "nginx", "-t"]
+      interval: 20s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
   app:
     depends_on:
       db:
@@ -123,8 +138,6 @@ services:
     image: repopilot-python:local
     init: true
     restart: unless-stopped
-    ports:
-      - "127.0.0.1:${REPOPILOT_PORT:-3211}:3211"
     env_file:
       - path: .env
         required: false

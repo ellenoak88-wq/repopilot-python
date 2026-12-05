@@ -1,15 +1,10 @@
 # Combine with compose.yaml. The application, PostgreSQL and both Redis services stay private.
 services:
   app:
-    ports: !reset []
     environment:
       PUBLIC_ORIGIN: ${PUBLIC_ORIGIN:?set the canonical HTTPS origin}
   nginx:
-    image: nginx:stable-alpine
-    restart: unless-stopped
-    depends_on:
-      app: {condition: service_healthy}
-    ports:
+    ports: !override
       - "80:80"
       - "443:443"
     environment:
