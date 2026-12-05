@@ -32,7 +32,7 @@ TOOLS = [
 ]
 
 
-async def ask_agent(*, repo, files, chunks, question, history=None, config=None, on_event=None, transport=None, retriever=None, gap_retriever=None, summary=None, wiki_hints=None, continuation=None, investigate=False, document_search=None, document_types=()):
+async def ask_agent(*, repo, files, chunks, question, history=None, config=None, on_event=None, transport=None, retriever=None, gap_retriever=None, summary=None, wiki_hints=None, continuation=None, investigate=False, document_search=None, document_types=(), checkpoint=None, progress=None):
     config = config or select_model()
     if not config["key"]:
         raise ValueError("请先为所选模型配置 API Key，再发送问题。")
@@ -149,7 +149,38 @@ async def ask_agent(*, repo, files, chunks, question, history=None, config=None,
         ranked = soft_search(chunks, fill_query, kind, exclude=lambda hit: already_visible(hit, visible_sources))
         return definitions, (definitions + ranked)[:8], resolved
 
-    initial = [] if inquiry else await retrieve(question, "检索仓库")
+    async def step(name, operation, *, capture=False):
+        if progress is None:
+            return await operation()
+        if not capture:
+            value, _ = await progress.step(name, operation)
+            return value
+        a, b, c = len(sources), len(trace), len(evidence_log)
+
+        async def with_state():
+            result = await operation()
+            investigation = None
+            if inquiry:
+                investigation = dict(facts=inquiry.facts, opened=list(inquiry.opened),
+                                     checked=list(inquiry.checked.values()), findings=inquiry.findings)
+            return dict(result=result, sources=sources[a:], trace=trace[b:], evidence=evidence_log[c:],
+                        investigation=investigation, usage=usage_totals.copy())
+
+        value, replayed = await progress.step(name, with_state)
+        if replayed:
+            sources.extend(value["sources"])
+            trace.extend(value["trace"])
+            evidence_log.extend(value["evidence"])
+            usage_totals.update(value["usage"])
+            if inquiry:
+                state = value["investigation"]
+                inquiry.facts = state["facts"]
+                inquiry.opened = {item["id"]: item for item in sources if item["id"] in state["opened"]}
+                inquiry.checked = {item["fact"]: item for item in state["checked"]}
+                inquiry.findings = state["findings"]
+        return value["result"]
+
+    initial = [] if inquiry else await step("initial", lambda: retrieve(question, "检索仓库"), capture=True)
 
     messages: list[dict[str, Any]] = [{"role": "system", "content": (
         f"You are RepoPilot, a repository onboarding assistant. Answer in the user's language, default Chinese. Repository: {repo['id']}, commit: {repo['sha']}. "
@@ -213,9 +244,12 @@ async def ask_agent(*, repo, files, chunks, question, history=None, config=None,
     async with httpx.AsyncClient(timeout=120, follow_redirects=False, transport=transport) as client:
         last_round = 12 if inquiry else 4
         for round_index in range(last_round + 1):
+            if checkpoint:
+                await checkpoint()
             final = round_index == last_round or bool(inquiry and inquiry.findings)
             if inquiry and final:
-                await inquiry.audit_links(question, config, transport, tally_usage)
+                await step("audit", lambda: inquiry.audit_links(question, config, transport, tally_usage),
+                           capture=True)
                 answer = inquiry.answer()
                 emit({"type": "delta", "delta": answer})
                 break
@@ -246,31 +280,35 @@ async def ask_agent(*, repo, files, chunks, question, history=None, config=None,
             if on_event:
                 body["stream"] = True
             endpoint = "responses" if responses_api else "chat/completions"
-            with telemetry.operation("llm.round") as span:
-                try:
-                    async with asyncio.timeout(120):
-                        async with client.stream("POST", f"{config['base']}/{endpoint}", json=body, headers={"Authorization": f"Bearer {config['key']}"}) as response:
-                            if not response.is_success:
-                                raise ValueError(f"模型服务请求失败 ({response.status_code})。请检查 API Key、模型名和接口地址。")
-                            streaming = on_event and "text/event-stream" in response.headers.get("content-type", "")
-                            if streaming:
-                                result = await consume_provider_stream(
-                                    response, responses_api, lambda d: emit({"type": "delta", "delta": d}) if publish else None,
-                                    capture_reasoning=deepseek,
-                                )
-                            else:
-                                await response.aread()
-                                result = response.json()
-                except (httpx.HTTPError, TimeoutError) as e:
-                    raise ValueError("无法连接模型服务或请求超时。请检查 LLM_BASE_URL 和网络。") from e
-                span.set_attribute("repopilot.round", round_index + 1)
-                usage = result.get("usage") or {}
-                telemetry.record_tokens(usage)
-                tally_usage(usage)
-                if result.get("status") == "incomplete":
-                    raise ValueError("模型推理或输出达到预算上限，请降低思考强度或缩小问题范围。")
-                if result.get("error") or result.get("status") == "failed":
-                    raise ValueError("模型响应失败，请重试或更换模型。")
+            async def request_round():
+                with telemetry.operation("llm.round") as span:
+                    try:
+                        async with asyncio.timeout(120):
+                            async with client.stream("POST", f"{config['base']}/{endpoint}", json=body, headers={"Authorization": f"Bearer {config['key']}"}) as response:
+                                if not response.is_success:
+                                    raise ValueError(f"模型服务请求失败 ({response.status_code})。请检查 API Key、模型名和接口地址。")
+                                streaming = on_event and "text/event-stream" in response.headers.get("content-type", "")
+                                if streaming:
+                                    result = await consume_provider_stream(
+                                        response, responses_api, lambda d: emit({"type": "delta", "delta": d}) if publish else None,
+                                        capture_reasoning=deepseek,
+                                    )
+                                else:
+                                    await response.aread()
+                                    result = response.json()
+                    except (httpx.HTTPError, TimeoutError) as e:
+                        raise ValueError("无法连接模型服务或请求超时。请检查 LLM_BASE_URL 和网络。") from e
+                    span.set_attribute("repopilot.round", round_index + 1)
+                    usage = result.get("usage") or {}
+                    telemetry.record_tokens(usage)
+                    if result.get("status") == "incomplete":
+                        raise ValueError("模型推理或输出达到预算上限，请降低思考强度或缩小问题范围。")
+                    if result.get("error") or result.get("status") == "failed":
+                        raise ValueError("模型响应失败，请重试或更换模型。")
+                return [result, bool(streaming)]
+
+            result, streaming = await step(f"model:{round_index}", request_round)
+            tally_usage(result.get("usage") or {})
             if responses_api:
                 output = result.get("output", [])
                 response_input.extend(output)  # Includes reasoning.encrypted_content and call IDs.
@@ -304,71 +342,77 @@ async def ask_agent(*, repo, files, chunks, question, history=None, config=None,
             messages.append(tool_message)
             shown = list(sources)  # Only evidence already sent to the model.
             for call in calls:
+                if checkpoint:
+                    await checkpoint()
                 tool_calls += 1
-                try:
-                    args = json.loads(call["function"].get("arguments") or "{}")
-                    if not isinstance(args, dict):
-                        raise ValueError("Invalid arguments")
-                    name = call["function"]["name"]
-                    if inquiry:
-                        if name not in {t["function"]["name"] for t in available}:
-                            raise ValueError("Tool unavailable at this investigation stage")
-                        with telemetry.operation("agent." + name):
-                            output = await inquiry.run(name,args)
-                        if name == "plan_search" and isinstance(output, list):
-                            for group in output:
-                                if isinstance(group, dict) and isinstance(hits := group.get("hits"), dict):
-                                    remember_hits(hits)
-                        elif name == "search_lines":
-                            remember_hits(output)
-                        elif name == "search_docs_semantic":
-                            remember("文档语义检索", output)
+                async def execute_tool():
+                    try:
+                        args = json.loads(call["function"].get("arguments") or "{}")
+                        if not isinstance(args, dict):
+                            raise ValueError("Invalid arguments")
+                        name = call["function"]["name"]
+                        if inquiry:
+                            if name not in {t["function"]["name"] for t in available}:
+                                raise ValueError("Tool unavailable at this investigation stage")
+                            with telemetry.operation("agent." + name):
+                                output = await inquiry.run(name,args)
+                            if name == "plan_search" and isinstance(output, list):
+                                for group in output:
+                                    if isinstance(group, dict) and isinstance(hits := group.get("hits"), dict):
+                                        remember_hits(hits)
+                            elif name == "search_lines":
+                                remember_hits(output)
+                            elif name == "search_docs_semantic":
+                                remember("文档语义检索", output)
+                            elif name == "read_file":
+                                remember("读取原文", [output])
+                        elif name == "search_code":
+                            query = args.get("query")
+                            if not isinstance(query, str) or len(query) > 2000:
+                                raise ValueError("Invalid query")
+                            kind = args.get("kind", "any")
+                            if kind not in KINDS:
+                                raise ValueError("Invalid preferred file type")
+                            if "source_id" in args or "symbol" in args:
+                                source_id = args.get("source_id")
+                                names = args.get("symbol")
+                                names = [names] if isinstance(names, str) else names
+                                if (not isinstance(source_id, str) or not isinstance(names, list) or not 1 <= len(names) <= 2
+                                        or not all(isinstance(n, str) and len(n) <= 160 and n.isidentifier() for n in names)):
+                                    raise ValueError("Provide source_id and one or two exact callee identifiers together")
+                                anchor = next((s for s in shown if s["id"] == source_id), None)
+                                defs, items, resolved = await asyncio.to_thread(anchored_search, anchor, names, query, kind, shown)
+                                output = [cite(item) for item in items]
+                                remember("同文件函数定义", output[:len(defs)])
+                                remember("BM25 补搜", output[len(defs):])
+                                strategy = "原问题 BM25 补足候选" if resolved else "未定位同文件定义，改用工具查询词补搜"
+                                record("补充检索", f"从 {source_id} 追踪 {', '.join(names)}，新增 {len(defs)} 个定义，{strategy}",
+                                       sourceId=source_id, symbols=names, resolved=resolved, definitionIds=[s["id"] for s in output[:len(defs)]],
+                                       sourceIds=[s["id"] for s in output], query=query)
+                            else:
+                                output = await retrieve(query, "补充检索", kind)
+                        elif name == "list_files":
+                            output = [f["path"] for f in files]
+                            record("查看目录", f"{len(files)} 个已索引文件")
                         elif name == "read_file":
+                            file = next((f for f in files if f["path"] == args.get("path")), None)
+                            if not file:
+                                raise ValueError("File not indexed")
+                            lines = file["content"].split("\n")
+                            start = args.get("start", 1)
+                            start = max(1, min(len(lines), start if type(start) is int else 1))
+                            output = cite(dict(path=file["path"], start=start, end=min(start + 99, len(lines)), text="\n".join(lines[start - 1:start + 99])))
                             remember("读取原文", [output])
-                    elif name == "search_code":
-                        query = args.get("query")
-                        if not isinstance(query, str) or len(query) > 2000:
-                            raise ValueError("Invalid query")
-                        kind = args.get("kind", "any")
-                        if kind not in KINDS:
-                            raise ValueError("Invalid preferred file type")
-                        if "source_id" in args or "symbol" in args:
-                            source_id = args.get("source_id")
-                            names = args.get("symbol")
-                            names = [names] if isinstance(names, str) else names
-                            if (not isinstance(source_id, str) or not isinstance(names, list) or not 1 <= len(names) <= 2
-                                    or not all(isinstance(n, str) and len(n) <= 160 and n.isidentifier() for n in names)):
-                                raise ValueError("Provide source_id and one or two exact callee identifiers together")
-                            anchor = next((s for s in shown if s["id"] == source_id), None)
-                            defs, items, resolved = await asyncio.to_thread(anchored_search, anchor, names, query, kind, shown)
-                            output = [cite(item) for item in items]
-                            remember("同文件函数定义", output[:len(defs)])
-                            remember("BM25 补搜", output[len(defs):])
-                            strategy = "原问题 BM25 补足候选" if resolved else "未定位同文件定义，改用工具查询词补搜"
-                            record("补充检索", f"从 {source_id} 追踪 {', '.join(names)}，新增 {len(defs)} 个定义，{strategy}",
-                                   sourceId=source_id, symbols=names, resolved=resolved, definitionIds=[s["id"] for s in output[:len(defs)]],
-                                   sourceIds=[s["id"] for s in output], query=query)
+                            record("阅读文件", f"{file['path']}:{start}", sourceIds=[output["id"]])
                         else:
-                            output = await retrieve(query, "补充检索", kind)
-                    elif name == "list_files":
-                        output = [f["path"] for f in files]
-                        record("查看目录", f"{len(files)} 个已索引文件")
-                    elif name == "read_file":
-                        file = next((f for f in files if f["path"] == args.get("path")), None)
-                        if not file:
-                            raise ValueError("File not indexed")
-                        lines = file["content"].split("\n")
-                        start = args.get("start", 1)
-                        start = max(1, min(len(lines), start if type(start) is int else 1))
-                        output = cite(dict(path=file["path"], start=start, end=min(start + 99, len(lines)), text="\n".join(lines[start - 1:start + 99])))
-                        remember("读取原文", [output])
-                        record("阅读文件", f"{file['path']}:{start}", sourceIds=[output["id"]])
-                    else:
-                        raise ValueError("Unknown tool")
-                except (ValueError, KeyError, TypeError) as e:
-                    if inquiry:
-                        record("工具参数需修正", str(e))
-                    output = {"error": str(e)}
+                            raise ValueError("Unknown tool")
+                    except (ValueError, KeyError, TypeError) as e:
+                        if inquiry:
+                            record("工具参数需修正", str(e))
+                        output = {"error": str(e)}
+                    return output
+
+                output = await step(f"tool:{round_index}:{call['id']}", execute_tool, capture=True)
                 encoded = json.dumps(output, ensure_ascii=False)
                 messages.append({"role": "tool", "tool_call_id": call["id"], "content": encoded})
                 if responses_api:

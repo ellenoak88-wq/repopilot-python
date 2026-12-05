@@ -1,0 +1,266 @@
+"""Durable lifecycle, event replay and fenced writes for background chat."""
+import json
+import os
+import time
+
+ACTIVE = ("queued", "running", "pausing", "paused")
+ACTIVE_SQL = "('queued','running','pausing','paused')"
+LEASE_SECONDS = 20
+DISPATCH_SECONDS = 5
+DELIVERY_SECONDS = 60
+
+
+class RunConflict(ValueError):
+    """The requested transition conflicts with the stored session or run."""
+
+
+class RunCapacity(Exception):
+    """The single API instance has admitted its configured number of chat requests."""
+
+
+class RunUnavailable(Exception):
+    """An execution which paused, stopped, or lost its lease."""
+
+
+def dumps(value):
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+
+class ChatRuns:
+    """Persist detached chat ownership, checkpoints and ordered events in the application database."""
+    def __init__(self, store, *, initialize=True):
+        self.store, self.db = store, store.db
+        self.limit = int(os.getenv("CHAT_MAX_CONCURRENT", "20"))
+        if not 1 <= self.limit <= 20:
+            raise ValueError("CHAT_MAX_CONCURRENT must be between 1 and 20")
+        self.lock = " FOR UPDATE" if store.postgres else ""
+        if not initialize:
+            return
+        with self.db:
+            if store.postgres:
+                self.db.execute("SELECT pg_advisory_xact_lock(629827143)")
+            self.db.executescript(f"""
+                CREATE TABLE IF NOT EXISTS chat_runs (
+                    id TEXT PRIMARY KEY, repo TEXT NOT NULL,
+                    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+                    request TEXT NOT NULL, state TEXT NOT NULL, epoch BIGINT NOT NULL DEFAULT 0,
+                    lease_until DOUBLE PRECISION NOT NULL DEFAULT 0,
+                    dispatch_after DOUBLE PRECISION NOT NULL DEFAULT 0,
+                    updated_at DOUBLE PRECISION NOT NULL, seq BIGINT NOT NULL DEFAULT 0
+                );
+                CREATE UNIQUE INDEX IF NOT EXISTS chat_runs_active_session
+                    ON chat_runs(session_id) WHERE state IN {ACTIVE_SQL};
+                CREATE INDEX IF NOT EXISTS chat_runs_dispatch ON chat_runs(state,dispatch_after);
+                CREATE TABLE IF NOT EXISTS chat_run_steps (
+                    run_id TEXT NOT NULL REFERENCES chat_runs(id) ON DELETE CASCADE,
+                    position INTEGER NOT NULL, name TEXT NOT NULL, result TEXT NOT NULL,
+                    PRIMARY KEY(run_id,position)
+                );
+                CREATE TABLE IF NOT EXISTS chat_run_events (
+                    run_id TEXT NOT NULL REFERENCES chat_runs(id) ON DELETE CASCADE,
+                    seq BIGINT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(run_id,seq)
+                );
+                CREATE UNIQUE INDEX IF NOT EXISTS chats_run_id ON chats({store.field('payload', 'runId')})
+                    WHERE {store.field('payload', 'runId')} IS NOT NULL;
+            """)
+
+    def clock(self):
+        if self.store.postgres:
+            return float(self.db.execute("SELECT EXTRACT(EPOCH FROM clock_timestamp())").fetchone()[0])
+        return time.time()
+
+    def row(self, run_id, *, locked=False):
+        return self.store._one("SELECT * FROM chat_runs WHERE id=?" + (self.lock if locked else ""), (run_id,))
+
+    @staticmethod
+    def view(row):
+        request = json.loads(row["request"])
+        return {"id": row["id"], "repo": row["repo"], "sessionId": row["session_id"], "state": row["state"],
+                **{key: request[key] for key in ("question", "repoSha", "indexVersion", "model", "effort")}}
+
+    def active(self, repo, session=None, *, ignore_case=False):
+        """Find an unfinished run; GitHub import requests may use different repository casing."""
+        predicate = "lower(repo)=lower(?)" if ignore_case else "repo=?"
+        sql = f"SELECT * FROM chat_runs WHERE {predicate} AND state IN {ACTIVE_SQL}"
+        return self.store._one(sql + (" AND session_id=?" if session else ""),
+                               (repo, session) if session else (repo,))
+
+    def require_capacity(self, foreground=0):
+        """Count admitted queued/running/pausing jobs plus foreground streams; paused jobs keep only their session."""
+        count = self.db.execute("SELECT count(*) FROM chat_runs WHERE state IN ('queued','running','pausing')").fetchone()[0]
+        if count + foreground >= self.limit:
+            raise RunCapacity(f"问答已达到 {self.limit} 路并发上限，请稍后重试。")
+
+    def _admission_lock(self):
+        """Serialize durable starts and resumes across PostgreSQL connections inside their transaction."""
+        if self.store.postgres:
+            self.db.execute("SELECT pg_advisory_xact_lock(629827144)")
+
+    def start(self, run_id, repo, session, request, *, foreground=0):
+        """Admit a detached request atomically. An identical retry keeps its ID even at capacity."""
+        with self.db:
+            self._admission_lock()
+            if not self.db.execute("SELECT id FROM sessions WHERE id=? AND repo=?" + self.lock, (session, repo)).fetchone():
+                raise RunConflict("会话已删除。")
+            if row := self.row(run_id):
+                old = json.loads(row["request"])
+                keys = ("question", "model", "effort", "mode")
+                if (row["repo"], row["session_id"]) != (repo, session) or any(old[k] != request[k] for k in keys):
+                    raise RunConflict("问答任务编号已被其他请求使用。")
+                return self.view(row)
+            if self.active(repo, session):
+                raise RunConflict("此会话已有问答任务，请继续或停止该任务。")
+            self.require_capacity(foreground)
+            self.db.execute("INSERT INTO chat_runs(id,repo,session_id,request,state,updated_at) VALUES (?,?,?,?,'queued',?)",
+                            (run_id, repo, session, dumps(request), self.clock()))
+            return self.view(self.row(run_id))
+
+    def _append(self, row, events):
+        if not events:
+            return
+        seq = row["seq"]
+        self.db.executemany("INSERT INTO chat_run_events VALUES (?,?,?)",
+                            [(row["id"], seq + i, dumps(event)) for i, event in enumerate(events, 1)])
+        self.db.execute("UPDATE chat_runs SET seq=?, updated_at=? WHERE id=?",
+                        (seq + len(events), self.clock(), row["id"]))
+
+    def _transition(self, row, state, *, lease=0):
+        self.db.execute("UPDATE chat_runs SET state=?,lease_until=?,dispatch_after=?,updated_at=? WHERE id=?",
+                        (state, lease, 0, self.clock(), row["id"]))
+        self._append(row, [{"type": "run-state", "state": state}])
+
+    def control(self, run_id, action, *, version=None, foreground=0):
+        """Pause, resume or cancel one run. Resuming a paused job needs a free slot."""
+        with self.db:
+            if action == "resume":
+                self._admission_lock()
+            row = self.row(run_id, locked=True)
+            if not row:
+                raise RunConflict("问答任务已删除。")
+            state = row["state"]
+            if action == "pause" and state in {"queued", "running"}:
+                self._transition(row, "paused" if state == "queued" else "pausing", lease=row["lease_until"])
+            elif action == "resume" and state == "paused":
+                if version != json.loads(row["request"])["indexVersion"]:
+                    raise RunConflict("源码版本已变化，请停止原任务后重新提问。")
+                self.require_capacity(foreground)
+                self._transition(row, "queued")
+            elif action == "stop" and state in ACTIVE:
+                self._transition(row, "cancelled")
+            elif (action == "pause" and state in {"paused", "pausing"}
+                  or action == "resume" and state in {"queued", "running"}
+                  or action == "stop" and state == "cancelled"):
+                pass
+            else:
+                raise RunConflict("任务当前状态不支持此操作。")
+            return self.view(self.row(run_id))
+
+    def dispatchable(self, limit=8):
+        """Reserve a short delivery window. A later sweep retries failed or lost sends."""
+        with self.db:
+            now = self.clock()
+            rows = self.db.execute("""
+                SELECT id FROM chat_runs WHERE dispatch_after<=?
+                AND (state='queued' OR (state IN ('running','pausing') AND lease_until<=?))
+                ORDER BY updated_at LIMIT ?""" + (self.lock + " SKIP LOCKED" if self.lock else ""),
+                (now, now, limit)).fetchall()
+            retry_after = now + DISPATCH_SECONDS
+            ids = [run_id for run_id, in rows]
+            if ids:
+                self.db.executemany("UPDATE chat_runs SET dispatch_after=? WHERE id=?",
+                                    [(retry_after, run_id) for run_id in ids])
+            return [(run_id, retry_after) for run_id in ids]
+
+    def delivered(self, run_id, reservation):
+        # Let a successfully enqueued task wait behind work without publishing it every sweep.
+        # Claiming or controlling the run invalidates the reservation.
+        self.db.execute("UPDATE chat_runs SET dispatch_after=? WHERE id=? AND dispatch_after=?",
+                        (self.clock() + DELIVERY_SECONDS, run_id, reservation))
+
+    def claim(self, run_id):
+        """Acquire a fresh epoch for a runnable job or return None for an active lease or an ineligible state."""
+        with self.db:
+            row = self.row(run_id, locked=True)
+            now = self.clock()
+            if not row or row["state"] not in {"queued", "running", "pausing"} or row["lease_until"] > now:
+                return None
+            if row["state"] == "pausing":
+                self._transition(row, "paused")
+                return None
+            epoch = row["epoch"] + 1
+            self.db.execute("UPDATE chat_runs SET epoch=? WHERE id=?", (epoch, run_id))
+            self._transition(row, "running", lease=now + LEASE_SECONDS)
+            return epoch, json.loads(row["request"])
+
+    def _owned(self, run_id, epoch):
+        row = self.row(run_id, locked=True)
+        if (not row or row["epoch"] != epoch or row["state"] not in {"running", "pausing"}
+                or row["lease_until"] <= self.clock()):
+            raise RunUnavailable
+        return row
+
+    def heartbeat(self, run_id, epoch):
+        with self.db:
+            self._owned(run_id, epoch)
+            self.db.execute("UPDATE chat_runs SET lease_until=? WHERE id=?", (self.clock() + LEASE_SECONDS, run_id))
+
+    def boundary(self, run_id, epoch):
+        with self.db:
+            row = self._owned(run_id, epoch)
+            if row["state"] == "running":
+                return
+            self._transition(row, "paused")
+        raise RunUnavailable
+
+    def steps(self, run_id):
+        return [(name, json.loads(result)) for name, result in self.db.execute(
+            "SELECT name,result FROM chat_run_steps WHERE run_id=? ORDER BY position", (run_id,)).fetchall()]
+
+    def checkpoint(self, run_id, epoch, position, name, result, events):
+        """Persist a step and its events together, rejecting expired or superseded workers."""
+        with self.db:
+            row = self._owned(run_id, epoch)
+            self.db.execute("INSERT INTO chat_run_steps VALUES (?,?,?,?)", (run_id, position, name, dumps(result)))
+            self._append(row, events)
+
+    def complete(self, run_id, epoch, payload, events):
+        """Commit the turn with its terminal event, or return None if a pause won the race."""
+        with self.db:
+            row = self._owned(run_id, epoch)
+            if row["state"] == "pausing":
+                self._transition(row, "paused")
+                return None
+            run = self.view(row)
+            repo = self.db.execute("SELECT metadata FROM repositories WHERE id=?" +
+                                   (" FOR SHARE" if self.lock else ""), (run["repo"],)).fetchone()
+            if not repo or json.loads(repo[0])["indexVersion"] != run["indexVersion"]:
+                raise ValueError("源码版本已变化，请重新提问。")
+            saved = self.store.add_chat(run["repo"], {**payload, "runId": run_id}, run["sessionId"], in_transaction=True)
+            self.db.execute("UPDATE chat_runs SET state='done',lease_until=0 WHERE id=?", (run_id,))
+            self._append(row, [*events, {"type": "done", "result": saved}])
+            self.db.execute("DELETE FROM chat_run_steps WHERE run_id=?", (run_id,))
+            return saved
+
+    def fail(self, run_id, epoch, message):
+        with self.db:
+            row = self._owned(run_id, epoch)
+            self.db.execute("UPDATE chat_runs SET state='failed',lease_until=0 WHERE id=?", (run_id,))
+            self._append(row, [{"type": "error", "error": message}])
+            self.db.execute("DELETE FROM chat_run_steps WHERE run_id=?", (run_id,))
+
+    def events(self, run_id, after, limit=100):
+        return [{"seq": seq, **json.loads(payload)} for seq, payload in self.db.execute(
+            "SELECT seq,payload FROM chat_run_events WHERE run_id=? AND seq>? ORDER BY seq LIMIT ?",
+            (run_id, after, limit)).fetchall()]
+
+    def prune(self, max_age=86400):
+        with self.db:
+            cutoff = self.clock() - max_age
+            ids = [run_id for run_id, in self.db.execute(
+                f"SELECT id FROM chat_runs WHERE state NOT IN {ACTIVE_SQL} AND seq>0 AND updated_at<?", (cutoff,)).fetchall()]
+            if ids:
+                for table in ("chat_run_steps", "chat_run_events"):
+                    self.db.executemany(f"DELETE FROM {table} WHERE run_id=?", [(run_id,) for run_id in ids])
+                self.db.executemany("UPDATE chat_runs SET seq=0 WHERE id=?", [(run_id,) for run_id in ids])
+                # Keep the original run identity for duplicate start requests.
+

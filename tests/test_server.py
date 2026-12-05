@@ -1,5 +1,6 @@
 import asyncio
 import json
+import uuid
 
 import httpx
 import pytest
@@ -245,3 +246,135 @@ async def test_disconnect_cancels_agent_keeps_old_answer_and_unlocks(store, stre
     assert store.history(REPO, sid)[0]["answer"] == "原回答"
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=BASE) as c:
         assert (await c.post("/api/sessions/create", json={"repo": REPO, "title": "解锁"})).status_code == 201
+
+
+async def test_background_chat_replays_after_disconnect_and_resumes_same_run(store):
+    entered, finish_search, resumed = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    calls = []
+
+    async def agent(*, on_event, progress, **kwargs):
+        async def search():
+            calls.append("search")
+            on_event({"type": "step", "label": "查代码", "detail": "已找到入口"})
+            entered.set()
+            await finish_search.wait()
+            return "入口"
+
+        async def read():
+            calls.append("read")
+            resumed.set()
+            return "已核对原文"
+
+        await progress.step("search", search)
+        answer, _ = await progress.step("read", read)
+        return {"answer": answer, "sources": [], "trace": []}
+
+    app = create_app(store=store, agent=agent, port=3211)
+    sid = store.default_session(REPO)["id"]
+    payload = {"repo": REPO, "sessionId": sid, "runId": str(uuid.uuid4()), "question": "如何启动？"}
+    params = {"repo": REPO, "session": sid, "run": payload["runId"]}
+
+    async with app.router.lifespan_context(app), httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url=BASE) as client:
+        started = await client.post("/api/chat/runs", json=payload)
+        assert started.status_code == 202
+        await asyncio.wait_for(entered.wait(), 2)
+
+        # Break one live SSE subscription without giving it ownership of the Agent task.
+        request = asyncio.Queue()
+        request.put_nowait({"type": "http.request", "body": b"", "more_body": False})
+        received = []
+
+        async def send(message):
+            if message.get("body", b"").startswith(b"data: "):
+                received.append(json.loads(message["body"][6:]))
+                request.put_nowait({"type": "http.disconnect"})
+
+        scope = {"type": "http", "asgi": {"version": "3.0", "spec_version": "2.4"}, "method": "GET",
+                 "scheme": "http", "path": "/api/chat/run/events", "query_string": str(httpx.QueryParams(params)).encode(),
+                 "headers": [(b"host", b"127.0.0.1:3211")], "server": ("127.0.0.1", 3211), "root_path": ""}
+        await asyncio.wait_for(app(scope, request.get, send), 2)
+        assert [event["seq"] for event in received] == [1]
+        assert (await client.get("/api/chat/run", params=params)).json()["run"]["state"] == "running"
+
+        command = "/api/chat/run/action"
+        assert (await client.post(command, json={**payload, "action": "pause"})).json()["state"] == "pausing"
+        finish_search.set()
+        async with asyncio.timeout(2):
+            while (await client.get("/api/chat/run", params=params)).json()["run"]["state"] != "paused":
+                await asyncio.sleep(.01)
+        assert calls == ["search"]
+        assert not store.history(REPO, sid)
+        opened = await client.get("/api/repo", params={"id": REPO, "session": sid})
+        assert opened.json()["chatRun"]["id"] == payload["runId"]
+
+        assert (await client.post(command, json={**payload, "action": "resume"})).status_code == 200
+        await asyncio.wait_for(resumed.wait(), 2)
+        replay = await asyncio.wait_for(client.get("/api/chat/run/events", params={**params, "after": 1}), 2)
+        events = [json.loads(frame[6:]) for frame in replay.text.split("\n\n") if frame.startswith("data: ")]
+        assert [event["seq"] for event in events] == list(range(2, len(events) + 2))
+        assert events[-1]["type"] == "done"
+        assert events[-1]["result"]["runId"] == payload["runId"]
+        assert calls == ["search", "read"]
+        assert (await client.post("/api/chat/runs", json=payload)).json()["state"] == "done"
+        assert len(store.history(REPO, sid)) == 1
+        assert (await client.get("/api/chat/run/events", params={**params, "session": "other"})).status_code == 404
+
+
+async def test_second_web_instance_resumes_after_first_web_shuts_down(tmp_path, monkeypatch):
+    from repopilot.chat_runs import ChatRuns, RunUnavailable
+
+    filename = tmp_path / "shared.db"
+    first, second = Store(filename), Store(filename)
+    first.save_repository(DEMO["meta"], DEMO["files"])
+    session = first.default_session(REPO)["id"]
+    payload = {"repo": REPO, "sessionId": session, "runId": str(uuid.uuid4()), "question": "跨实例"}
+    params = {"repo": REPO, "session": session, "run": payload["runId"]}
+    searched, finish = asyncio.Event(), asyncio.Event()
+    calls = []
+
+    def worker(label):
+        async def agent(*, on_event, progress, **kwargs):
+            async def search():
+                calls.append(("search", label))
+                on_event({"type": "step", "label": "搜索", "detail": "已找到入口"})
+                searched.set()
+                await finish.wait()
+                return "保存的入口"
+
+            async def read():
+                calls.append(("read", label))
+                return "跨实例完成"
+
+            await progress.step("search", search)
+            answer, _ = await progress.step("read", read)
+            return {"answer": answer, "sources": [], "trace": []}
+        return agent
+
+    app_a = create_app(store=first, agent=worker("A"), port=3211)
+    app_b = create_app(store=second, agent=worker("B"), port=3211)
+    runs = ChatRuns(second)
+    action = "/api/chat/run/action"
+    try:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app_a), base_url=BASE) as a, httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app_b), base_url=BASE) as b:
+            async with app_a.router.lifespan_context(app_a):
+                assert (await a.post("/api/chat/runs", json=payload)).status_code == 202
+                await asyncio.wait_for(searched.wait(), 3)
+                assert (await b.post(action, json={**payload, "action": "pause"})).json()["state"] == "pausing"
+                finish.set()
+                async with asyncio.timeout(3):
+                    while (await b.get("/api/chat/run", params=params)).json()["run"]["state"] != "paused":
+                        await asyncio.sleep(.01)
+            assert calls == [("search", "A")]
+            async with app_b.router.lifespan_context(app_b):
+                assert (await b.post(action, json={**payload, "action": "resume"})).json()["state"] == "queued"
+                replay = await asyncio.wait_for(b.get("/api/chat/run/events", params=params), 4)
+                assert "跨实例完成" in replay.text
+                assert (await b.post("/api/chat/runs", json=payload)).json()["state"] == "done"
+            assert calls == [("search", "A"), ("read", "B")]
+            assert len(second.history(REPO, session)) == 1
+            assert runs.claim(payload["runId"]) is None
+    finally:
+        first.close()
+        second.close()

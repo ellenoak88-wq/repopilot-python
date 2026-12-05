@@ -26,7 +26,7 @@ from .release import app_release
 current: ContextVar[Optional["Signals"]] = ContextVar("repopilot_telemetry", default=None)
 propagator = TraceContextTextMapPropagator()
 ROUTES = frozenset(("/api/repos", "/api/repo", "/api/import", "/api/repo/sync", "/api/chat",
-    "/api/chat/stream", "/api/checklist/generate", "/api/feedback", "/admin/api/feedback"))
+    "/api/chat/stream", "/api/chat/runs", "/api/checklist/generate", "/api/feedback", "/admin/api/feedback"))
 
 
 class Signals:
@@ -135,6 +135,17 @@ def record_citations(count):
     signals = current.get()
     if signals:
         signals.evidence.record(count)
+
+
+@contextmanager
+def chat_run(signals, carrier):
+    token = current.set(signals) if signals is not None else None
+    try:
+        with operation("chat.run", kind=SpanKind.CONSUMER, parent=propagator.extract(carrier)):
+            yield
+    finally:
+        if token is not None:
+            current.reset(token)
 
 
 class RequestSpans:

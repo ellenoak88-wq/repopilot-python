@@ -49,6 +49,44 @@ services:
       interval: 60s
       timeout: 12s
       retries: 3
+  chat-worker:
+    image: repopilot-python:local
+    restart: unless-stopped
+    init: true
+    command: ["celery", "-A", "repopilot.scheduled:app", "worker", "-Q", "chat", "--pool=threads", "--loglevel=INFO", "--concurrency=${CHAT_MAX_CONCURRENT:-20}"]
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      CELERY_BROKER_URL: redis://celery-redis:6379/0
+      OPENAI_API_KEY: "${OPENAI_API_KEY:-}"
+      LLM_BASE_URL: "${LLM_BASE_URL:-https://api.openai.com/v1}"
+      LLM_MODEL: "${LLM_MODEL:-}"
+      DEEPSEEK_API_KEY: "${DEEPSEEK_API_KEY:-}"
+      SESSION_REDIS_URL: "${SESSION_REDIS_URL-redis://redis:6379/0}"
+      PGHOST: db
+      PGUSER: repopilot
+      PGDATABASE: repopilot
+      PGPASSWORD: "${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}"
+      DATABASE_URL: ""
+      DATA_DIR: /app/data
+      EMBEDDING_CACHE_DIR: /app/data/models
+      HTTP_PROXY: "${DOCKER_HTTP_PROXY:-}"
+      HTTPS_PROXY: "${DOCKER_HTTPS_PROXY:-}"
+      ALL_PROXY: ""
+      NO_PROXY: "localhost,127.0.0.1,::1,host.docker.internal,redis,celery-redis,db"
+    volumes:
+      - "${REPOPILOT_DATA_DIR:-./data}:/app/data"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      celery-redis: {condition: service_healthy}
+      app: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD-SHELL", "celery -A repopilot.scheduled:app inspect ping -d celery@$$HOSTNAME --timeout=5 | grep -q pong"]
+      interval: 60s
+      timeout: 12s
+      retries: 3
   beat:
     image: repopilot-python:local
     restart: unless-stopped
@@ -99,6 +137,8 @@ services:
       HOST: 0.0.0.0
       PORT: "3211"
       PUBLIC_PORT: "${REPOPILOT_PORT:-3211}"
+      CHAT_MAX_CONCURRENT: "${CHAT_MAX_CONCURRENT:-20}"
+      CELERY_BROKER_URL: redis://celery-redis:6379/0
       SESSION_REDIS_URL: "${SESSION_REDIS_URL-redis://redis:6379/0}"
       DISCOVERY_REDIS_URL: "${DISCOVERY_REDIS_URL-redis://redis:6379/0}"
       PGHOST: db

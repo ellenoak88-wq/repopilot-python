@@ -14,7 +14,7 @@ import { readSSE } from './sse.js';
 import { renderAnswer as renderMarkdownAnswer } from './render.js';
 const $ = id => document.getElementById(id);
 let currentSession = null;
-let chatController = null; let repoOpenVersion=0;
+let chatView = null; let runActionPending = false; let repoOpenVersion=0;
 let importing = false;
 const pendingChecklistChoices = new Set();
 const firstChecklistVisits = new Set();
@@ -28,8 +28,8 @@ const sessionSync = createSessionSync(applyChatUpdates, async session => {
 });
 window.addEventListener('pagehide', () => sessionSync.pause());
 window.addEventListener('offline', () => sessionSync.pause());
-window.addEventListener('online', () => { if (!chatController) sessionSync.resume(); });
-window.addEventListener('pageshow', () => { if (!chatController) sessionSync.resume(); });
+window.addEventListener('online', () => { if (!chatView) sessionSync.resume(); });
+window.addEventListener('pageshow', () => { if (!chatView) sessionSync.resume(); });
 const openFile = createReader(message => toast(message));
 const explorer = createExplorer(openFile);
 const checklist = createChecklist(openFile);
@@ -64,9 +64,7 @@ function setBusy(value) {
     if (node.closest('.code-reader, #sources, .repository-browser, #checklist-panel, #discover, #evaluation-panel, #document-index, .sections-dialog, #repo-list, .sidebar-menu') || node.matches('.citation, .file-item')) continue;
     node.disabled = value;
   }
-  $('send-button').classList.toggle('hidden', !!chatController);
-  $('stop-button').disabled = !chatController;
-  $('stop-button').classList.toggle('hidden', !chatController);
+  updateRunControls();
   syncImportControls();
   if (!value) updateEfforts(false);
 }
@@ -254,7 +252,8 @@ async function openRepo(id, sessionId) {
   if (busy) return;
   const opening=++repoOpenVersion;
   const result = await api(`/api/repo?id=${encodeURIComponent(id)}${sessionId ? `&session=${encodeURIComponent(sessionId)}` : ''}`);
-  if(opening!==repoOpenVersion || chatController)return;
+  if(opening!==repoOpenVersion)return;
+  detachChat();
   const entering = active?.id !== id || !$('welcome').classList.contains('hidden');
   active = result.repo; files = result.files; history = result.history; currentSession=result.session;
   renderUpdateNote(result.updateNote);
@@ -278,6 +277,7 @@ async function openRepo(id, sessionId) {
   if (!history.length) { const empty = el('div', 'empty-chat'); empty.append(el('b', '', '从好奇，到理解。'), document.createTextNode('描述你想了解的代码。')); $('messages').append(empty); }
   history.forEach(addMessage); renderSources(history.at(-1));
   sessionSync.open(active.id, currentSession.id, currentSession.history_revision, history.at(-1)?.id ?? 0);
+  watchChat(result.chatRun);
   await refreshRepos();
   if (opening !== repoOpenVersion) return;
   syncImportControls();
@@ -312,6 +312,10 @@ async function sessionAction(action,repo,session) {
   }catch(error){toast(error.message);}finally{setBusy(false);sidebarUI.focusSessionMenu(session.id);}
 }
 function showView(view) {
+  if (view === 'welcome') {
+    detachChat();
+    sessionSync.close();
+  }
   ['welcome', 'project'].forEach(id => $(id).classList.toggle('hidden', id !== view));
   $('new-repo').classList.toggle('active', view === 'welcome');
   if (view === 'welcome') { documentIndex.close(); discovery.show(); }
@@ -391,55 +395,176 @@ async function importRepository(url, reuseExisting = false, sync = false) {
     }
   } catch (e) { toast(e.message); } finally { importing = false; syncImportControls(); $('progress-panel').classList.add('hidden'); }
 }
+const runLabels = {
+  queued: '正在等待后台执行…', running: '正在后台生成…', pausing: '正在等待当前步骤完成…', paused: '已暂停，可继续生成',
+  committing: '正在保存回答…', cancelling: '正在停止…', cancelled: '已停止 · 未保存', failed: '生成失败',
+};
+
+function updateRunControls() {
+  const state = chatView?.run.state;
+  $('send-button').classList.toggle('hidden', !!state);
+  $('pause-button').classList.toggle('hidden', !['queued', 'running', 'paused'].includes(state));
+  $('pause-button').textContent = state === 'paused' ? '继续' : '暂停';
+  $('pause-button').disabled = busy || runActionPending;
+  $('stop-button').classList.toggle('hidden', !['queued', 'running', 'pausing', 'paused', 'cancelling'].includes(state));
+  $('stop-button').disabled = busy || runActionPending || state === 'cancelling';
+}
+
+function rememberChat(repo, sessionId) {
+  try {
+    if (repo) sessionStorage.setItem('repopilot-active-chat', JSON.stringify({repo, sessionId}));
+    else sessionStorage.removeItem('repopilot-active-chat');
+  } catch { /* Storage may be disabled. The conversation can still be reopened. */ }
+}
+
+function detachChat() {
+  chatView?.controller.abort();
+  chatView = null;
+  rememberChat();
+  updateRunControls();
+}
+
+function watchChat(run) {
+  detachChat();
+  if (!run) return;
+  const item = {...run, answer: '', sources: [], trace: [], mode: 'agent'};
+  $('messages').querySelector('.empty-chat')?.remove();
+  const view = addMessage(item);
+  const status = el('small', 'muted', runLabels[run.state]);
+  status.setAttribute('role', 'status');
+  view.label.append(status);
+  if (!item.answer) view.content.textContent = runLabels[run.state];
+  const controller = new AbortController();
+  const watch = {run, controller};
+  chatView = watch;
+  rememberChat(run.repo, run.sessionId);
+  sessionSync.pause();
+  updateRunControls();
+  $('messages').scrollTop = $('messages').scrollHeight;
+
+  function state(value) {
+    run.state = value;
+    status.textContent = runLabels[value] || '';
+    if (!item.answer) view.content.textContent = runLabels[value] || '正在处理…';
+    updateRunControls();
+  }
+
+  function finish(result, label) {
+    detachChat();
+    if (result) applyChatUpdates([result]);
+    else status.textContent = label;
+    sessionSync.resume();
+  }
+
+  async function follow() {
+    let after = 0;
+    let retryDelay = 500;
+    while (!controller.signal.aborted) {
+      try {
+        const params = new URLSearchParams({repo: run.repo, session: run.sessionId, run: run.id, after});
+        const response = await fetch('/api/chat/run/events?' + params, {signal: controller.signal});
+        if (chatView !== watch) return;
+        if (response.status === 404) {
+          if (!item.answer) view.content.textContent = '此任务的实时记录已不可用。';
+          finish(null, '请查看会话中已保存的回答，或重新提问。');
+          return;
+        }
+        if (!response.ok || !response.body) throw Error('暂时无法订阅问答任务。');
+        status.textContent = runLabels[run.state];
+        for await (const message of readSSE(response.body)) {
+          if (chatView !== watch) return;
+          const event = JSON.parse(message.data);
+          after = event.seq;
+          retryDelay = 500;
+          if (event.type === 'run-state') {
+            state(event.state);
+            if (event.state === 'cancelled') {
+              finish(null, runLabels.cancelled);
+              return;
+            }
+          }
+          if (event.type === 'answer-reset') {
+            item.answer = '';
+            view.content.textContent = runLabels[run.state];
+          }
+          if (event.type === 'delta') {
+            item.answer += event.delta;
+            renderAnswer(view.content, item);
+          }
+          if (event.type === 'source') {
+            item.sources.push(event.source);
+            renderSources(item);
+          }
+          if (event.type === 'step') {
+            item.trace.push(event);
+            view.steps.append(el('li', '', event.label + ' — ' + event.detail));
+            view.trace.querySelector('summary').textContent = event.label + ' · ' + item.trace.length + ' 个执行步骤';
+          }
+          if (event.type === 'done') {
+            finish(event.result);
+            return;
+          }
+          if (event.type === 'error') {
+            if (!item.answer) view.content.textContent = '未能完成回答。';
+            finish(null, runLabels.failed);
+            toast(event.error);
+            return;
+          }
+        }
+      } catch (error) {
+        if (controller.signal.aborted) return;
+      }
+      status.textContent = '连接中断，正在重连…';
+      await new Promise(resolve => setTimeout(resolve, retryDelay));
+      retryDelay = Math.min(retryDelay * 2, 5000);
+    }
+  }
+  follow();
+}
+
 async function submitQuestion(question) {
-  if (!active || busy || !question.trim()) return;
+  if (!active || busy || chatView || !question.trim()) return;
   if (!modelConfigured) { toast('请先配置模型 API Key，再发送问题。'); return; }
   if (!/^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,127}$/.test(selectedModel())) { toast('请选择模型或输入有效的模型 ID。'); return; }
   ++repoOpenVersion;
-  sessionSync.pause();
-  chatController = new AbortController();
-  setBusy(true); $('send-button').textContent = '生成中…'; $('toast').classList.add('hidden');
-  $('messages').querySelector('.empty-chat')?.remove();
-  const item = { question, repoSha:active.sha, indexVersion:active.indexVersion, answer: '', sources: [], trace: [], mode: 'agent', model: selectedModel(), effort: $('effort-choice').value };
-  const view = addMessage(item);
-  view.content.textContent = '正在检索代码…';
-  let completed = false; let frame;
-  const paint = () => { frame = null; renderAnswer(view.content, item); $('messages').scrollTop = $('messages').scrollHeight; };
+  const repo = active.id;
+  const sessionId = currentSession.id;
+  const runId = crypto.randomUUID();
+  setBusy(true);
   try {
-    const response = await fetch('/api/chat/stream', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ repo: active.id, sessionId:currentSession.id, question, model: item.model, effort: item.effort }), signal: chatController.signal });
-    if (!response.ok) { const error = await response.json(); throw Error(error.error || '请求失败'); }
-    for await (const message of readSSE(response.body)) {
-      const event = JSON.parse(message.data);
-      if (event.type === 'error') throw Error(event.error);
-      if (event.type === 'answer-reset') item.answer = '';
-      if (event.type === 'delta') { item.answer += event.delta; if (!frame) frame = requestAnimationFrame(paint); }
-      if (event.type === 'source') { item.sources.push(event.source); renderSources(item); }
-      if (event.type === 'step') {
-        item.trace.push(event); view.steps.append(el('li', '', `${event.label} — ${event.detail}`));
-        view.trace.querySelector('summary').textContent = `${event.label} · ${item.trace.length} 个执行步骤`;
-        if (!item.answer) view.content.textContent = `${event.label}…`;
-      }
-      if (event.type === 'done') {
-        completed = true; Object.assign(item, event.result);
-        history.push(event.result);
-        cancelAnimationFrame(frame); paint(); renderSources(item); $('question').value = '';
-        view.trace.querySelector('summary').textContent = `${item.trace.length} 个执行步骤 · 已完成`;
-        $('messages').replaceChildren();history.forEach(addMessage);$('messages').scrollTop=$('messages').scrollHeight;
-      }
-    }
-    if (!completed) throw Error('连接提前结束，部分回答未保存。');
+    const run = await api('/api/chat/runs', {
+      repo, sessionId, question, runId, model: selectedModel(), effort: $('effort-choice').value,
+    });
+    $('question').value = '';
+    watchChat(run);
   } catch (error) {
-    cancelAnimationFrame(frame);
-    if (item.answer) paint();
-    else view.content.textContent = chatController.signal.aborted ? '生成已停止。' : '未能完成回答。';
-    view.label.append(el('small', '', chatController.signal.aborted ? '已停止 · 未保存' : '失败 · 未保存'));
-    if (!chatController.signal.aborted) toast(error.message);
+    // The start request may have reached the server before losing its response.
+    const query = '/api/chat/run?' + new URLSearchParams({repo, session: sessionId});
+    const existing = await api(query + '&run=' + runId).catch(() => api(query)).catch(() => null);
+    if (existing?.run) watchChat(existing.run);
+    else toast(error.message);
   } finally {
-    chatController = null; sessionSync.resume(); setBusy(false); $('send-button').textContent = '发送 ↑';
-    refreshSessionList().catch(e=>toast(e.message));
+    setBusy(false);
   }
 }
-$('stop-button').onclick = () => chatController?.abort();
+
+async function controlRun(action) {
+  const watch = chatView;
+  if (!watch || runActionPending) return;
+  runActionPending = true;
+  updateRunControls();
+  try {
+    const {run} = watch;
+    await api('/api/chat/run/action', {repo: run.repo, sessionId: run.sessionId, runId: run.id, action});
+  } catch (error) {
+    if (chatView === watch) toast(error.message);
+  } finally {
+    runActionPending = false;
+    updateRunControls();
+  }
+}
+$('pause-button').onclick = () => controlRun(chatView?.run.state === 'paused' ? 'resume' : 'pause');
+$('stop-button').onclick = () => controlRun('stop');
 
 $('chat-form').onsubmit = e => { e.preventDefault(); submitQuestion($('question').value); };
 $('question').onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); submitQuestion($('question').value); } };
@@ -565,6 +690,9 @@ async function init() {
     updateEfforts(false);
     await refreshRepos();
     if (modelConfigured) await refreshModels(true);
+    let remembered;
+    try { remembered = JSON.parse(sessionStorage.getItem('repopilot-active-chat') || 'null'); } catch {}
+    if (remembered?.repo && remembered?.sessionId) await openRepo(remembered.repo, remembered.sessionId).catch(() => rememberChat());
   } catch (e) { $('model-status').textContent = '连接失败'; toast(e.message); }
 }
 init();

@@ -7,12 +7,13 @@ import uuid
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from collections.abc import AsyncGenerator, Callable
-from typing import Any
 
 from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 
-from .completion import complete, load_index
+from .chat_answers import ChatAnswers
+from .chat_execution import execute_run
+from .chat_runs import ACTIVE, ChatRuns, RunCapacity, RunConflict
 from .agent import ask_agent
 from .release import app_release
 from . import telemetry
@@ -28,14 +29,13 @@ from .discovery import DiscoveryService, DiscoveryUnavailable
 from .embeddings import make_embedder
 from .evaluation import Evaluation
 from .hybrid import HybridRetrieval
-from .gap_retrieval import soft_search
-from .conversation import HISTORY_LIMIT, RECENT_TURNS, compact_turn, continuation_state, followup_search_hint, summarize
+from .site_access import allowed_request, public_site
 from .sections import SectionConflict, SectionService
 from .document_index import DocumentIndexes
 from .explorer import search_files, validate_search
 from .github import import_github, import_limits, parse_repo
 from .models import MODEL_OPTIONS, discover_models, model_config, select_model
-from .store import Store, now
+from .store import Store
 from .wiki import Wiki, WikiConflict
 from .auto_wiki import AutoWiki
 from .wiki_author import write_articles
@@ -53,17 +53,17 @@ class ApiError(Exception):
         self.status, self.message = status, message
 
 
-class LocalOnlyMiddleware:
+class SiteAccessMiddleware:
     """Pure ASGI middleware: no response buffering or interference with SSE."""
     def __init__(self, app, port):
         self.app, self.port = app, port
+        self.public_host = public_site(os.getenv("PUBLIC_ORIGIN"))
 
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http":
             return await self.app(scope, receive, send)
         headers = dict(scope["headers"])
         ports = {str(self.port), os.getenv("PUBLIC_PORT", str(self.port))}
-        allowed = {f"{host}:{port}" for host in ("localhost", "127.0.0.1") for port in ports}
         host = headers.get(b"host", b"").decode("latin-1")
         origin = headers.get(b"origin", b"").decode("latin-1")
 
@@ -72,10 +72,8 @@ class LocalOnlyMiddleware:
                 message["headers"] = list(message.get("headers", [])) + [(k.lower().encode(), v.encode()) for k, v in SECURITY_HEADERS.items()]
             await send(message)
 
-        if scope["path"] in ("/api/feedback/replay", "/api/feedback/freeze", "/api/feedback/blind-run") and not origin:
-            allowed.update(f"host.docker.internal:{p}" for p in ports)
-        if host not in allowed or (origin and origin not in {f"http://{h}" for h in allowed}):
-            return await JSONResponse({"error": "仅允许本机同源访问。"}, status_code=403)(scope, receive, secure_send)
+        if not allowed_request(host, origin, scope["method"], scope["path"], ports, self.public_host):
+            return await JSONResponse({"error": "仅允许配置站点的同源访问。"}, status_code=403)(scope, receive, secure_send)
         await self.app(scope, receive, secure_send)
 
 
@@ -110,6 +108,7 @@ class CancellableStream(StreamingResponse):
 
 def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None, discovery_transport=None, embedder=None,
                wiki_author=write_articles, compaction_transport=None):
+    """Create a single-process API with per-session admission and a lifespan-managed dispatcher."""
     port = port or int(os.getenv("PORT", "3211"))
     owned_store = store is None
     store = store or Store()
@@ -127,6 +126,45 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
     checklist_jobs = {}
     checklist_errors = {}
     jobs, tasks = {}, set()
+    runs = ChatRuns(store)
+    answers = ChatAnswers(store, hybrid, documents, data_dir, agent, compaction_transport)
+    broker = os.getenv("CELERY_BROKER_URL", "").strip() if store.postgres else ""
+    chat_available = asyncio.Event()
+    local_chat_tasks = set()
+
+    async def maintain_wiki(request, saved):
+        if (repo := store.get(request["repo"])) and repo["indexVersion"] == request["indexVersion"]:
+            auto_wiki.request(repo, saved.get("sources") or [])
+
+    async def dispatch_chats():
+        """Reserve durable runs and deliver them through Celery or the bounded in-process fallback."""
+        last_prune = 0.0
+        while True:
+            try:
+                if (tick := asyncio.get_running_loop().time()) - last_prune >= 600 or not last_prune:
+                    runs.prune()
+                    last_prune = tick
+                dispatch_limit = runs.limit if broker else max(0, runs.limit - len(local_chat_tasks))
+                if dispatch_limit:
+                    for run_id, reservation in runs.dispatchable(dispatch_limit):
+                        if broker:
+                            from .scheduled import enqueue_chat
+                            await asyncio.to_thread(enqueue_chat, run_id)
+                            runs.delivered(run_id, reservation)
+                        else:
+                            task = asyncio.create_task(execute_run(
+                                runs, answers, updates, run_id, maintain_wiki, signals=app.state.signals))
+                            tasks.add(task)
+                            local_chat_tasks.add(task)
+                            task.add_done_callback(tasks.discard)
+                            task.add_done_callback(local_chat_tasks.discard)
+            except Exception:
+                logging.getLogger(__name__).exception("Could not dispatch chat runs")
+            try:
+                await asyncio.wait_for(chat_available.wait(), 1)
+            except TimeoutError:
+                pass
+            chat_available.clear()
 
     async def generate_import_plan(repo, config):
         try:
@@ -138,7 +176,8 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
                 checklist_jobs.pop(repo["id"], None)
 
     evaluation = Evaluation(store)
-    foreground_repo: str | None = None
+    live_sessions: dict[str, str] = {}
+    indexing_repos: set[str] = set()
     importing_repo: str | None = None
 
     @asynccontextmanager
@@ -151,13 +190,19 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
             if existing := store.get(rid):
                 documents.prepare(existing)
                 documents.resume(existing)
-        yield
+        dispatcher = asyncio.create_task(dispatch_chats())
+        try:
+            yield
+        finally:
+            dispatcher.cancel()
+            await asyncio.gather(dispatcher, return_exceptions=True)
+            running = list(tasks)
+            for task in running:
+                task.cancel()
+            await asyncio.gather(*running, return_exceptions=True)
         await documents.close()
         await evaluation.close()
         await auto_wiki.close()
-        for task in tasks:
-            task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
         await updates.close()
         if cache:
             await cache.close()
@@ -165,7 +210,7 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
             store.close()
 
     app = FastAPI(title="RepoPilot Python", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
-    app.add_middleware(LocalOnlyMiddleware, port=port)
+    app.add_middleware(SiteAccessMiddleware, port=port)
     app.state.store = store
 
     def trim_jobs():
@@ -174,15 +219,12 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
             if finished:
                 del jobs[finished]
 
-    def release():
-        nonlocal foreground_repo
-        foreground_repo = None
-
-    def idle(repo_id=None):
+    def idle(repo_id):
+        """Protect operations on a repository while its import or legacy index build is active."""
         if isinstance(repo_id, str) and importing_repo == repo_id.casefold():
             raise ApiError(409, "此项目正在导入或同步，请稍后重试。其他项目仍可使用。")
-        if foreground_repo is not None:
-            raise ApiError(409, "请等待当前任务完成。")
+        if isinstance(repo_id, str) and repo_id.casefold() in indexing_repos:
+            raise ApiError(409, "请等待此项目索引完成。")
 
     async def body_json(request):
         if not request.headers.get("content-type", "").startswith("application/json"):
@@ -257,11 +299,28 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
         except Exception as e:
             job.update(state="error", error=str(e) if isinstance(e, ValueError) else "向量索引建立失败，请检查模型下载网络、磁盘空间或服务端日志。")
         finally:
-            release()
+            indexing_repos.discard(repo["id"].casefold())
 
-    async def chat(request, body, streaming):
-        nonlocal foreground_repo
-        idle(body.get("repo"))
+    def get_chat_run(repo_id, session_id, run_id):
+        run = runs.row(run_id) if isinstance(run_id, str) else None
+        if not run or (run["repo"], run["session_id"]) != (repo_id, session_id):
+            raise ApiError(404, "此会话的问答任务不存在。")
+        return run
+
+    async def control_chat(body):
+        row = get_chat_run(body.get("repo"), body.get("sessionId"), body.get("runId"))
+        action = body.get("action")
+        repo = get_repo(row["repo"])
+        if action == "resume":
+            idle(repo["id"])
+        result = runs.control(row["id"], action, version=repo["indexVersion"], foreground=len(live_sessions))
+        if result["state"] == "queued":
+            chat_available.set()
+        await updates.publish("run:" + row["id"])
+        return result
+
+    async def chat(request, body, streaming, *, detached=False):
+        """Start a durable run or stream a foreground answer with session-local exclusion."""
         repo = get_repo(body.get("repo"))
         session = store.default_session(repo["id"]) if "sessionId" not in body else (
             store.get_session(repo["id"], body["sessionId"]) if isinstance(body["sessionId"], str) else None)
@@ -270,6 +329,13 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
         question = body.get("question")
         if not isinstance(question, str) or not question.strip() or len(question) > 2000:
             raise ApiError(400, "请输入 1–2000 字的问题。")
+        run_id = body.get("runId") if detached else None
+        if detached:
+            try:
+                if not isinstance(run_id, str) or str(uuid.UUID(run_id)) != run_id:
+                    raise ValueError
+            except ValueError as error:
+                raise ApiError(400, "问答任务编号无效。") from error
         if body.get("mode", "agent") != "agent":
             raise ApiError(400, "当前仅支持模型问答，请更新客户端后重试。")
         retrieval_mode = body.get("retrieval", "investigate")
@@ -278,78 +344,31 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
         managed = documents.managed(repo["id"])
         if managed and retrieval_mode == "weighted":
             raise ApiError(400, "加权全库检索仅供独立评测使用。")
-        async def document_search(query, limit=6, path_filter=""):
-            return await documents.search(repo, query, limit, path_filter)
-        context = store.context_history(repo["id"], session["id"], repo["indexVersion"],
-                                        HISTORY_LIMIT)
-        summary = summarize(context[:-RECENT_TURNS], question)
-        recent = context[-RECENT_TURNS:]
-        handoff = continuation_state(context, question)
+        idle(repo["id"])
+        if session["id"] in live_sessions or (not detached and runs.active(repo["id"], session["id"])):
+            raise ApiError(409, "此会话已有问答任务，请继续或停止该任务。")
+        if not detached:
+            runs.require_capacity(len(live_sessions))
         config = select_model(body.get("model"), body.get("effort"))
-        investigate = retrieval_mode == "investigate"
-        indexed_chunks = [] if investigate else store.chunks(repo["id"])
+        frozen = answers.freeze(repo, session["id"], question, retrieval_mode, config, auto_wiki)
+        if run_id is not None:
+            state = runs.start(run_id, repo["id"], session["id"], frozen, foreground=len(live_sessions))
+            chat_available.set()
+            return JSONResponse(state, status_code=202)
 
-        indexed_files = store.files(repo["id"])
-        source_text = {} if investigate else {f["path"]: f["content"] for f in indexed_files}
-        symbols = {} if investigate else load_index(data_dir, repo.get("indexVersion"))
+        live_sessions[session["id"]] = repo["id"].casefold()
 
-        async def retrieve(query, limit):
-            previous = ""
-            if handoff and query == question:
-                previous = followup_search_hint(handoff)
-            result = await hybrid.retrieve(repo, indexed_chunks, query, limit, mode=retrieval_mode,
-                                           previous_question=previous, intent_query=question if query != question else "",
-                                           document_search=document_search if managed else None)
-            return complete_sources(result)
+        def release():
+            live_sessions.pop(session["id"], None)
 
-        def complete_sources(result):
-            if symbols:
-                items, added = complete(result["items"], source_text, symbols)
-                result = {**result, "items": items, "serenaAddedLines": added}
-            return result
-        async def gap_retrieve(query, kind):
-            items = await asyncio.to_thread(soft_search, indexed_chunks, query, kind)
-            return complete_sources(dict(items=items, actual="soft", warning=""))
-
-        kwargs: dict[str, Any] = dict(repo=repo, files=indexed_files, chunks=indexed_chunks, question=question, retriever=retrieve,
-                      history=recent, summary=summary, config=config)
-        if handoff:
-            kwargs["continuation"] = handoff
-        if investigate:
-            kwargs["investigate"] = True
-            if ready := documents.ready(repo):
-                kwargs.update(document_search=document_search, document_types=ready)
-        elif retrieval_mode != "bm25":
-            kwargs["gap_retriever"] = gap_retrieve
-        if hints := auto_wiki.hints(repo, question, evidence=os.getenv("REPOPILOT_WIKI_EVIDENCE", "0") == "1"):
-            kwargs["wiki_hints"] = hints
-        foreground_repo = repo["id"].casefold()
-
-        @telemetry.measured("chat.answer")
         async def answer_turn(on_event=None):
-            result = await agent(**kwargs, **({"on_event": on_event} if on_event else {}))
-            with telemetry.operation("chat.compact"):
-                checkpoint, method = await compact_turn(
-                    question, result["answer"], result.get("sources") or [], handoff, config, compaction_transport
-                )
-            step = {"label": "更新会话状态", "detail": (
-                "已由本轮模型压缩，供连续追问使用" if method == "model" else "本轮采用本地提取"
-            )}
-            if on_event:
-                on_event({"type": "step", **step})
-            return {**result, "trace": [*result.get("trace", []), step],
-                    "continuationState": checkpoint, "continuationStateMethod": method}
+            return await answers.answer(frozen, on_event=on_event)
 
         @telemetry.measured("chat.persist")
         async def save(result):
-            payload = {"question": question, **result, "createdAt": now(), "appRelease": app_release()}
-            if tid := telemetry.trace_id():
-                payload["traceId"] = tid
-            if summary:
-                payload["sessionSummary"] = summary
-            saved = store.add_chat(repo["id"], payload, session["id"])
+            saved = store.add_chat(repo["id"], answers.payload(frozen, result), session["id"])
             await updates.publish(session["id"])
-            auto_wiki.request(repo, saved.get("sources") or [])
+            await maintain_wiki(frozen, saved)
             return saved
 
         if not streaming:
@@ -497,6 +516,50 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
                 raise ApiError(404, "该文件不在当前仓库索引中。")
             return {**file, "sha": repo["sha"], "indexVersion": repo["indexVersion"],
                     "demo": repo.get("demo", False), "lines": len(file["content"].split("\n"))}
+        if path == "/api/chat/run/events":
+            run = get_chat_run(q.get("repo"), q.get("session"), q.get("run"))
+            run_id = run["id"]
+            if not run["seq"] and run["state"] not in ACTIVE:
+                raise ApiError(404, "此任务的实时记录已过期。")
+            try:
+                after = int(q.get("after", "0"))
+                if not 0 <= after <= run["seq"]:
+                    raise ValueError
+            except ValueError as error:
+                raise ApiError(400, "问答事件游标无效。") from error
+
+            async def events():
+                nonlocal after
+
+                def changes():
+                    row = runs.row(run_id)
+                    if row is None:
+                        return [], True
+                    batch = runs.events(run_id, after)
+                    terminal = row["state"] not in ACTIVE
+                    return (batch, terminal) if batch or terminal else None
+
+                while True:
+                    result = await updates.wait("run:" + run_id, changes, timeout=10.0, poll=0.5)
+                    if result is None:
+                        yield ": ping\n\n"
+                        continue
+                    batch, terminal = result
+                    for event in batch:
+                        after = event["seq"]
+                        yield "data: " + json.dumps(event, ensure_ascii=False) + "\n\n"
+                    if terminal and not batch:
+                        return
+
+            return CancellableStream(events(), lambda: None)
+        if path == "/api/chat/run":
+            repo = get_repo(q.get("repo"))
+            session_id = q.get("session", "")
+            if not store.get_session(repo["id"], session_id):
+                raise ApiError(404, "会话不存在。")
+            run = (get_chat_run(repo["id"], session_id, q["run"]) if "run" in q
+                   else runs.active(repo["id"], session_id))
+            return {"run": runs.view(run) if run else None}
         if path.startswith("/api/jobs/"):
             job = jobs.get(path.rsplit("/", 1)[-1])
             if not job:
@@ -511,7 +574,8 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
             return {"repo": repo, "session": session, "sessions": store.sessions(repo["id"]),
                     "files": [{"path": f["path"], "lines": len(f["content"].split("\n"))} for f in store.files(repo["id"])],
                     "evaluation": evaluation.status(repo), "updateNote": session_note(store, repo, session["id"]),
-                    "history": store.history(repo["id"], session["id"])}
+                    "history": store.history(repo["id"], session["id"]),
+                    "chatRun": runs.view(run) if (run := runs.active(repo["id"], session["id"])) else None}
         if path == "/api/session/update-note":
             repo = get_repo(q.get("repo"))
             sid = q.get("session", "")
@@ -562,7 +626,7 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
         if path == "/api/wiki/delete":
             return wiki.delete(get_repo(body.get("repo"))["id"], body.get("pageId"), body.get("revision"))
         if path in ("/api/wiki/create", "/api/wiki/merge"):
-            idle()
+            idle(body.get("repo"))
             merge = path.endswith("/merge")
             saved = wiki.save(get_repo(body.get("repo")), body, merge=merge)
             return JSONResponse(saved, status_code=200 if merge else 201)
@@ -571,6 +635,8 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
             repo = get_repo(body.get("repo"))
             if path.endswith("/pin"):
                 return sections.pin_repository(repo, body.get("pinned"))
+            if repo["id"].casefold() in live_sessions.values() or runs.active(repo["id"]):
+                raise ApiError(409, "请先停止此项目的问答任务。")
             result = sections.delete_repository(repo, body.get("indexVersion"))
             documents.stop_tasks(repo["id"])
             if pending := checklist_jobs.get(repo["id"]):
@@ -579,7 +645,6 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
             auto_wiki.forget(repo["id"])
             return result
         if path in ("/api/sections/create", "/api/sections/rename", "/api/sections/delete", "/api/sections/assign"):
-            idle()
             if path.endswith("/create"):
                 return JSONResponse(sections.create(body.get("name")), status_code=201)
             if path.endswith("/rename"):
@@ -590,7 +655,7 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
         raise ApiError(404, "接口不存在。")
 
     def update_session(path, body):
-        idle()
+        idle(body.get("repo"))
         repo = get_repo(body.get("repo"))
         action = path.rsplit("/", 1)[-1]
         sid, title = body.get("sessionId"), body.get("title")
@@ -605,12 +670,14 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
         elif action == "rename":
             store.rename_session(repo["id"], sid, title.strip())
         else:
+            if sid in live_sessions or runs.active(repo["id"], sid):
+                raise ApiError(409, "请先停止此会话的问答任务。")
             store.delete_session(repo["id"], sid)
         return {"sessions": store.sessions(repo["id"])}
 
     @app.api_route("/{path:path}", methods=["GET", "POST"])
     async def route(request: Request, path: str):
-        nonlocal importing_repo, foreground_repo
+        nonlocal importing_repo
         path = "/" + path
         try:
             if request.method == "GET":
@@ -664,10 +731,12 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
                         raise ApiError(400, "不支持的向量索引范围。")
                     if "force" in body and type(body["force"]) is not bool:
                         raise ApiError(400, "重建参数必须为布尔值。")
+                    if repo["id"].casefold() in live_sessions.values() or runs.active(repo["id"]):
+                        raise ApiError(409, "请先停止此项目的问答任务。")
                     trim_jobs()
                     job = {"id": str(uuid.uuid4()), "state": "running", "progress": 0, "message": "准备建立向量索引"}
                     jobs[job["id"]] = job
-                    foreground_repo = repo["id"].casefold()
+                    indexing_repos.add(repo["id"].casefold())
                     task = asyncio.create_task(vector_job(repo, job, body.get("force", False), scope))
                     tasks.add(task)
                     task.add_done_callback(tasks.discard)
@@ -700,7 +769,7 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
                         value = parse_repo(current["id"])
                     else:
                         value = parse_repo(body.get("url"))
-                    if foreground_repo == value.casefold():
+                    if value.casefold() in indexing_repos or value.casefold() in live_sessions.values() or runs.active(value, ignore_case=True):
                         raise ApiError(409, "当前项目正在处理任务，请稍后同步。")
                     if "reuseExisting" in body and type(body["reuseExisting"]) is not bool:
                         raise ApiError(400, "复用参数必须为布尔值。")
@@ -716,14 +785,18 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
                     tasks.add(task)
                     task.add_done_callback(tasks.discard)
                     return JSONResponse(job, status_code=202)
-                if path in ("/api/chat", "/api/chat/stream"):
-                    return await chat(request, body, path.endswith("/stream"))
+                if path == "/api/chat/run/action":
+                    return await control_chat(body)
+                if path in ("/api/chat", "/api/chat/stream", "/api/chat/runs"):
+                    return await chat(request, body, path.endswith("/stream"), detached=path.endswith("/runs"))
             raise ApiError(404, "接口不存在。")
         except ApiError as e:
             return JSONResponse({"error": e.message}, status_code=e.status)
+        except RunCapacity as e:
+            return JSONResponse({"error": str(e)}, status_code=429)
         except DiscoveryUnavailable as e:
             return JSONResponse({"error": str(e)}, status_code=503)
-        except (ChecklistConflict, SectionConflict, WikiConflict) as e:
+        except (ChecklistConflict, SectionConflict, WikiConflict, RunConflict) as e:
             return JSONResponse({"error": str(e)}, status_code=409)
         except ValueError as e:
             return JSONResponse({"error": str(e)}, status_code=400)

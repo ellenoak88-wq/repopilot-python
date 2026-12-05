@@ -1,6 +1,6 @@
 """RepoPilot persistence. Live stores use PostgreSQL; explicit filenames are offline fixtures."""
 import hashlib
-from contextlib import closing
+from contextlib import closing, nullcontext
 import asyncio
 import json
 import os
@@ -19,6 +19,7 @@ def now() -> str:
 
 
 def index_version(sha, files):
+    """Fingerprint a revision and its path-sorted file contents for retrieval and answer consistency."""
     digest = hashlib.sha256(str(sha).encode())
     for file in sorted(files, key=lambda f: f["path"]):
         digest.update(json.dumps([file["path"], file["content"]], ensure_ascii=False).encode())
@@ -26,6 +27,7 @@ def index_version(sha, files):
 
 
 class Store:
+    """Store repository snapshots and conversations in PostgreSQL, or in an explicit SQLite file for offline use."""
     def __init__(self, filename: str | Path | None = None, *, connection=None, upgrade_existing=True, initialize_schema=True):
         self.postgres = filename is None
         self.filename = Path(filename).resolve() if filename is not None and str(filename) != ":memory:" else None
@@ -129,12 +131,14 @@ class Store:
             return self._session(repo, title)
 
     def default_session(self, repo):
+        """Select the highest-priority session or create a default session when the repository has none."""
         return self._one("SELECT id,repo,title,created_at,updated_at,pinned,history_revision FROM sessions WHERE repo=? ORDER BY pinned DESC,updated_at DESC,rowid DESC LIMIT 1", (repo,)) or self._session(repo, "默认会话")
 
     def get_session(self, repo, session_id):
         return self._one("SELECT id,repo,title,created_at,updated_at,pinned,history_revision FROM sessions WHERE repo=? AND id=?", (repo, session_id))
 
     async def save_import_repository(self, meta, files):
+        """Persist a snapshot on a separate connection and finish the transaction before releasing a cancelled import."""
         if not self.postgres and self.filename is None:
             return self.save_repository(meta, files)
         def save():
@@ -150,6 +154,7 @@ class Store:
             raise
 
     def save_repository(self, meta, files):
+        """Replace a repository snapshot atomically and return its file counts, version and sync summary."""
         # Validate before any mutation. Duplicate paths must not silently overwrite.
         if len({f["path"] for f in files}) != len(files):
             raise sqlite3.IntegrityError("Duplicate file paths")
@@ -258,11 +263,12 @@ class Store:
                 turns[-1]["continuationState"] = json.loads(checkpoint_row[0])
         return turns
 
-    def add_chat(self, repo, payload, session_id=None):
+    def add_chat(self, repo, payload, session_id=None, *, in_transaction=False):
+        """Append a turn and advance its session revision. A caller passing in_transaction owns the commit."""
         session = self.get_session(repo, session_id) if session_id else self.default_session(repo)
         if not session:
             raise ValueError("会话不存在。")
-        with self.db:
+        with (nullcontext() if in_transaction else self.db):
             # Serialize writes in this session before allocating message IDs.
             lock = " FOR UPDATE" if self.postgres else ""
             if not self.db.execute("SELECT id FROM sessions WHERE repo=? AND id=?" + lock,
