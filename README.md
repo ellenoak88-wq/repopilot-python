@@ -120,6 +120,18 @@ Docker Compose 默认启用内部 Redis，原生启动时可选配置 `DISCOVERY
 **复测**：准备可连接的测试 PostgreSQL 和 Redis，设置 `REPOPILOT_TEST_PG_DSN`、`REPOPILOT_TEST_REDIS_URL` 及 `REPOPILOT_DISCOVERY_BENCH_REPORT=docs/discovery-redis-benchmark.json`，执行 `python -m pytest tests/test_feed_cache.py -q`。测试使用单独的数据库 schema 和随机 Redis key 前缀，结束时清理。查看[本次实测报告](docs/discovery-redis-benchmark.json)。每组 300 次预热后的顺序请求，两组交替；固定 30 个项目，统计 ASGI 接口响应耗时和每条 SQL 的实际执行次数。该基准不测公网 GitHub、并发吞吐或聊天接口。
 首页支持按项目名搜索公开仓库：输入 `LoopForge` 后回车，按 Star 数降序展示最多 30 个候选，包括完整的 `owner/repo`、简介和 GitHub 链接。选中后可导入，已导入的仓库会直接打开。输入完整仓库名或 GitHub 地址仍直接导入。
 
+## 后台问答与暂停
+
+默认支持 20 个会话同时提问，同一会话内按顺序处理。公网访问采用独立的 Nginx 容器提供 HTTPS 和 Basic Auth，配置示例见[部署说明](docs/docker.md)。
+
+从对话发送问题后，问答继续在服务端运行。离开会话、关闭页面或网络断开只会结束当前订阅。返回会话会重新订阅，浏览器自动按最后收到的事件编号补读；若任务已经完成，可在会话历史查看答案。
+
+点击「暂停」后，当前模型调用或工具步骤可以完成，任务会在下一个步骤边界暂停并释放运行名额。点击「继续」复用本次已读原文和工具结果；如果项目已同步到不同版本，请停止旧任务后重新提问。「停止」结束本次任务。
+
+后台问答的任务、已完成步骤和 SSE 事件保存在 PostgreSQL。所有 Web 实例指向同一 PostgreSQL 和会话 Redis 后，均可查询、暂停、继续或停止任一任务。Redis 只通知有新事件，重连按事件序号从数据库补读。终态的实时事件保留 24 小时，最终答案继续保存在会话历史。
+
+Compose 的 `chat-worker` 消费独立的 `chat` 队列，和榜单 Worker 共用 Celery broker。Web 实例定期补投排队任务及租约到期的任务。Worker 中断后，可从最近完成的模型轮次或工具步骤恢复，故障时尚未提交的模型轮次可能重试。暂停后释放 Worker，继续可由另一 Worker 执行。直接运行 Python 且未配置 `CELERY_BROKER_URL` 时，应用进程会执行持久化队列中的任务。
+
 ## 多端会话同步
 
 连接同一个 RepoPilot 服务，打开同一仓库下的同一会话。在 A 端发送问题，回答保存后，B 端会自动显示完整回答和可点击的源码引用。重新生成会更新原回答。正在输入的草稿仅保存在当前页面。

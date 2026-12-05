@@ -15,6 +15,38 @@ docker compose up -d --no-build --wait
 
 按本机实际代理端口调整。不要把 API Key 写入 Dockerfile 或构建参数。`.dockerignore` 仅允许源码、前端、锁定依赖和测试进入镜像构建上下文。
 
+## 通过 Nginx 提供 HTTPS 访问
+
+公网配置适用于共用项目和会话的团队。通过 Basic Auth 的成员都能读取和修改同一工作区的数据。PostgreSQL 17 保存会话和问答，Redis 传递更新通知和后台任务。只有 Nginx 发布端口，HTTP 请求重定向到 HTTPS，流式回答通过代理实时转发。
+
+1. 将域名指向服务器，开放 TCP 80 和 443。准备与域名匹配的证书。把完整证书链 `fullchain.pem` 和私钥 `privkey.pem` 放到只读挂载的目录中，确保文件或符号链接的目标在容器内可读。
+2. 在服务器上使用 `htpasswd -cB /srv/repopilot/htpasswd 用户名` 创建第一个账号，交互输入密码。添加后续账号时使用 `htpasswd -B /srv/repopilot/htpasswd 用户名`。允许 Nginx worker 读取该文件。
+3. 在原有 `.env` 中设置以下变量。域名使用小写，末尾省略斜线。已有部署请沿用原 Compose 项目名、数据库卷、数据库密码及数据目录。
+
+   ```dotenv
+   PUBLIC_ORIGIN=https://agent.example.com
+   REPOPILOT_TLS_DIR=/srv/repopilot/tls
+   REPOPILOT_HTPASSWD=/srv/repopilot/htpasswd
+   CHAT_MAX_CONCURRENT=20
+   ```
+
+4. 在项目目录运行以下命令。Compose 需支持 `!reset`。登录后打开项目即可提问。
+
+   ```sh
+   docker compose -f compose.yaml -f compose.production.yaml config -q
+   docker compose -f compose.yaml -f compose.production.yaml up -d --build --wait
+   curl -I http://agent.example.com/
+   curl -u 用户名 https://agent.example.com/api/health
+   ```
+
+HTTP 应返回 308，未认证的 HTTPS 请求应返回 401，认证后的健康检查应返回 `{"status":"ok"}`。通过脚本提交公网写请求时，携带与 `PUBLIC_ORIGIN` 完全一致的 `Origin`。证书由运维方签发和续期，替换后执行 `docker compose -f compose.yaml -f compose.production.yaml exec nginx nginx -s reload`。
+
+### 问答并发
+
+默认允许 20 个不同会话并行，可用 `CHAT_MAX_CONCURRENT` 调整到 1–20。部署使用一个 API 进程和一个线程池聊天 worker。新任务入队和暂停后恢复都检查剩余额度。单一会话已有任务时返回 409，实例满载时返回 429，稍后可重试。已暂停的任务保留会话，释放并发名额。客户端重试同一后台任务可复用原来的 runId，断线后可以重新订阅。
+
+在本地 Docker Desktop，用同一仓库的 20 个独立会话经 HTTPS 同时提问。测试模型等到 20 个请求全部到达才返回，20 个 SSE 客户端均收到完成事件，并逐一从 PostgreSQL 核对会话和答案。在目标机器上，实际吞吐和内存取决于仓库大小、是否启用本地向量模型以及模型服务配额。
+
 ## 运维
 
 ```powershell

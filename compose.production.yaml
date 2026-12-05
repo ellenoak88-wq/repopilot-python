@@ -1,0 +1,29 @@
+# Combine with compose.yaml. The application, PostgreSQL and both Redis services stay private.
+services:
+  app:
+    ports: !reset []
+    environment:
+      PUBLIC_ORIGIN: ${PUBLIC_ORIGIN:?set the canonical HTTPS origin}
+  nginx:
+    image: nginx:stable-alpine
+    restart: unless-stopped
+    depends_on:
+      app: {condition: service_healthy}
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      PUBLIC_ORIGIN: ${PUBLIC_ORIGIN:?set the canonical HTTPS origin}
+      NGINX_ENVSUBST_FILTER: '^PUBLIC_ORIGIN$$'
+    volumes:
+      - ./deploy/nginx/repopilot.conf.template:/etc/nginx/templates/default.conf.template:ro
+      - type: bind
+        source: ${REPOPILOT_TLS_DIR:?directory containing fullchain.pem and privkey.pem}
+        target: /etc/nginx/tls
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${REPOPILOT_HTPASSWD:?absolute path to htpasswd file}
+        target: /etc/nginx/repopilot.htpasswd
+        read_only: true
+        bind: {create_host_path: false}
