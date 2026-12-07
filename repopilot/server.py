@@ -270,7 +270,8 @@ def _workspace_app(*, importer, agent, port, discovery_transport, embedder, wiki
             raise ApiError(404, "请先导入或选择仓库。")
         return sections.annotate(repo)
 
-    async def import_job(value, job):
+    async def import_job(value, job, checklist_model=None):
+        """Index a repository and use the importing client's model for its first checklist."""
         nonlocal importing_repo
         try:
             existing = next((r for r in store.list() if r["id"].lower() == value.lower()), None)
@@ -288,7 +289,7 @@ def _workspace_app(*, importer, agent, port, discovery_transport, embedder, wiki
             choice = False
             if not plan:
                 try:
-                    config = select_model()
+                    config = select_model(checklist_model)
                     choice = not bool(config["key"])
                     if existing and existing.get("indexVersion") != repo["indexVersion"]:
                         if pending := checklist_jobs.pop(repo["id"], None):
@@ -783,7 +784,7 @@ def _workspace_app(*, importer, agent, port, discovery_transport, embedder, wiki
                         mode = body.get("generation", "auto")
                         if mode not in ("auto", "model", "local"):
                             raise ApiError(400, "未知的清单生成方式。")
-                        config = select_model()
+                        config = select_model(body.get("model") if mode != "local" else None)
                         if mode != "local" and config["key"]:
                             result = await checklists.generate_model(repo, body.get("planId"), body.get("revision"), config)
                         elif mode == "model":
@@ -817,7 +818,7 @@ def _workspace_app(*, importer, agent, port, discovery_transport, embedder, wiki
                     job = {"id": str(uuid.uuid4()), "state": "running", "progress": 0, "message": "准备导入"}
                     jobs[job["id"]] = job
                     importing_repo = value.casefold()
-                    task = asyncio.create_task(import_job(value, job))
+                    task = asyncio.create_task(import_job(value, job, body.get("model")))
                     tasks.add(task)
                     task.add_done_callback(tasks.discard)
                     return JSONResponse(job, status_code=202)

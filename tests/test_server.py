@@ -157,6 +157,7 @@ async def test_import_uses_configured_model_and_indexes_even_on_generation_error
 
     async def generate(messages, config, **kwargs):
         assert "简体中文" in messages[0]["content"] and config["key"] == "fixture"
+        assert config["model"] == "gpt-5.4-mini"
         tasks = json.loads(messages[1]["content"])["tasks"]
         return {"introduction": "先阅读项目说明，再查看测试。" if valid else "Intro",
                 "descriptions": {t["id"]: {"summary": "核对入口。", "detail": "阅读文件并核对实现。"} for t in tasks}}
@@ -166,7 +167,7 @@ async def test_import_uses_configured_model_and_indexes_even_on_generation_error
     monkeypatch.setattr("repopilot.server.AutoWiki.request", lambda self, repo: None)
     app = create_app(store=store, importer=importer, embedder=FakeEmbedder(), port=3211)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=BASE) as c:
-        started = (await c.post("/api/import", json={"url": REPO})).json()
+        started = (await c.post("/api/import", json={"url": REPO, "model":"gpt-5.4-mini"})).json()
         await asyncio.sleep(0)
         job = (await c.get("/api/jobs/" + started["id"])).json()
         assert job["state"] == "done" and not job["checklistChoice"]
@@ -183,7 +184,7 @@ async def test_import_uses_configured_model_and_indexes_even_on_generation_error
             assert not job["warnings"] and plan["method"] == "model"
             assert plan["introduction"].startswith("先阅读") and all(t["source"]["text"] for t in plan["tasks"])
         else:
-            assert (await c.get("/api/checklist", params={"repo": REPO})).json()["generationError"] and plan is None
+            assert "中文清单格式" in (await c.get("/api/checklist", params={"repo": REPO})).json()["generationError"] and plan is None
             retry = await c.post("/api/checklist/generate", json={"repo": REPO, "revision": 0, "generation": "local"})
             retry.raise_for_status()
             refreshed = (await c.get("/api/checklist", params={"repo": REPO})).json()

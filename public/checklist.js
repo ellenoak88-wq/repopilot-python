@@ -26,8 +26,8 @@ export function checklistMarkdown(data) {
   return lines.join('\n');
 }
 
-/** Bind checklist progress and generation controls; reveal the drawer for an import-time choice. */
-export function createChecklist(openFile, revealTool) {
+/** Bind progress and import-time choices, using the selected chat model when generating or retrying. */
+export function createChecklist(openFile, revealTool, selectedModel) {
   const $ = id => document.getElementById(id);
   const make = (tag, cls, text) => {
     const element = document.createElement(tag);
@@ -120,10 +120,12 @@ export function createChecklist(openFile, revealTool) {
     warning.replaceChildren();
     if (data?.stale || data?.generationError || failedAction) {
       const reason = data?.stale ? '仓库索引已变化，更新清单后可继续记录进度和跳转源码。'
-        : data?.generationError || message;
+        : (failedAction ? message : data?.generationError);
       const refresh = failedAction === 'load';
       warning.append(make('span', '', reason), actionButton(refresh ? '重新加载' : data?.stale ? '重新生成' : '重试生成',
         () => refresh ? load() : $('checklist-generate').click()));
+      if (!plan && (data?.generationError || failedAction === 'generate'))
+        warning.append(actionButton('用源码生成', () => mutate('/api/checklist/generate', {generation:'local'})));
       if (message === reason) $('checklist-status').textContent = '';
     }
     warning.hidden = !warning.childElementCount;
@@ -233,6 +235,7 @@ export function createChecklist(openFile, revealTool) {
     if (!repo || working || !loaded) return;
     const token = version, repoId = repo.id;
     const body = { repo: repoId, planId: data.plan?.id ?? null, revision: data.plan?.revision ?? 0, ...extra };
+    if (extra.generation === 'model') body.model = selectedModel() || undefined;
     working = true; message = ''; failedAction = ''; render();
     try {
       const next = await request(path, body);

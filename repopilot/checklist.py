@@ -1,9 +1,11 @@
 """Evidence-based onboarding checklists with manual, durable progress."""
 import hashlib
 import json
+import logging
 import re
 import uuid
 from pathlib import PurePosixPath
+import httpx
 
 from .store import now
 from . import telemetry
@@ -165,10 +167,19 @@ class ChecklistService:
         return json.loads(row[0]) if row else None
 
     def view(self, repo):
+        """Read progress against the current snapshot without reloading the indexed files."""
         plan = self._read(repo["id"])
-        signature = index_signature(repo, self.store.files(repo["id"]))
-        return {"plan": plan, "stale": bool(plan and plan["indexSignature"] != signature),
+        stale = self._stale(repo, plan) if plan else False
+        return {"plan": plan, "stale": stale,
                 "repo": repo["id"], "currentSha": repo["sha"], "stages": [{"id": key, "title": title} for key, title in STAGES]}
+
+    def _stale(self, repo, plan):
+        if "indexVersion" in plan:
+            return plan["indexVersion"] != repo["indexVersion"]
+        if plan["indexSignature"] == repo["indexVersion"]:
+            return False
+        # Older snapshots can carry a version assigned by an earlier importer.
+        return plan["indexSignature"] != index_signature(repo, self.store.files(repo["id"]))
 
     def _expect(self, plan, plan_id, revision):
         if plan_id is not None and not isinstance(plan_id, str):
@@ -180,6 +191,7 @@ class ChecklistService:
 
     @telemetry.measured("checklist.generate")
     async def generate_model(self, repo, plan_id, revision, config, *, transport=None):
+        """Publish a Chinese checklist only after every generated task has a valid description."""
         files = self.store.files(repo["id"])
         tasks, gaps = build_tasks(files)
         self._expect(self._read(repo["id"]), plan_id, revision)
@@ -208,8 +220,17 @@ class ChecklistService:
                     if not re.search(r"[一-鿿]", value):
                         raise ValueError
                     task[field] = value
+        except httpx.HTTPStatusError as exc:
+            raise ValueError(f"清单模型 {config['model']} 请求失败（HTTP {exc.response.status_code}）。可更换模型后重试。") from exc
+        except httpx.TimeoutException as exc:
+            raise ValueError(f"清单模型 {config['model']} 响应超时，请重试。") from exc
+        except httpx.TransportError as exc:
+            raise ValueError("无法连接清单模型服务，请检查服务器到模型服务的网络。") from exc
+        except (ValueError, KeyError, AttributeError, TypeError, IndexError) as exc:
+            raise ValueError(f"清单模型 {config['model']} 未返回完整的中文清单格式。请重试或用源码生成。") from exc
         except Exception as exc:
-            raise ValueError("模型未能生成中文清单，请检查模型配置后重试。") from exc
+            logging.getLogger(__name__).warning("Checklist generation failed (%s)", type(exc).__name__)
+            raise ValueError("清单生成中断，请重试或用源码生成。") from exc
         current = self.store.get(repo["id"])
         if not current or current["indexVersion"] != repo["indexVersion"]:
             raise ChecklistConflict("仓库索引已更新，请刷新后重新生成清单。")
@@ -230,7 +251,7 @@ class ChecklistService:
                 for task in tasks:
                     if task["id"] in saved:
                         task.update(completed=saved[task["id"]]["completed"], note=saved[task["id"]]["note"])
-            plan = {"id": str(uuid.uuid4()), "appRelease": app_release(), "repo": repo["id"], "sha": repo["sha"], "indexSignature": signature,
+            plan = {"id": str(uuid.uuid4()), "appRelease": app_release(), "repo": repo["id"], "sha": repo["sha"], "indexSignature": signature, "indexVersion": repo["indexVersion"],
                     "revision": 1, "createdAt": now(), "updatedAt": now(), "tasks": tasks, "gaps": gaps,
                     "partial": repo.get("partial", False), "fileCount": len(files), "method": method, "introduction": intro}
             if tid := telemetry.trace_id():
@@ -248,13 +269,12 @@ class ChecklistService:
             raise ValueError("完成状态必须为布尔值。")
         if "note" in body and (not isinstance(body["note"], str) or len(body["note"]) > 1000):
             raise ValueError("备注最多 1000 字。")
-        signature = index_signature(repo, self.store.files(repo["id"]))
         with self.store.db:
             plan = self._read(repo["id"])
             self._expect(plan, body.get("planId"), body.get("revision"))
             if not plan:
                 raise ValueError("请先生成上手清单。")
-            if plan["indexSignature"] != signature:
+            if self._stale(repo, plan):
                 raise ChecklistConflict("仓库索引已变化，请重新生成清单后记录进度。")
             task = next((t for t in plan["tasks"] if t["id"] == task_id), None)
             if not task:

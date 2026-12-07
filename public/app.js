@@ -94,7 +94,7 @@ const openFile = createReader(message => toast(message), {
   back: dismissTool,
 });
 const explorer = createExplorer(openFile);
-const checklist = createChecklist(openFile, () => showTool('checklist', false));
+const checklist = createChecklist(openFile, () => showTool('checklist', false), selectedModel);
 const documentIndex = createDocumentIndex();
 let retrieval = null;
 const discovery = createDiscovery(url => importRepository(url, true));
@@ -477,7 +477,8 @@ async function importRepository(url, reuseExisting = false, sync = false) {
   syncImportControls();
   try {
     const sessionId = sync && active?.id === url ? currentSession?.id : undefined;
-    let job = await api(sync ? '/api/repo/sync' : '/api/import', sync ? {repo: url} : { url, reuseExisting });
+    const body = sync ? {repo:url} : {url, reuseExisting};
+    let job = await api(sync ? '/api/repo/sync' : '/api/import', {...body, model:selectedModel() || undefined});
     while (job.state === 'running') {
       $('progress-text').textContent = url + ' · ' + job.message; $('progress-bar').value = job.progress;
       syncImportControls();
