@@ -1,16 +1,19 @@
 """Read a JSON document from a tool-free call to the selected provider."""
 import json
 import re
+from contextlib import nullcontext
 
 import httpx
 
 from . import telemetry
 from .models import DEEPSEEK_FLASH, uses_responses
+from .model_resilience import check_response, TransientFailure
 from .stream import consume_provider_stream
 
 
 @telemetry.measured("llm.structured")
-async def request_json(messages, config, transport=None, *, max_tokens, timeout=90, on_usage=None):
+async def request_json(messages, config, transport=None, *, max_tokens, timeout=90, on_usage=None, retry=None):
+    """Read tool-free JSON, optionally checking the chat breaker without retrying auxiliary work."""
     model = config["model"]
     responses = uses_responses(model)
     if responses:
@@ -23,14 +26,23 @@ async def request_json(messages, config, transport=None, *, max_tokens, timeout=
         budget_key = "max_tokens" if model == DEEPSEEK_FLASH else "max_completion_tokens"
         body = {"messages": messages, budget_key: max_tokens}
     async with httpx.AsyncClient(timeout=timeout, transport=transport) as client:
-        async with client.stream("POST", config["base"] + "/" + endpoint,
-                                 headers={"Authorization": "Bearer " + config["key"]},
-                                 json={**body, "model": model, "stream": True}) as response:
-            response.raise_for_status()
-            if "text/event-stream" in response.headers.get("content-type", ""):
-                data = await consume_provider_stream(response, responses, lambda delta: None)
-            else:
-                data = json.loads(await response.aread())
+        with retry.attempt() if retry else nullcontext():
+            try:
+                async with client.stream("POST", config["base"] + "/" + endpoint,
+                                         headers={"Authorization": "Bearer " + config["key"]},
+                                         json={**body, "model": model, "stream": True}) as response:
+                    if retry:
+                        await check_response(response)
+                    else:
+                        response.raise_for_status()
+                    if "text/event-stream" in response.headers.get("content-type", ""):
+                        data = await consume_provider_stream(response, responses, lambda delta: None)
+                    else:
+                        data = json.loads(await response.aread())
+            except httpx.TransportError as error:
+                if retry:
+                    raise TransientFailure("无法连接模型服务。") from error
+                raise
     telemetry.record_tokens(data.get("usage") or {})
     if on_usage:
         on_usage(data.get("usage") or {})

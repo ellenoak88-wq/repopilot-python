@@ -3,6 +3,8 @@ import codecs
 import json
 from typing import Any
 
+from .model_resilience import InterruptedStream, classify_provider_error
+
 MAX_EVENT = 2_000_000
 
 
@@ -37,6 +39,8 @@ async def consume_provider_stream(response, responses_api, on_delta, *, capture_
             break
         data = json.loads(event)
         if data.get("error") or data.get("type") in ("error", "response.failed"):
+            detail = data.get("error") or (data.get("response") or {}).get("error") or data
+            classify_provider_error(detail, streamed=True)
             raise ValueError("模型流式响应失败，请重试或更换模型。")
         if responses_api:
             if data.get("type") in ("response.output_text.delta", "response.refusal.delta"):
@@ -64,10 +68,10 @@ async def consume_provider_stream(response, responses_api, on_delta, *, capture_
             if choice.get("finish_reason"):
                 completed = True
     if not completed:
-        raise ValueError("模型连接提前中断，部分回答未保存，请重试。")
+        raise InterruptedStream("模型连接提前中断，部分回答未保存，请重试。")
     if responses_api:
         if not isinstance(final_response, dict) or not final_response:
-            raise ValueError("模型连接提前中断，部分回答未保存，请重试。")
+            raise InterruptedStream("模型连接提前中断，部分回答未保存，请重试。")
         return final_response
     message = {"content": text, "tool_calls": list(calls.values())}
     if reasoning:

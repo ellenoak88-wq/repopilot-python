@@ -3,7 +3,6 @@ import hashlib
 from contextlib import closing, nullcontext
 import asyncio
 import json
-import os
 import sqlite3
 import uuid
 from datetime import datetime, timezone
@@ -11,6 +10,7 @@ from pathlib import Path
 
 from .feedback_replay import with_review_ref
 from .database import Postgres
+from .workspace import data_directory
 from .chunking import CHUNKER_VERSION, chunk_file
 
 
@@ -31,7 +31,7 @@ class Store:
     def __init__(self, filename: str | Path | None = None, *, connection=None, upgrade_existing=True, initialize_schema=True):
         self.postgres = filename is None
         self.filename = Path(filename).resolve() if filename is not None and str(filename) != ":memory:" else None
-        self.data_dir = (Path(os.getenv("DATA_DIR", str(Path(__file__).resolve().parent.parent / "data"))) if self.postgres
+        self.data_dir = (data_directory() if self.postgres
                          else self.filename.parent if self.filename else None)
         self._chunk_key = None
         self._chunks = []

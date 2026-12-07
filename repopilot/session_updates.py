@@ -7,6 +7,8 @@ from redis.asyncio.retry import Retry
 from redis.backoff import NoBackoff
 from redis.exceptions import RedisError
 
+from .workspace import active
+
 
 class SessionUpdates:
     def __init__(self, url):
@@ -15,7 +17,10 @@ class SessionUpdates:
 
     @staticmethod
     def channel(session_id):
-        return "repopilot:sessions:v1:" + session_id
+        """Keep Redis wakeups private even when two clients submit the same run UUID."""
+        owner = active.get()
+        prefix = f"repopilot:sessions:v1:{owner}:" if owner else "repopilot:sessions:v1:"
+        return prefix + session_id
 
     async def publish(self, session_id):
         if self.redis:

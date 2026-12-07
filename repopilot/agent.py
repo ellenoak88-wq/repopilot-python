@@ -12,6 +12,7 @@ from .definitions import already_visible, called_definition
 from .gap_retrieval import KINDS, soft_search
 from .investigation import INSTRUCTIONS, Investigation
 from .models import DEEPSEEK_FLASH, select_model, uses_responses
+from .model_resilience import ChatRetry, ModelCircuits, TransientFailure, check_response, classify_provider_error
 from .retrieval import search
 from .wiki_evidence import combine
 from .stream import consume_provider_stream
@@ -32,10 +33,12 @@ TOOLS = [
 ]
 
 
-async def ask_agent(*, repo, files, chunks, question, history=None, config=None, on_event=None, transport=None, retriever=None, gap_retriever=None, summary=None, wiki_hints=None, continuation=None, investigate=False, document_search=None, document_types=(), checkpoint=None, progress=None):
+async def ask_agent(*, repo, files, chunks, question, history=None, config=None, on_event=None, transport=None, retriever=None, gap_retriever=None, summary=None, wiki_hints=None, continuation=None, investigate=False, document_search=None, document_types=(), checkpoint=None, progress=None, retry=None):
+    """Answer against repository evidence, retrying only the interrupted model round before streaming."""
     config = config or select_model()
     if not config["key"]:
         raise ValueError("请先为所选模型配置 API Key，再发送问题。")
+    retry = retry or ChatRetry(config, ModelCircuits())
     sources, trace = [], []
     evidence_log = []
 
@@ -248,6 +251,11 @@ async def ask_agent(*, repo, files, chunks, question, history=None, config=None,
                 await checkpoint()
             final = round_index == last_round or bool(inquiry and inquiry.findings)
             if inquiry and final:
+                # Only a finding with evidence checked against an opened file is eligible before the final audit.
+                if progress is not None:
+                    first = next((row for row in inquiry.findings if row.get("evidence")), None)
+                    if first:
+                        progress.show_preview(first["finding"])
                 await step("audit", lambda: inquiry.audit_links(question, config, transport, tally_usage),
                            capture=True)
                 answer = inquiry.answer()
@@ -282,11 +290,11 @@ async def ask_agent(*, repo, files, chunks, question, history=None, config=None,
             endpoint = "responses" if responses_api else "chat/completions"
             async def request_round():
                 with telemetry.operation("llm.round") as span:
+                    streaming = False
                     try:
                         async with asyncio.timeout(120):
                             async with client.stream("POST", f"{config['base']}/{endpoint}", json=body, headers={"Authorization": f"Bearer {config['key']}"}) as response:
-                                if not response.is_success:
-                                    raise ValueError(f"模型服务请求失败 ({response.status_code})。请检查 API Key、模型名和接口地址。")
+                                await check_response(response)
                                 streaming = on_event and "text/event-stream" in response.headers.get("content-type", "")
                                 if streaming:
                                     result = await consume_provider_stream(
@@ -297,17 +305,20 @@ async def ask_agent(*, repo, files, chunks, question, history=None, config=None,
                                     await response.aread()
                                     result = response.json()
                     except (httpx.HTTPError, TimeoutError) as e:
-                        raise ValueError("无法连接模型服务或请求超时。请检查 LLM_BASE_URL 和网络。") from e
+                        failure = TransientFailure("模型连接中断或请求超时，请稍后重试。")
+                        failure.stream_started = bool(streaming)
+                        raise failure from e
                     span.set_attribute("repopilot.round", round_index + 1)
                     usage = result.get("usage") or {}
                     telemetry.record_tokens(usage)
                     if result.get("status") == "incomplete":
                         raise ValueError("模型推理或输出达到预算上限，请降低思考强度或缩小问题范围。")
                     if result.get("error") or result.get("status") == "failed":
+                        classify_provider_error(result.get("error"))
                         raise ValueError("模型响应失败，请重试或更换模型。")
                 return [result, bool(streaming)]
 
-            result, streaming = await step(f"model:{round_index}", request_round)
+            result, streaming = await step(f"model:{round_index}", lambda: retry.run(request_round, emit, checkpoint))
             tally_usage(result.get("usage") or {})
             if responses_api:
                 output = result.get("output", [])

@@ -14,9 +14,11 @@ from fastapi.responses import FileResponse, JSONResponse, Response, StreamingRes
 from .chat_answers import ChatAnswers
 from .chat_execution import execute_run
 from .chat_runs import ACTIVE, ChatRuns, RunCapacity, RunConflict
+from .model_resilience import ChatRetry, ModelUnavailable
 from .agent import ask_agent
 from .release import app_release
 from . import telemetry
+from .workspace import data_directory
 from .feedback_regression import blind_run, freeze
 from .feedback_replay import measure
 from .feedback import review_authorized, MAX_BYTES, forward_feedback
@@ -108,8 +110,23 @@ class CancellableStream(StreamingResponse):
 
 def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None, discovery_transport=None, embedder=None,
                wiki_author=write_articles, compaction_transport=None):
-    """Create a single-process API with per-session admission and a lifespan-managed dispatcher."""
+    """Create a private multi-account API for PUBLIC_ORIGIN, or a single local workspace."""
     port = port or int(os.getenv("PORT", "3211"))
+    if os.getenv("PUBLIC_ORIGIN"):
+        from .private_app import private_app
+        if store is not None:
+            raise ValueError("Private workspaces require an owner-specific store")
+        embedder = embedder or make_embedder(str(data_directory()))
+        return private_app(lambda other_load: _workspace_app(
+            importer=importer, agent=agent, port=port, discovery_transport=discovery_transport, embedder=embedder,
+            wiki_author=wiki_author, compaction_transport=compaction_transport, other_load=other_load), port=port)
+    return _workspace_app(store=store, importer=importer, agent=agent, port=port, discovery_transport=discovery_transport,
+                          embedder=embedder, wiki_author=wiki_author, compaction_transport=compaction_transport)
+
+
+def _workspace_app(*, importer, agent, port, discovery_transport, embedder, wiki_author, compaction_transport,
+                   store=None, other_load=lambda: 0):
+    """Own the service objects, job handles and dispatcher for a single workspace."""
     owned_store = store is None
     store = store or Store()
     checklists = ChecklistService(store)
@@ -120,7 +137,7 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
     cache = FeedCache(cache_url) if cache_url else None
     updates = SessionUpdates(os.getenv("SESSION_REDIS_URL", cache_url).strip())
     discovery = DiscoveryService(store, transport=discovery_transport, cache=cache)
-    data_dir = os.getenv("DATA_DIR", str(ROOT / "data"))
+    data_dir = str(data_directory())
     hybrid = HybridRetrieval(store, embedder or make_embedder(data_dir), serena_dir=data_dir)
     documents = DocumentIndexes(hybrid)
     checklist_jobs = {}
@@ -212,6 +229,7 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
     app = FastAPI(title="RepoPilot Python", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
     app.add_middleware(SiteAccessMiddleware, port=port)
     app.state.store = store
+    app.state.chat_load = lambda: len(live_sessions) + runs.admitted_count()
 
     def trim_jobs():
         if len(jobs) >= 30:
@@ -313,7 +331,7 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
         repo = get_repo(row["repo"])
         if action == "resume":
             idle(repo["id"])
-        result = runs.control(row["id"], action, version=repo["indexVersion"], foreground=len(live_sessions))
+        result = runs.control(row["id"], action, version=repo["indexVersion"], foreground=len(live_sessions) + other_load())
         if result["state"] == "queued":
             chat_available.set()
         await updates.publish("run:" + row["id"])
@@ -348,11 +366,13 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
         if session["id"] in live_sessions or (not detached and runs.active(repo["id"], session["id"])):
             raise ApiError(409, "此会话已有问答任务，请继续或停止该任务。")
         if not detached:
-            runs.require_capacity(len(live_sessions))
+            runs.require_capacity(len(live_sessions) + other_load())
         config = select_model(body.get("model"), body.get("effort"))
+        if not detached or runs.row(run_id) is None:
+            ChatRetry(config, answers.circuits).check_submission()
         frozen = answers.freeze(repo, session["id"], question, retrieval_mode, config, auto_wiki)
         if run_id is not None:
-            state = runs.start(run_id, repo["id"], session["id"], frozen, foreground=len(live_sessions))
+            state = runs.start(run_id, repo["id"], session["id"], frozen, foreground=len(live_sessions) + other_load())
             chat_available.set()
             return JSONResponse(state, status_code=202)
 
@@ -436,7 +456,7 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
             options = MODEL_OPTIONS[:]
             if not any(m["id"] == cfg["model"] for m in options):
                 options.append({"id": cfg["model"], "label": cfg["model"] + " · 服务端配置", "efforts": []})
-            return {"appRelease": app_release(), "modelConfigured": bool(cfg["key"] or cfg["deepseek_key"]), "model": cfg["model"], "models": options, "backend": "python", "importLimits": import_limits()}
+            return {"appRelease": app_release(), "privateWorkspace": bool(os.getenv("PUBLIC_ORIGIN")), "modelConfigured": bool(cfg["key"] or cfg["deepseek_key"]), "model": cfg["model"], "models": options, "backend": "python", "importLimits": import_limits()}
         if path == "/api/models":
             return {"models": await discover_models()}
         if path == "/api/repos/search":
@@ -794,6 +814,9 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
             return JSONResponse({"error": e.message}, status_code=e.status)
         except RunCapacity as e:
             return JSONResponse({"error": str(e)}, status_code=429)
+        except ModelUnavailable as e:
+            return JSONResponse({"error": str(e)}, status_code=429 if e.limited else 503,
+                                headers={"Retry-After": str(e.delay)} if e.delay else {})
         except DiscoveryUnavailable as e:
             return JSONResponse({"error": str(e)}, status_code=503)
         except (ChecklistConflict, SectionConflict, WikiConflict, RunConflict) as e:

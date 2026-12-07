@@ -8,6 +8,8 @@ from typing import Any
 
 import psycopg
 
+from .workspace import active, schema_name
+
 
 class Record(tuple):
     """Support named access, tuple unpacking and dict(row) across both drivers."""
@@ -31,15 +33,16 @@ def records(cursor) -> Callable[[Sequence[Any]], Record]:
 
 class Postgres:
     def __init__(self):
+        self.owner = active.get()
         self.transactions = []
         self._conn = self.connect()
         self._closed = False
 
-    @staticmethod
-    def connect():
+    def connect(self):
         if not os.getenv('DATABASE_URL') and not os.getenv('PGDATABASE'):
             raise ValueError('请配置 DATABASE_URL 或 PGDATABASE，不能自动选择数据库。')
         return psycopg.connect(os.getenv('DATABASE_URL') or '', autocommit=True, row_factory=records,
+                               **({"options": "-csearch_path=" + schema_name(self.owner)} if self.owner else {}),
                                connect_timeout=8, client_encoding='utf8', application_name='repopilot')
 
     @property

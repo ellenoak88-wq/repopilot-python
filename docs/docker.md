@@ -19,14 +19,15 @@ docker compose up -d --no-build --wait
 
 ## 通过 Nginx 提供 HTTPS 访问
 
-公网配置适用于共用项目和会话的团队。通过 Basic Auth 的成员都能读取和修改同一工作区的数据。PostgreSQL 17 保存会话和问答，Redis 传递更新通知和后台任务。只有 Nginx 发布端口，HTTP 请求重定向到 HTTPS，流式回答通过代理实时转发。
+公网配置为每个 登录账号创建私人工作区。仓库、对话、Wiki、清单和后台任务按账号隔离。PostgreSQL 17 保存会话和问答，Redis 传递更新通知和后台任务。只有 Nginx 发布端口，HTTP 请求重定向到 HTTPS，流式回答通过代理实时转发。
 
 1. 将域名指向服务器，开放 TCP 80 和 443。准备与域名匹配的证书。把完整证书链 `fullchain.pem` 和私钥 `privkey.pem` 放到只读挂载的目录中，确保文件或符号链接的目标在容器内可读。
-2. 在服务器上使用 `htpasswd -cB /srv/repopilot/htpasswd 用户名` 创建第一个账号，交互输入密码。添加后续账号时使用 `htpasswd -B /srv/repopilot/htpasswd 用户名`。允许 Nginx worker 读取该文件。
-3. 在原有 `.env` 中设置以下变量。域名使用小写，末尾省略斜线。已有部署请沿用原 Compose 项目名、数据库卷、数据库密码及数据目录。
+2. 在服务器上使用 `htpasswd -cB /srv/repopilot/htpasswd 用户名` 创建第一个账号，交互输入密码。添加后续账号时使用 `htpasswd -B /srv/repopilot/htpasswd 用户名`。应用容器使用 UID/GID 1000 读取密码文件。可执行 `sudo chown root:1000 /srv/repopilot/htpasswd && sudo chmod 640 /srv/repopilot/htpasswd`。已有 bcrypt 账号可以直接沿用。
+3. 用 `openssl rand -hex 32` 生成 JWT 签名密钥，填入下方的 `REPOPILOT_JWT_SECRET`。后端使用该密钥签发和验证设备凭证。保护服务器上的 `.env`。在原有 `.env` 中设置以下变量。域名使用小写，末尾省略斜线。已有部署请沿用原 Compose 项目名、数据库卷、数据库密码及数据目录。
 
    ```dotenv
    PUBLIC_ORIGIN=https://agent.example.com
+   REPOPILOT_JWT_SECRET=填写生成的64位十六进制密钥
    REPOPILOT_TLS_DIR=/srv/repopilot/tls
    REPOPILOT_HTPASSWD=/srv/repopilot/htpasswd
    CHAT_MAX_CONCURRENT=20
@@ -38,10 +39,18 @@ docker compose up -d --no-build --wait
    docker compose -f compose.yaml -f compose.production.yaml config -q
    docker compose -f compose.yaml -f compose.production.yaml up -d --build --wait
    curl -I http://agent.example.com/
-   curl -u 用户名 https://agent.example.com/api/health
+   curl -fsS https://agent.example.com/login >/dev/null
    ```
 
-HTTP 应返回 308，未认证的 HTTPS 请求应返回 401，认证后的健康检查应返回 `{"status":"ok"}`。通过脚本提交公网写请求时，携带与 `PUBLIC_ORIGIN` 完全一致的 `Origin`。证书由运维方签发和续期，替换后执行 `docker compose -f compose.yaml -f compose.production.yaml exec nginx nginx -s reload`。
+首次登录会获得一个空工作区。原单用户数据保存在原 schema，不会自动分给首位登录者。登录名和工作区的映射保存在 PostgreSQL 的 `repopilot_accounts` 表中，请勿将原登录名重新分配给另一人。使用完整的 `pg_dump` 备份账号映射及所有用户 schema，同时备份 `data/workspaces/` 下的索引和评测文件。保留一个 Web 进程；每个已创建的工作区使用一个常驻数据库连接，数据库连接预算应计入账号数和活跃 Worker。
+
+HTTP 应返回 308。浏览器访问 HTTPS 首页时跳转到登录表单，未登录的 API 请求返回 401，登录后的健康检查返回 `{"status":"ok"}`。通过脚本提交公网写请求时，携带与 `PUBLIC_ORIGIN` 完全一致的 `Origin`。证书由运维方签发和续期，替换后执行 `docker compose -f compose.yaml -f compose.production.yaml exec nginx nginx -s reload`。
+
+### 登录凭证
+
+浏览器在 `/login` 提交账号和密码。后端验证 bcrypt 后，将 HS256 JWT 写入仅本站可用的 Secure、HttpOnly、SameSite=Lax Cookie。每次登录创建独立的 Redis 记录，有效期固定为 12 小时。每次新的受保护请求都会检查签名、签发站点、有效期、设备记录和当前密码文件。点击「退出登录」会撤销本设备，其他设备可以继续使用。已开始的流和后台问答沿用原有生命周期。
+
+生产 Compose 单独启动 `auth-redis`，使用命名卷持久化会话。服务不可用时，应用返回 503；恢复后仍有效的设备可继续使用。清空会话卷或轮换签名密钥会让所有用户重新登录。更新密码或删除账号后，若 `htpasswd` 替换了宿主机文件，请执行 `docker compose -f compose.yaml -f compose.production.yaml up -d --force-recreate --no-deps app` 刷新文件挂载。登录名继续映射到原来的私人工作区。
 
 ### 问答并发
 

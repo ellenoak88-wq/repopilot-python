@@ -1,8 +1,25 @@
-# Combine with compose.yaml. The application, PostgreSQL and both Redis services stay private.
+# Combine with compose.yaml. The application, PostgreSQL and Redis services stay private.
 services:
   app:
     environment:
       PUBLIC_ORIGIN: ${PUBLIC_ORIGIN:?set the canonical HTTPS origin}
+      REPOPILOT_JWT_SECRET: ${REPOPILOT_JWT_SECRET:?set a random 64-character hex signing key}
+      AUTH_REDIS_URL: redis://auth-redis:6379/0
+      REPOPILOT_PASSWORD_FILE: /run/repopilot/htpasswd
+    depends_on:
+      auth-redis: {condition: service_healthy}
+    volumes:
+      - type: bind
+        source: ${REPOPILOT_HTPASSWD:?absolute path to htpasswd file}
+        target: /run/repopilot/htpasswd
+        read_only: true
+        bind: {create_host_path: false}
+  worker:
+    environment:
+      REPOPILOT_PRIVATE_WORKSPACES: "1"
+  chat-worker:
+    environment:
+      REPOPILOT_PRIVATE_WORKSPACES: "1"
   nginx:
     ports: !override
       - "80:80"
@@ -17,8 +34,17 @@ services:
         target: /etc/nginx/tls
         read_only: true
         bind: {create_host_path: false}
-      - type: bind
-        source: ${REPOPILOT_HTPASSWD:?absolute path to htpasswd file}
-        target: /etc/nginx/repopilot.htpasswd
-        read_only: true
-        bind: {create_host_path: false}
+  auth-redis:
+    image: redis:7.4-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory-policy", "noeviction"]
+    volumes:
+      - auth-sessions:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+volumes:
+  auth-sessions:

@@ -105,7 +105,7 @@ COMPRESSION_PROMPT = (
 )
 
 
-async def compact_turn(question, answer, sources, previous, config, transport=None):
+async def compact_turn(question, answer, sources, previous, config, transport=None, *, retry=None):
     """Use one bounded model call, with an extractive checkpoint on provider failure."""
     if config.get("key"):
         paths = {s["id"]: s["path"] for s in sources if s.get("id") and s.get("path")}
@@ -122,7 +122,7 @@ async def compact_turn(question, answer, sources, previous, config, transport=No
                     {"role": "user", "content": json.dumps(packet, ensure_ascii=False)}]
         try:
             async with asyncio.timeout(30):
-                raw = await request_json(messages, config, transport, max_tokens=1200, timeout=30)
+                raw = await request_json(messages, config, transport, max_tokens=1200, timeout=30, retry=retry)
             if not isinstance(raw, dict):
                 raise ValueError("Invalid checkpoint")
             checkpoint = {}

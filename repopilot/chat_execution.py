@@ -6,21 +6,49 @@ from . import telemetry
 from .chat_runs import RunUnavailable
 
 
+PREVIEW_LENGTH = 160
+PREVIEW_INCREMENT = 40
+
+
 class Progress:
-    """Replay committed steps in order and buffer outgoing events until the next checkpoint."""
+    """Replay committed steps and publish a bounded answer prefix while the model is working."""
     def __init__(self, runs, run_id, epoch, updates):
         self.runs, self.run_id, self.epoch, self.updates = runs, run_id, epoch, updates
         self.saved = runs.steps(run_id)
+        self.retry_history = runs.retry_events(run_id)
         self.position = 0
         self.events = []
+        self.prefix = ""
+        self.sent_length = 0
+        self.preview_changed = asyncio.Event()
 
     def emit(self, event):
         if self.position < len(self.saved):
             return
-        if event["type"] == "delta" and self.events and self.events[-1]["type"] == "delta":
-            self.events[-1]["delta"] += event["delta"]
+        if event["type"] in {"retry-wait", "retry-start", "retry-end"}:
+            self.runs.retry_event(self.run_id, self.epoch, event)
+            self.preview_changed.set()
+        elif event["type"] == "answer-reset":
+            if self.prefix:
+                self.runs.preview(self.run_id, self.epoch, "")
+                self.preview_changed.set()
+            self.prefix = ""
+            self.sent_length = 0
+        elif event["type"] == "delta":
+            self.prefix += event["delta"][:PREVIEW_LENGTH - len(self.prefix)]
+            size = len(self.prefix)
+            if size > self.sent_length and (not self.sent_length or size == PREVIEW_LENGTH
+                                             or size - self.sent_length >= PREVIEW_INCREMENT):
+                self.show_preview(self.prefix)
+                self.sent_length = size
         else:
             self.events.append(event)
+
+    def show_preview(self, text):
+        """Publish an absolute preview so redelivery or a revised finding cannot duplicate text."""
+        if self.position >= len(self.saved) and text:
+            self.runs.preview(self.run_id, self.epoch, text[:PREVIEW_LENGTH])
+            self.preview_changed.set()
 
     async def boundary(self):
         self.runs.boundary(self.run_id, self.epoch)
@@ -60,8 +88,14 @@ async def execute_run(runs, answers, updates, run_id, after_save, *, signals=Non
 
             async def heartbeats():
                 while True:
-                    await asyncio.sleep(1)
+                    try:
+                        await asyncio.wait_for(progress.preview_changed.wait(), timeout=1)
+                    except TimeoutError:
+                        pass
                     runs.heartbeat(run_id, epoch)
+                    if progress.preview_changed.is_set():
+                        progress.preview_changed.clear()
+                        await updates.publish("run:" + run_id)
 
             task = asyncio.create_task(answer())
             watcher = asyncio.create_task(heartbeats())

@@ -12,6 +12,11 @@ from pathlib import Path
 from .chunking import CHUNKER_VERSION
 
 
+from psycopg.conninfo import make_conninfo
+
+from .workspace import active, schema_name
+
+
 ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -76,11 +81,18 @@ class Evaluation:
 
     async def _run(self, job, output):
         process = None
+        env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
+        if owner := active.get():
+            # Explicit DSN options override PGOPTIONS. Pin the child's DSN as well.
+            env["DATABASE_URL"] = make_conninfo(env.get("DATABASE_URL") or "",
+                                                options="-csearch_path=" + schema_name(owner))
+            self.data_dir.mkdir(parents=True, exist_ok=True)
+            env["DATA_DIR"] = str(self.data_dir)
         try:
             process = await asyncio.create_subprocess_exec(
                 sys.executable, "-m", "eval.run_loopforge", *(["--db", str(self.filename)] if self.filename else []), "--mode", "compare",
                 *(["--post-search"] if job["postSearch"] else []), "--split", job["split"], "--output", str(output), cwd=ROOT,
-                env={**os.environ, "PYTHONIOENCODING":"utf-8"},
+                env=env,
                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
             error = "评测失败，请检查索引状态与数据目录。"
             assert process.stdout is not None  # Created with stdout=PIPE above.

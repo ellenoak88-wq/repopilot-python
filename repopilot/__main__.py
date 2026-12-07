@@ -9,7 +9,7 @@ def main():
     load_dotenv(Path(__file__).resolve().parent.parent / ".env")
     from .migrate_pg import migrate
     legacy = Path(os.getenv("DATA_DIR", str(Path(__file__).resolve().parent.parent / "data"))) / "repopilot.db"
-    if legacy.is_file():
+    if not os.getenv("PUBLIC_ORIGIN") and legacy.is_file():
         result = migrate(legacy)
         if result is not None:
             print(f"SQLite → PostgreSQL: {result}", flush=True)

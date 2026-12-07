@@ -3,6 +3,8 @@ import json
 import os
 import time
 
+from .model_resilience import ModelCircuits
+
 ACTIVE = ("queued", "running", "pausing", "paused")
 ACTIVE_SQL = "('queued','running','pausing','paused')"
 LEASE_SECONDS = 20
@@ -39,6 +41,7 @@ class ChatRuns:
         with self.db:
             if store.postgres:
                 self.db.execute("SELECT pg_advisory_xact_lock(629827143)")
+            ModelCircuits(store).install()
             self.db.executescript(f"""
                 CREATE TABLE IF NOT EXISTS chat_runs (
                     id TEXT PRIMARY KEY, repo TEXT NOT NULL,
@@ -85,9 +88,13 @@ class ChatRuns:
         return self.store._one(sql + (" AND session_id=?" if session else ""),
                                (repo, session) if session else (repo,))
 
+    def admitted_count(self):
+        """Return the number of durable runs holding a chat slot in this workspace."""
+        return self.db.execute("SELECT count(*) FROM chat_runs WHERE state IN ('queued','running','pausing')").fetchone()[0]
+
     def require_capacity(self, foreground=0):
         """Count admitted queued/running/pausing jobs plus foreground streams; paused jobs keep only their session."""
-        count = self.db.execute("SELECT count(*) FROM chat_runs WHERE state IN ('queued','running','pausing')").fetchone()[0]
+        count = self.admitted_count()
         if count + foreground >= self.limit:
             raise RunCapacity(f"问答已达到 {self.limit} 路并发上限，请稍后重试。")
 
@@ -215,6 +222,24 @@ class ChatRuns:
     def steps(self, run_id):
         return [(name, json.loads(result)) for name, result in self.db.execute(
             "SELECT name,result FROM chat_run_steps WHERE run_id=? ORDER BY position", (run_id,)).fetchall()]
+
+    def preview(self, run_id, epoch, text):
+        """Append a replaceable draft for SSE replay without committing an answer or advancing a step."""
+        with self.db:
+            row = self._owned(run_id, epoch)
+            if row["state"] == "running":
+                self._append(row, [{"type": "answer-preview", "text": text}])
+
+    def retry_events(self, run_id):
+        """Recover the run-wide retry budget and any unfinished backoff after a worker restart."""
+        return [json.loads(payload) for payload, in self.db.execute(
+            f"SELECT payload FROM chat_run_events WHERE run_id=? AND {self.store.field('payload', 'type')} "
+            "IN ('retry-wait','retry-start') ORDER BY seq", (run_id,)).fetchall()]
+
+    def retry_event(self, run_id, epoch, event):
+        """Publish retry progress immediately, fenced by the same lease as answer checkpoints."""
+        with self.db:
+            self._append(self._owned(run_id, epoch), [event])
 
     def checkpoint(self, run_id, epoch, position, name, result, events):
         """Persist a step and its events together, rejecting expired or superseded workers."""

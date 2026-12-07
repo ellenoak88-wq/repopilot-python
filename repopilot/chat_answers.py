@@ -10,6 +10,7 @@ from .completion import complete, load_index
 from .conversation import HISTORY_LIMIT, RECENT_TURNS, compact_turn, continuation_state, followup_search_hint, summarize
 from .gap_retrieval import soft_search
 from .models import select_model
+from .model_resilience import ChatRetry, ModelCircuits
 from .release import app_release
 from .store import now
 
@@ -19,6 +20,7 @@ class ChatAnswers:
     def __init__(self, store, hybrid, documents, data_dir, agent, compaction_transport=None):
         self.store, self.hybrid, self.documents = store, hybrid, documents
         self.data_dir, self.agent, self.compaction_transport = data_dir, agent, compaction_transport
+        self.circuits = ModelCircuits(store)
 
     def freeze(self, repo, session_id, question, mode, config, auto_wiki):
         """Capture conversation hints and version identifiers without persisting provider credentials."""
@@ -78,7 +80,8 @@ class ChatAnswers:
             items = await asyncio.to_thread(soft_search, indexed_chunks, query, kind)
             return complete_sources(dict(items=items, actual="soft", warning=""))
 
-        kwargs: dict[str, Any] = dict(repo=repo, files=indexed_files, chunks=indexed_chunks, question=question, retriever=retrieve,
+        retry = ChatRetry(config, self.circuits, prior=progress.retry_history if progress else ())
+        kwargs: dict[str, Any] = dict(repo=repo, files=indexed_files, chunks=indexed_chunks, question=question, retriever=retrieve, retry=retry,
                       history=recent, summary=summary, config=config)
         if handoff:
             kwargs["continuation"] = handoff
@@ -99,7 +102,8 @@ class ChatAnswers:
         async def compress():
             with telemetry.operation("chat.compact"):
                 checkpoint, method = await compact_turn(
-                    question, result["answer"], result.get("sources") or [], handoff, config, self.compaction_transport
+                    question, result["answer"], result.get("sources") or [], handoff, config, self.compaction_transport,
+                    retry=retry,
                 )
             entry = {"label": "更新会话状态", "detail": (
                 "已由本轮模型压缩，供连续追问使用" if method == "model" else "本轮采用本地提取"
