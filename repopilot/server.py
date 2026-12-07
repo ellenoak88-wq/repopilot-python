@@ -473,7 +473,14 @@ def _workspace_app(*, importer, agent, port, discovery_transport, embedder, wiki
                                        since=q.get("since", "daily"), topic=q.get("topic", ""), refresh=q.get("refresh") == "1")
         if path == "/api/wiki/auto":
             repo = get_repo(q.get("repo"))
+            if topic := q.get("topic"):
+                edition = auto_wiki.view(repo)
+                if topic not in edition["pages"]:
+                    raise ApiError(404, "专题已更新，请返回列表重新选择。")
+                return {**edition, "pages": {topic: edition["pages"][topic]}}
             auto_wiki.request(repo)
+            if q.get("summary") == "1":
+                return {**auto_wiki.view(repo, summary=True), "saved": wiki.pages(repo["id"])}
             return auto_wiki.view(repo)
         if path == "/api/wiki":
             return wiki.pages(get_repo(q.get("repo"))["id"])

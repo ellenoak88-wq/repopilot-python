@@ -14,6 +14,7 @@ function button(text, action, className = 'secondary') {
   return node;
 }
 
+/** Browse published topics on demand. Closing the dialog cancels its current read. */
 export function createWiki({api, openFile}) {
   const dialog = element('dialog', undefined, 'wiki-dialog');
   dialog.setAttribute('aria-labelledby', 'wiki-heading');
@@ -22,25 +23,24 @@ export function createWiki({api, openFile}) {
   document.body.append(dialog);
   const heading = dialog.querySelector('h2'), body = dialog.querySelector('[data-body]');
   const status = dialog.querySelector('[role=status]'), close = dialog.querySelector('button');
-  let repo, pending = false;
-  close.onclick = () => dialog.close();
-  dialog.addEventListener('cancel', event => { if (pending) event.preventDefault(); });
+  let repo, controller, refreshTimer;
+  function stopReading() {
+    clearTimeout(refreshTimer);
+    controller?.abort();
+  }
+  close.onclick = () => { stopReading(); dialog.close(); };
+  dialog.addEventListener('close', () => { if (!dialog.open) stopReading(); });
 
   async function run(action) {
-    if (pending) return;
-    pending = true;
-    body.inert = true;
-    close.disabled = true;
+    stopReading();
+    controller = new AbortController();
+    const {signal} = controller;
     status.textContent = '正在读取…';
     try {
-      await action();
-      status.textContent = '';
+      await action(signal);
+      if (!signal.aborted) status.textContent = '';
     } catch (error) {
-      status.textContent = error.message;
-    } finally {
-      pending = false;
-      body.inert = false;
-      close.disabled = false;
+      if (!signal.aborted) status.textContent = error.message;
     }
   }
 
@@ -48,10 +48,6 @@ export function createWiki({api, openFile}) {
     heading.textContent = title;
     body.replaceChildren(...children);
     dialog.scrollTop = 0;
-  }
-
-  function detail(id) {
-    return api('/api/wiki/detail?' + new URLSearchParams({repo:repo.id, id}));
   }
 
   function section(entry, version) {
@@ -81,11 +77,9 @@ export function createWiki({api, openFile}) {
     return article;
   }
 
-  let refreshTimer;
-  dialog.addEventListener('close', () => clearTimeout(refreshTimer));
-
-  function article(key, edition) {
-    clearTimeout(refreshTimer);
+  async function article(key, signal) {
+    const edition = await api('/api/wiki/auto?' + new URLSearchParams({repo:repo.id, topic:key}), undefined, signal);
+    if (signal.aborted || !dialog.open) return;
     const page = edition.pages[key];
     const content = page.facts.map(f => f.text + ' ' + f.sources.map(id => '[' + id + ']').join(' ')).join('\n\n');
     const info = page.engine ? 'Agent 提炼 · ' + page.engine : '本地源码导览';
@@ -95,35 +89,39 @@ export function createWiki({api, openFile}) {
     if (page.related.length) related.append(element('h3', '关联专题'));
     for (const link of page.related) {
       const refs = link.sources.map(id => '[' + id + ']').join(' ');
-      related.append(button(link.label + ' · ' + link.reason + ' ' + refs, () => article(link.key, edition)));
+      related.append(button(link.label + ' · ' + link.reason + ' ' + refs, () => run(s => article(link.key, s))));
     }
     show(page.title, button('返回专题列表', () => run(library)), entry, related);
   }
 
-  async function library() {
-    clearTimeout(refreshTimer);
-    const params = new URLSearchParams({repo:repo.id});
-    const [edition, saved] = await Promise.all([api('/api/wiki/auto?' + params), api('/api/wiki?' + params)]);
+  async function library(signal) {
+    const params = new URLSearchParams({repo:repo.id, summary:'1'});
+    const edition = await api('/api/wiki/auto?' + params, undefined, signal);
+    if (signal.aborted || !dialog.open) return;
+    const saved = edition.saved;
     const list = element('div', undefined, 'wiki-list');
     if (edition.running) list.append(element('p', '正在根据项目源码更新专题…'));
     if (edition.error) list.append(element('p', edition.error));
     if (edition.version && edition.version !== edition.currentVersion) list.append(element('p', '以下专题来自上一次索引。'));
     for (const [key, page] of Object.entries(edition.pages)) {
-      list.append(button(page.title + (page.engine ? '' : ' · 源码导览'), () => article(key, edition)));
+      list.append(button(page.title + (page.engine ? '' : ' · 源码导览'), () => run(s => article(key, s))));
     }
     if (!edition.running && !Object.keys(edition.pages).length) list.append(element('p', '当前索引没有可编写专题的文本。'));
     if (saved.length) {
       const archive = element('details');
       archive.append(element('summary', '手动保存的专题 · ' + saved.length));
       for (const page of saved) {
-        archive.append(button(page.title, () => run(async () => {
-          clearTimeout(refreshTimer);
-          const item = await detail(page.id);
+        archive.append(button(page.title, () => run(async signal => {
+          const item = await api('/api/wiki/detail?' + new URLSearchParams({repo:repo.id, id:page.id}), undefined, signal);
+          if (signal.aborted || !dialog.open) return;
           const remove = button('删除手动专题', () => {
             if (!confirm('删除手动专题「' + item.title + '」及其中保存的全部结论？')) return;
-            run(async () => {
-              await api('/api/wiki/delete', {repo:repo.id, pageId:item.id, revision:item.revision});
-              await library();
+            run(async signal => {
+              remove.disabled = true;
+              try {
+                await api('/api/wiki/delete', {repo:repo.id, pageId:item.id, revision:item.revision});
+                if (!signal.aborted && dialog.open) await library(signal);
+              } finally { remove.disabled = false; }
             });
           });
           const actions = element('div', undefined, 'dialog-heading');
@@ -139,7 +137,7 @@ export function createWiki({api, openFile}) {
   }
 
   return async function open(repository) {
-    if (pending || dialog.open) return;
+    if (dialog.open) return;
     repo = repository;
     dialog.querySelector('[data-repo]').textContent = repo.id;
     show('项目 Wiki');

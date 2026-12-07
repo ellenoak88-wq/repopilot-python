@@ -258,9 +258,16 @@ class AutoWiki:
             if self.workers.get(rid) is asyncio.current_task():
                 self.workers.pop(rid, None)
 
-    def view(self, repo):
+    def view(self, repo, *, summary=False):
+        """Read the published edition; the browser catalog only needs titles and authorship."""
         row = self.store._one("SELECT * FROM wiki_editions WHERE repo=?", (repo["id"],))
         pages = json.loads(row["pages"]) if row else {}
+        edition = {"version": row["published_version"] if row else "",
+                   "currentVersion": repo["indexVersion"], "running": repo["id"] in self.workers,
+                   "error": row["error"] if row else ""}
+        if summary:
+            return {**edition, "pages": {key: {"title": page["title"], "engine": page.get("engine")}
+                                         for key, page in pages.items()}}
         for page in pages.values():
             page["related"] = []
         for key, page in pages.items():
@@ -285,9 +292,7 @@ class AutoWiki:
                 if not any(existing["key"] == key for existing in target["related"]):
                     target["related"].append({"key": key, "label": page["title"], "reason": "被此专题引用",
                                               "sources": []})
-        return {"pages": pages, "version": row["published_version"] if row else "",
-                "currentVersion": repo["indexVersion"], "running": repo["id"] in self.workers,
-                "error": row["error"] if row else ""}
+        return {**edition, "pages": pages}
 
     def hints(self, repo, question, *, evidence=False):
         view = self.view(repo)

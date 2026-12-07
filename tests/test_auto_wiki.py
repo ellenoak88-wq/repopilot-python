@@ -46,6 +46,12 @@ async def test_auto_wiki_lifecycle_across_sessions_and_sync(monkeypatch):
 
         await c.get("/api/repo", params={"id":repo["id"]})
         first = await ready()
+        catalog = (await c.get("/api/wiki/auto", params={**params, "summary":"1"})).json()
+        assert catalog["saved"] == [] and set(catalog["pages"]) == set(first["pages"])
+        assert set(catalog["pages"]["overview"]) == {"title", "engine"}
+        detail = (await c.get("/api/wiki/auto", params={**params, "topic":"overview"})).json()
+        assert detail["pages"] == {"overview": first["pages"]["overview"]}
+        assert (await c.get("/api/wiki/auto", params={**params, "topic":"removed"})).status_code == 404
         assert first["pages"]["overview"]["related"][0]["key"] == "implementation"
         assert any(l["key"] == "overview" for l in first["pages"]["implementation"]["related"])
         assert len(calls) == 1

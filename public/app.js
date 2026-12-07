@@ -107,8 +107,8 @@ const sidebarUI = createSidebar({
   loadSessions:repo=>api('/api/sessions?' + new URLSearchParams({repo})),
 });
 const el = (tag, className, text) => { const node = document.createElement(tag); if (className) node.className = className; if (text !== undefined) node.textContent = text; return node; };
-async function api(path, body) {
-  const response = await fetch(path, body === undefined ? {} : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+async function api(path, body, signal) {
+  const response = await fetch(path, body === undefined ? {signal} : { signal, method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   if (response.status === 401) { window.location.replace('/login'); throw Error('请重新登录。'); }
   const data = await response.json(); if (!response.ok) throw Error(data.error || '请求失败。'); return data;
 }
@@ -121,7 +121,7 @@ function setBusy(value) {
   sidebarUI.setBusy(value);
   retrieval?.setBusy(value);
   for (const node of document.querySelectorAll('button, #repo-url, #model-choice, #custom-model, #effort-choice')) {
-    if (node.closest('#repo-navbar, #tool-drawer, .code-reader, #sources, .repository-browser, #checklist-panel, #discover, #evaluation-panel, #document-index, .sections-dialog, #repo-list, .sidebar-menu') || node.matches('.citation, .file-item')) continue;
+    if (node.closest('#repo-navbar, #tool-drawer, .code-reader, .wiki-dialog, #sources, .repository-browser, #checklist-panel, #discover, #evaluation-panel, #document-index, .sections-dialog, #repo-list, .sidebar-menu') || node.matches('.citation, .file-item')) continue;
     node.disabled = value;
   }
   updateRunControls();
@@ -810,15 +810,22 @@ $('custom-model').oninput = () => updateEfforts();
 $('custom-model').onkeydown = event => {
   if (event.key === 'Enter' && !event.isComposing) event.preventDefault();
 };
+let fetchingModels = false, loadedModels = false;
+/** Discover provider models on demand without blocking project navigation or chat. */
 async function refreshModels(quiet = false) {
-  if (busy) return;
-  setBusy(true);
+  if (fetchingModels) return;
+  fetchingModels = true;
+  $('refresh-models').disabled = true;
   try {
     const data = await api('/api/models');
     modelCatalog = [...data.models, ...modelCatalog.filter(m => !data.models.some(p => p.id === m.id))];
     renderModelChoices();
-
-  } catch (error) { if (!quiet) toast(error.message); } finally { setBusy(false); }
+    updateEfforts(false);
+    loadedModels = true;
+  } catch (error) { if (!quiet) toast(error.message); } finally {
+    fetchingModels = false;
+    $('refresh-models').disabled = false;
+  }
 }
 $('refresh-models').onclick = () => refreshModels();
 $('effort-choice').onchange = () => updateEfforts(false);
@@ -826,7 +833,10 @@ function setModelMenu(open, restoreFocus = false) {
   setModelList(false);
   $('model-panel').classList.toggle('hidden', !open);
   $('model-toggle').setAttribute('aria-expanded', String(open));
-  if (open) $('model-list-toggle').focus();
+  if (open) {
+    $('model-list-toggle').focus();
+    if (modelConfigured && !loadedModels) void refreshModels(true);
+  }
   else if (restoreFocus) $('model-toggle').focus();
 }
 $('model-toggle').onclick = () => setModelMenu($('model-panel').classList.contains('hidden'));
@@ -854,7 +864,6 @@ async function init() {
     if ([...$('effort-choice').options].some(o => o.value === savedEffort)) $('effort-choice').value = savedEffort;
     updateEfforts(false);
     await refreshRepos();
-    if (modelConfigured) await refreshModels(true);
     let remembered;
     try { remembered = JSON.parse(sessionStorage.getItem('repopilot-active-chat') || 'null'); } catch {}
     if (remembered?.repo && remembered?.sessionId) await openRepo(remembered.repo, remembered.sessionId).catch(() => rememberChat());
