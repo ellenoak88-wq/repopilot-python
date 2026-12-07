@@ -1,3 +1,5 @@
+import json
+
 import httpx
 import pytest
 
@@ -55,6 +57,54 @@ def test_missing_evidence_is_marked_without_invented_commands():
     assert len(tasks) == 1 and tasks[0]["stage"] == "code"
     assert {gap["stage"] for gap in gaps} == {"understand", "setup", "test", "contribute"}
     assert not any("pip install" in t["description"] for t in tasks)
+
+
+@pytest.mark.parametrize("bad_reply", ["missing_task", "invalid_json"])
+async def test_model_checklist_repairs_one_invalid_reply(state, bad_reply):
+    _, repo, service = state
+    calls = []
+
+    def provider(request):
+        messages = json.loads(request.content)["messages"]
+        tasks = json.loads(messages[1]["content"])["tasks"]
+        keys = [task["id"] for task in tasks]
+        descriptions = {key: {"summary": "核对项目入口。", "detail": "按引用位置检查实现。"} for key in keys}
+        calls.append(keys)
+        if len(calls) == 1:
+            descriptions.pop(keys[-1])
+        reply = json.dumps({"introduction": "先阅读项目说明。", "descriptions": descriptions})
+        if bad_reply == "invalid_json" and len(calls) == 1:
+            reply = "invalid JSON"
+        return httpx.Response(200, json={"choices": [{"message": {"content": reply}, "finish_reason": "stop"}]})
+
+    config = {"model": "deepseek-flash", "base": "https://model.test", "key": "fixture"}
+    result = await service.generate_model(repo, None, 0, config, transport=httpx.MockTransport(provider))
+    assert calls == [[f"T{i+1}" for i in range(len(calls[0]))]] * 2
+    original, _ = build_tasks(DEMO["files"])
+    assert [task["id"] for task in result["plan"]["tasks"]] == [task["id"] for task in original]
+    assert all(task["description"] == "按引用位置检查实现。" for task in result["plan"]["tasks"])
+
+
+@pytest.mark.parametrize(("reason", "message", "calls"), [
+    ("length", "长度上限", 1), ("content_filter", "过滤", 1), ("stop", "自动重试后.*introduction", 2),
+])
+async def test_model_checklist_failure_preserves_previous_plan(state, reason, message, calls):
+    _, repo, service = state
+    previous = service.generate(repo, None, 0)["plan"]
+    requests = []
+
+    def provider(request):
+        requests.append(request)
+        event = {"choices": [{"delta": {"content": "{}"}, "finish_reason": reason}]}
+        return httpx.Response(200, headers={"content-type": "text/event-stream"},
+                              text=f"data: {json.dumps(event)}\n\ndata: [DONE]\n\n")
+
+    config = {"model": "deepseek-flash", "base": "https://model.test", "key": "fixture"}
+    with pytest.raises(ValueError, match=message):
+        await service.generate_model(repo, previous["id"], previous["revision"], config,
+                                     transport=httpx.MockTransport(provider))
+    assert len(requests) == calls
+    assert service.view(repo)["plan"] == previous
 
 
 def test_progress_notes_persist_and_regeneration_preserves_same_evidence(state):

@@ -8,6 +8,18 @@ from .model_resilience import InterruptedStream, classify_provider_error
 MAX_EVENT = 2_000_000
 
 
+class IncompleteModelOutput(ValueError):
+    """The provider explicitly stopped generation before delivering a complete result."""
+
+
+def check_finish_reason(reason):
+    """Reject truncated or filtered completions before consumers parse partial output."""
+    if reason == "length":
+        raise IncompleteModelOutput("模型输出达到长度上限。")
+    if reason == "content_filter":
+        raise IncompleteModelOutput("模型服务过滤了本次输出。")
+
+
 async def read_sse(chunks):
     decoder = codecs.getincrementaldecoder("utf-8")("strict")
     buffer, lines, event_size = "", [], 0
@@ -46,7 +58,7 @@ async def consume_provider_stream(response, responses_api, on_delta, *, capture_
             if data.get("type") in ("response.output_text.delta", "response.refusal.delta"):
                 on_delta(data.get("delta", ""))
             if data.get("type") == "response.incomplete":
-                raise ValueError("模型输出达到预算上限，请降低思考强度或缩小问题。")
+                raise IncompleteModelOutput("模型输出未完成，请降低思考强度或缩小问题。")
             if data.get("type") == "response.completed":
                 final_response, completed = data.get("response"), True
         else:
@@ -63,8 +75,7 @@ async def consume_provider_stream(response, responses_api, on_delta, *, capture_
                     call["id"] = part["id"]
                 for name in ("name", "arguments"):
                     call["function"][name] += part.get("function", {}).get(name, "")
-            if choice.get("finish_reason") in ("length", "content_filter"):
-                raise ValueError("模型输出未完成，请缩小问题或更换模型。")
+            check_finish_reason(choice.get("finish_reason"))
             if choice.get("finish_reason"):
                 completed = True
     if not completed:

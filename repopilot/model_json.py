@@ -8,7 +8,7 @@ import httpx
 from . import telemetry
 from .models import DEEPSEEK_FLASH, uses_responses
 from .model_resilience import check_response, TransientFailure
-from .stream import consume_provider_stream
+from .stream import IncompleteModelOutput, check_finish_reason, consume_provider_stream
 
 
 @telemetry.measured("llm.structured")
@@ -48,13 +48,12 @@ async def request_json(messages, config, transport=None, *, max_tokens, timeout=
         on_usage(data.get("usage") or {})
     if responses:
         if data.get("status") in ("failed", "incomplete"):
-            raise ValueError("模型输出未完成")
+            raise IncompleteModelOutput("模型输出未完成。")
         raw = "".join(part.get("text", "") for item in data.get("output", []) if item.get("type") == "message"
                       for part in item.get("content", []) if part.get("type") == "output_text")
     else:
         choice = data["choices"][0]
-        if choice.get("finish_reason") in ("length", "content_filter"):
-            raise ValueError("模型输出未完成")
+        check_finish_reason(choice.get("finish_reason"))
         raw = choice["message"]["content"]
     raw = re.sub(r"^\s*```(?:json)?\s*|\s*```\s*$", "", raw, flags=re.I)
     return json.loads(raw)
