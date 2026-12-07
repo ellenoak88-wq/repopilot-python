@@ -9,12 +9,12 @@ import sys
 from contextlib import suppress
 from pathlib import Path
 
-from .chunking import CHUNKER_VERSION
+from repopilot.chunking import CHUNKER_VERSION
 
 
 from psycopg.conninfo import make_conninfo
 
-from .workspace import active, schema_name
+from repopilot.workspace import active, schema_name
 
 
 ROOT = Path(__file__).resolve().parent.parent

@@ -101,16 +101,6 @@
     </form>
     <p id="code-search-status" class="code-search-status" role="status">输入函数名或关键词搜索代码，无需调用模型。</p>
     <div id="code-search-results"></div>
-        <fieldset id="evaluation-panel" class="hidden">
-          <legend>检索评测</legend>
-          <div class="retrieval-actions">
-            <label>题集 <select id="evaluation-split"><option value="dev">开发集</option><option value="test">保留测试集</option></select></label>
-            <label><input id="evaluation-post-search" type="checkbox">含 Agent 补搜（调用模型）</label>
-            <button id="evaluation-run" type="button" class="secondary">运行对照评测</button>
-            <a id="evaluation-download" class="hidden" download>下载最近报告</a>
-          </div>
-          <p id="evaluation-status" role="status"></p>
-        </fieldset>
         </section>
         <section id="tool-checklist" class="drawer-body" aria-labelledby="nav-checklist" hidden>
 <div id="checklist-rebuild-confirm" class="drawer-confirm" role="group" aria-label="确认重新生成" hidden><p>重新生成会重置旧清单的完成状态和备注。</p><button type="button" class="secondary" id="checklist-rebuild-cancel">取消</button> <button type="button" class="primary" id="checklist-rebuild-accept">确认重新生成</button></div>

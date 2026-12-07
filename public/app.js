@@ -3,7 +3,6 @@ import { createSessionSync } from './session-sync.js';
 import { createSections } from './sections.js';
 import { createWiki } from './wiki.js';
 import { createDocumentIndex } from './document-index.js';
-import { createRetrieval } from './retrieval.js';
 import { createReader } from './reader.js';
 import { createExplorer } from './explorer.js';
 import { createDiscovery } from './discovery.js';
@@ -97,7 +96,7 @@ const openFile = createReader(message => toast(message), {
 const explorer = createExplorer(openFile);
 const checklist = createChecklist(openFile, () => showTool('checklist', false));
 const documentIndex = createDocumentIndex();
-const retrieval = createRetrieval();
+let retrieval = null;
 const discovery = createDiscovery(url => importRepository(url, true));
 const openWiki = createWiki({api, openFile:createReader(message => toast(message))});
 $('wiki-open').onclick = () => { if (active) openWiki(active); };
@@ -120,7 +119,7 @@ function setBusy(value) {
   discovery.setBusy(value);
   sectionsUI.setBusy(value);
   sidebarUI.setBusy(value);
-  retrieval.setBusy(value);
+  retrieval?.setBusy(value);
   for (const node of document.querySelectorAll('button, #repo-url, #model-choice, #custom-model, #effort-choice')) {
     if (node.closest('#repo-navbar, #tool-drawer, .code-reader, #sources, .repository-browser, #checklist-panel, #discover, #evaluation-panel, #document-index, .sections-dialog, #repo-list, .sidebar-menu') || node.matches('.citation, .file-item')) continue;
     node.disabled = value;
@@ -318,6 +317,11 @@ async function openRepo(id, sessionId) {
   const opening=++repoOpenVersion;
   const result = await api(`/api/repo?id=${encodeURIComponent(id)}${sessionId ? `&session=${encodeURIComponent(sessionId)}` : ''}`);
   if(opening!==repoOpenVersion)return;
+  if (result.evaluation && !retrieval) {
+    const {createRetrieval} = await import('./retrieval.js');
+    if (opening !== repoOpenVersion) return;
+    retrieval = createRetrieval();
+  }
   detachChat();
   const entering = active?.id !== id || !$('welcome').classList.contains('hidden');
   if (entering || currentSession?.id !== result.session.id || active?.indexVersion !== result.repo.indexVersion) {
@@ -342,7 +346,7 @@ async function openRepo(id, sessionId) {
   const firstVisit = firstChecklistVisits.delete(id);
   checklist.setRepository(active, {prompt: offerChecklist, entering, firstVisit});
   documentIndex.open(active);
-  retrieval.setRepository(active, result.evaluation);
+  retrieval?.setRepository(active, result.evaluation);
   $('messages').replaceChildren();
   if (!history.length) {
     const empty = el('div', 'empty-chat');

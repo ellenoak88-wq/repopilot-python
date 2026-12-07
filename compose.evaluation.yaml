@@ -1,0 +1,17 @@
+# Use a separate Compose project and data directory for the benchmark workspace.
+x-image: &evaluation-image repopilot-python:evaluation
+services:
+  app:
+    image: *evaluation-image
+    build:
+      target: evaluation
+    volumes:
+      - "${REPOPILOT_EVAL_DATA_DIR:?set a dedicated evaluation data directory}:/app/data"
+  worker:
+    image: *evaluation-image
+  beat:
+    image: *evaluation-image
+  chat-worker:
+    image: *evaluation-image
+    volumes:
+      - "${REPOPILOT_EVAL_DATA_DIR:?set a dedicated evaluation data directory}:/app/data"

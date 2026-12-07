@@ -127,7 +127,8 @@ async def test_combined_report_is_atomic_and_holdout_is_aggregate_only(corpus, m
 
 
 async def test_evaluation_routes_and_duplicate_run(corpus,monkeypatch):
-    from repopilot.evaluation import Evaluation
+    monkeypatch.setenv("REPOPILOT_ENABLE_EVALUATION", "1")
+    from eval.web_evaluation import Evaluation
     repo,store,folder=corpus
     release=asyncio.Event()
     async def worker(self,job,output):
@@ -138,6 +139,9 @@ async def test_evaluation_routes_and_duplicate_run(corpus,monkeypatch):
     app=create_app(store=store)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),base_url="http://127.0.0.1:3211") as client:
         args={"repo":repo["id"],"split":"dev"}
+        assert "运行对照评测" in (await client.get("/retrieval.js")).raise_for_status().text
+        snapshot = (await client.get("/api/repo", params={"id":repo["id"]})).raise_for_status().json()
+        assert snapshot["evaluation"]["matched"]
         assert (await client.get("/api/evaluation/report",params=args)).status_code==404
         assert (await client.post("/api/evaluation/run",json={**args,"split":"other"})).status_code==400
         assert (await client.post("/api/evaluation/run",json={**args,"postSearch":"true"})).status_code==400
@@ -153,3 +157,19 @@ async def test_evaluation_routes_and_duplicate_run(corpus,monkeypatch):
         runner.write_report(folder/"evaluations"/"loopforge-dev-compare.json", {"split":"dev","datasetSha256":"older-set"})
         assert (await client.get("/api/evaluation/report",params=args)).status_code==404
         assert (await client.get("/eval/loopforge.jsonl")).status_code==404
+
+
+async def test_production_excludes_benchmark_for_matching_snapshot(corpus, monkeypatch):
+    """Even a matching fixture must have no benchmark API, UI asset or advertised capability by default."""
+    monkeypatch.delenv("REPOPILOT_ENABLE_EVALUATION", raising=False)
+    repo, store, _ = corpus
+    app = create_app(store=store)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1:3211") as client:
+        params = {"repo": repo["id"], "split": "dev"}
+        assert "evaluation-panel" not in (await client.get("/")).text
+        assert (await client.get("/retrieval.js")).status_code == 404
+        assert "evaluation" not in (await client.get("/api/repo", params={"id": repo["id"]})).raise_for_status().json()
+        for path in ("status", "report"):
+            assert (await client.get("/api/evaluation/" + path, params=params)).status_code == 404
+        assert (await client.post("/api/evaluation/run", json=params)).status_code == 404
+        assert (await client.get("/api/search", params={"repo": repo["id"], "q": "main"})).status_code == 200

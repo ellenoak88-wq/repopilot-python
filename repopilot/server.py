@@ -29,7 +29,6 @@ from .update_note import dismiss, session_note
 from .session_updates import SessionUpdates
 from .discovery import DiscoveryService, DiscoveryUnavailable
 from .embeddings import make_embedder
-from .evaluation import Evaluation
 from .hybrid import HybridRetrieval
 from .site_access import allowed_request, public_site
 from .sections import SectionConflict, SectionService
@@ -43,7 +42,7 @@ from .auto_wiki import AutoWiki
 from .wiki_author import write_articles
 
 ROOT = Path(__file__).resolve().parent.parent
-ASSETS = {"/": "index.html", **{f"/{name}": name for name in ("app.js", "feedback.js", "style.css", "render.js", "sse.js", "reader.js", "model-order.js", "explorer.js", "checklist.js", "discovery.js", "retrieval.js", "document-index.js", "wiki.js", "sections.js", "session-list.js", "session-sync.js", "sidebar.js", "vendor/marked.js", "vendor/purify.js")}}
+ASSETS = {"/": "index.html", **{f"/{name}": name for name in ("app.js", "feedback.js", "style.css", "render.js", "sse.js", "reader.js", "model-order.js", "explorer.js", "checklist.js", "discovery.js", "document-index.js", "wiki.js", "sections.js", "session-list.js", "session-sync.js", "sidebar.js", "vendor/marked.js", "vendor/purify.js")}}
 SECURITY_HEADERS = {
     "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer", "Cache-Control": "no-store",
     "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
@@ -192,7 +191,10 @@ def _workspace_app(*, importer, agent, port, discovery_transport, embedder, wiki
             if checklist_jobs.get(repo["id"]) is asyncio.current_task():
                 checklist_jobs.pop(repo["id"], None)
 
-    evaluation = Evaluation(store)
+    evaluation = None
+    if os.getenv("REPOPILOT_ENABLE_EVALUATION") == "1" and (ROOT / "eval/web_evaluation.py").is_file():
+        from eval.web_evaluation import Evaluation
+        evaluation = Evaluation(store)
     live_sessions: dict[str, str] = {}
     indexing_repos: set[str] = set()
     importing_repo: str | None = None
@@ -218,7 +220,8 @@ def _workspace_app(*, importer, agent, port, discovery_transport, embedder, wiki
                 task.cancel()
             await asyncio.gather(*running, return_exceptions=True)
         await documents.close()
-        await evaluation.close()
+        if evaluation:
+            await evaluation.close()
         await auto_wiki.close()
         await updates.close()
         if cache:
@@ -444,6 +447,8 @@ def _workspace_app(*, importer, agent, port, discovery_transport, embedder, wiki
 
     async def handle_get(request: Request, path: str):
         q = request.query_params
+        if evaluation and path == "/retrieval.js":
+            return FileResponse(ROOT / "eval/retrieval.js", media_type="text/javascript")
         if path in ASSETS:
             name = ASSETS[path]
             media = "text/javascript" if name.endswith(".js") else "text/css" if name.endswith(".css") else "text/plain" if name.endswith(".txt") else "text/html"
@@ -487,8 +492,10 @@ def _workspace_app(*, importer, agent, port, discovery_transport, embedder, wiki
             status = hybrid.status(repo, chunks, scope=scope)
             status["usingFullFallback"] = (scope == "routed" and status["state"] != "ready"
                                            and bool(status["chunkCount"]) and hybrid.status(repo, chunks, scope="full")["state"] == "ready")
-            return {**status, "evaluation": evaluation.status(repo)}
-        if path in ("/api/evaluation/status", "/api/evaluation/report"):
+            if evaluation:
+                status["evaluation"] = evaluation.status(repo)
+            return status
+        if evaluation and path in ("/api/evaluation/status", "/api/evaluation/report"):
             repo = get_repo(q.get("repo"))
             if not evaluation.supports(repo):
                 raise ApiError(404, "此项目没有配置评测数据集。")
@@ -593,7 +600,7 @@ def _workspace_app(*, importer, agent, port, discovery_transport, embedder, wiki
             auto_wiki.request(repo)
             return {"repo": repo, "session": session, "sessions": store.sessions(repo["id"]),
                     "files": [{"path": f["path"], "lines": len(f["content"].split("\n"))} for f in store.files(repo["id"])],
-                    "evaluation": evaluation.status(repo), "updateNote": session_note(store, repo, session["id"]),
+                    **({"evaluation": evaluation.status(repo)} if evaluation else {}), "updateNote": session_note(store, repo, session["id"]),
                     "history": store.history(repo["id"], session["id"]),
                     "chatRun": runs.view(run) if (run := runs.active(repo["id"], session["id"])) else None}
         if path == "/api/session/update-note":
@@ -700,6 +707,8 @@ def _workspace_app(*, importer, agent, port, discovery_transport, embedder, wiki
         nonlocal importing_repo
         path = "/" + path
         try:
+            if not evaluation and path.startswith("/api/evaluation/"):
+                raise ApiError(404, "接口不存在。")
             if request.method == "GET":
                 return await handle_get(request, path)
             else:
@@ -730,7 +739,7 @@ def _workspace_app(*, importer, agent, port, discovery_transport, embedder, wiki
                         raise ApiError(409, "仓库已同步，请刷新后重试。")
                     documents.prepare(repo)
                     return documents.change(repo, body.get("action"), body.get("kind"))
-                if path == "/api/evaluation/run":
+                if evaluation and path == "/api/evaluation/run":
                     repo = get_repo(body.get("repo"))
                     if not evaluation.supports(repo):
                         raise ApiError(404, "此项目没有配置评测数据集。")

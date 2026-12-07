@@ -1,4 +1,15 @@
+/** Mount the benchmark controls on first opening a supported repository in the evaluation environment. */
 export function createRetrieval() {
+  document.getElementById('tool-search').insertAdjacentHTML('beforeend', `<fieldset id="evaluation-panel" class="hidden">
+          <legend>检索评测</legend>
+          <div class="retrieval-actions">
+            <label>题集 <select id="evaluation-split"><option value="dev">开发集</option><option value="test">保留测试集</option></select></label>
+            <label><input id="evaluation-post-search" type="checkbox">含 Agent 补搜（调用模型）</label>
+            <button id="evaluation-run" type="button" class="secondary">运行对照评测</button>
+            <a id="evaluation-download" class="hidden" download>下载最近报告</a>
+          </div>
+          <p id="evaluation-status" role="status"></p>
+        </fieldset>`);
   const $ = id => document.getElementById(id);
   let repo = null, busy = false;
   let evaluation = null, evaluationTimer, starting = false;

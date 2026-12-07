@@ -14,19 +14,23 @@ COPY eval ./eval
 COPY tests ./tests
 RUN python -m pytest -q && touch /tests-passed
 
-FROM base AS runtime
+FROM base AS app
 RUN groupadd --gid 1000 app && useradd --uid 1000 --gid app --create-home app \
     && mkdir /app/data && chown app:app /app/data
 ARG REPOPILOT_RELEASE
 ENV REPOPILOT_RELEASE=$REPOPILOT_RELEASE
 COPY pyproject.toml ./
-COPY --from=test /tests-passed /tests-passed
 COPY --chown=app:app repopilot ./repopilot
 COPY --chown=app:app public ./public
-COPY --chown=app:app eval ./eval
 USER app
 ENV HOST=0.0.0.0 PORT=3211 DATA_DIR=/app/data
 EXPOSE 3211
 HEALTHCHECK --interval=20s --timeout=5s --start-period=10s --retries=3 \
     CMD python -c "import urllib.request; urllib.request.build_opener(urllib.request.ProxyHandler({})).open('http://127.0.0.1:3211/api/health', timeout=3)"
 CMD ["python", "-m", "repopilot"]
+
+FROM app AS evaluation
+COPY --chown=app:app eval ./eval
+ENV REPOPILOT_ENABLE_EVALUATION=1
+
+FROM app AS runtime
