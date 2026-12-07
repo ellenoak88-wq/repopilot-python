@@ -49,3 +49,18 @@ def test_query_does_not_download_missing_weights(tmp_path,monkeypatch):
     monkeypatch.setattr(huggingface_hub,'snapshot_download',missing)
     with pytest.raises(ValueError,match='缓存缺失'):
         LocalEmbedder(tmp_path)._load(allow_download=False)
+
+
+def test_index_build_reports_unreachable_model_download(tmp_path, monkeypatch):
+    import httpx
+    import huggingface_hub
+    from huggingface_hub.errors import LocalEntryNotFoundError
+
+    def offline(repo, **options):
+        if options.get("local_files_only"):
+            raise LocalEntryNotFoundError("not cached")
+        raise httpx.ConnectTimeout("unreachable")
+
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", offline)
+    with pytest.raises(ValueError, match="导入离线缓存"):
+        LocalEmbedder(tmp_path)._load()

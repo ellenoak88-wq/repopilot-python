@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import os
 import threading
+import httpx
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -28,6 +29,7 @@ class LocalEmbedder:
         self.lock = threading.Lock()
 
     def _load(self, *, allow_download=True):
+        """Load the pinned CPU model; a build may fetch missing files into the shared cache."""
         if self.model is None:
             from fastembed import TextEmbedding
             from huggingface_hub import snapshot_download
@@ -39,7 +41,12 @@ class LocalEmbedder:
             if not directory or not all((Path(directory) / name).is_file() for name in MODEL_FILES):
                 if not allow_download:
                     raise ValueError("本地模型缓存缺失，请重建向量索引以下载模型。")
-                directory = snapshot_download(HF_REPO, revision=REVISION, cache_dir=self.cache_dir, allow_patterns=MODEL_FILES)
+                try:
+                    directory = snapshot_download(HF_REPO, revision=REVISION, cache_dir=self.cache_dir, allow_patterns=MODEL_FILES)
+                except PermissionError as exc:
+                    raise ValueError("无法写入向量模型缓存，请检查缓存目录的写入权限后重建。") from exc
+                except (LocalEntryNotFoundError, httpx.RequestError, ConnectionError, TimeoutError) as exc:
+                    raise ValueError("MiniLM 模型未缓存且下载失败。请检查模型下载网络，或导入离线缓存后重新构建。") from exc
             self.model = TextEmbedding(model_name=MODEL, cache_dir=self.cache_dir, threads=2,
                                        providers=["CPUExecutionProvider"], specific_model_path=directory, local_files_only=True)
         return self.model
