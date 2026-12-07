@@ -7,6 +7,7 @@ import time
 import uuid
 from collections import Counter
 from contextlib import AsyncExitStack, closing
+from contextvars import ContextVar
 from pathlib import Path
 from unittest.mock import patch
 
@@ -113,14 +114,20 @@ async def test_benchmark(pg, cache, monkeypatch):
                     assert (await client.get(route)).json()['items'] == baseline
             assert isinstance(store.db, Postgres)
             execute = store.db.execute
+            request_mode = ContextVar('benchmark_request_mode', default=None)
             def count(query, args=()):
-                metrics[mode]['sql'][query] += 1
+                if active_mode := request_mode.get():
+                    metrics[active_mode]['sql'][query] += 1
                 return execute(query, args)
             with patch.object(store.db, 'execute', new=count):
                 for n in range(samples):
                     for mode in (('postgres','redis') if n % 2 == 0 else ('redis','postgres')):
                         start = time.perf_counter_ns()
-                        response = await clients[mode].get(route)
+                        token = request_mode.set(mode)
+                        try:
+                            response = await clients[mode].get(route)
+                        finally:
+                            request_mode.reset(token)
                         metrics[mode]['ms'].append((time.perf_counter_ns()-start)/1e6)
                         assert response.status_code == 200 and response.json()['items'] == baseline
     result = {'route': route, 'samples_per_mode': samples, 'items': len(baseline), 'concurrency': 1,
