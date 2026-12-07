@@ -26,7 +26,8 @@ export function checklistMarkdown(data) {
   return lines.join('\n');
 }
 
-export function createChecklist(openFile) {
+/** Bind checklist progress and generation controls; reveal the drawer for an import-time choice. */
+export function createChecklist(openFile, revealTool) {
   const $ = id => document.getElementById(id);
   const make = (tag, cls, text) => {
     const element = document.createElement(tag);
@@ -269,10 +270,11 @@ export function createChecklist(openFile) {
     $('checklist-config-help').hidden = true;
     $('checklist-config-status').textContent = '';
     $('checklist-configure').textContent = '配置模型';
-    if (!choice.open) choice.showModal();
+    choice.hidden = false;
+    revealTool();
   }
   $('checklist-local').onclick = () => {
-    choice.close();
+    choice.hidden = true;
     mutate('/api/checklist/generate', {generation:'local'});
   };
   $('checklist-configure').onclick = async () => {
@@ -281,16 +283,22 @@ export function createChecklist(openFile) {
       $('checklist-configure').textContent = '检查配置并生成';
       return;
     }
+    const token = version;
     try {
       const status = await request('/api/status');
+      if (version !== token) return;
       if (!status.modelConfigured) throw Error('尚未检测到模型配置，请核对配置并重启服务。');
-      choice.close();
+      choice.hidden = true;
       await mutate('/api/checklist/generate', {generation:'model'});
-    } catch (error) { $('checklist-config-status').textContent = error.message; }
+    } catch (error) { if (version === token) $('checklist-config-status').textContent = error.message; }
   };
-  $('checklist-generate').onclick = async () => {
+  async function generate(confirmed = false) {
     if (drafts.size) { message = '请先保存未保存的备注，再重新生成清单。'; actions(); return; }
-    if (data?.stale && !confirm('索引已变化，重新生成将重置旧清单的完成状态和备注。继续？')) return;
+    if (data?.stale && !confirmed) {
+      $('checklist-rebuild-confirm').hidden = false;
+      $('checklist-rebuild-cancel').focus();
+      return;
+    }
     const token = version;
     try {
       const status = await request('/api/status');
@@ -298,7 +306,10 @@ export function createChecklist(openFile) {
       if (status.modelConfigured) await mutate('/api/checklist/generate', {generation:'model'});
       else offerChoice();
     } catch (error) { if (token === version) { message = error.message; failedAction = 'generate'; render(); } }
-  };
+  }
+  $('checklist-generate').onclick = () => generate();
+  $('checklist-rebuild-cancel').onclick = () => { $('checklist-rebuild-confirm').hidden = true; toggle.focus(); };
+  $('checklist-rebuild-accept').onclick = () => { $('checklist-rebuild-confirm').hidden = true; generate(true); };
   $('checklist-refresh').onclick = () => { if (!working) load(); };
   $('checklist-export').onclick = () => {
     if (!data?.plan || drafts.size) return;
@@ -307,11 +318,14 @@ export function createChecklist(openFile) {
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
   return {
+    reveal() { if (body.hidden) expand(true); },
     currentPlan(id) { return repo?.id === id ? data?.plan : null; },
     async setRepository(next, {prompt=false, entering=false, firstVisit=false} = {}) {
       if (entering || firstVisit) expand(firstVisit);
+      if (firstVisit) revealTool();
       if (!prompt && !firstVisit && repo?.id === next.id && repo?.indexedAt === next.indexedAt) return;
-      if (choice.open) choice.close();
+      choice.hidden = true;
+      $('checklist-rebuild-confirm').hidden = true;
       repo = next; data = null; loaded = false; selectedStage = undefined; drafts.clear(); notesOpen.clear();
       await load();
       if (prompt && next === repo && loaded && !data?.plan && !$('project').classList.contains('hidden')) offerChoice();

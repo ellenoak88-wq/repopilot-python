@@ -2,17 +2,34 @@
 <html lang="zh-CN">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>RepoPilot Python · 开源项目上手助手</title><meta name="description" content="从陌生仓库到第一次贡献，让每个回答都有源码依据。"><link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Crect width='40' height='40' rx='10' fill='%23087c68'/%3E%3Ctext x='8' y='30' fill='white' font-size='30'%3E⌘%3C/text%3E%3C/svg%3E"><link rel="stylesheet" href="/style.css"></head>
 <body>
-  <aside class="sidebar">
+  <aside class="sidebar" id="project-sidebar">
     <a class="brand" href="/" aria-label="RepoPilot 首页">RepoPilot</a>
     <nav class="sidebar-nav" aria-label="工作区导航">
       <button id="new-repo" class="nav active" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13 5H6a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-7M11 14l-1 3 3-1 8-8-2-2z"/></svg>仓库探索</button>
     </nav>
     <div class="section-tools"><h2>项目</h2><button id="manage-sections" type="button">管理分区</button></div>
     <div id="repo-list" class="repo-list" aria-label="项目分区列表"></div>
+    <form id="sign-out" class="hidden" method="post" action="/logout"><button type="submit">退出登录</button></form>
     <div id="progress-panel" class="progress-panel hidden" role="status"><span class="spinner"></span><div><strong id="progress-text">正在导入…</strong><progress id="progress-bar" max="100" value="0"></progress></div></div>
   </aside>
   <main>
-    <header><div><span class="muted">工作区</span><span class="slash">/</span><span id="breadcrumb">仓库探索</span></div><span id="model-status" class="pill">正在连接…</span></header>
+    <header class="workspace-bar">
+      <div id="workspace-location"><span class="muted">工作区</span><span class="slash">/</span><span id="breadcrumb">仓库探索</span></div>
+      <div id="repo-navbar" class="hidden">
+        <button type="button" id="mobile-projects" aria-controls="project-sidebar" aria-expanded="false">项目列表</button>
+        <h1 id="project-name"></h1>
+        <nav aria-label="仓库工具">
+          <button type="button" id="nav-sync" data-tool="sync" aria-controls="tool-sync" aria-expanded="false">同步仓库</button>
+          <button type="button" id="nav-files" data-tool="files" aria-controls="tool-files" aria-expanded="false">项目文件</button>
+          <button type="button" id="nav-search" data-tool="search" aria-controls="tool-search" aria-expanded="false">代码搜索</button>
+          <button type="button" id="nav-checklist" data-tool="checklist" aria-controls="tool-checklist" aria-expanded="false">上手清单</button>
+          <button type="button" id="wiki-open" aria-haspopup="dialog">项目 Wiki</button>
+          <button type="button" id="nav-vectors" data-tool="vectors" aria-controls="tool-vectors" aria-expanded="false">向量化</button>
+          <button type="button" id="nav-feedback" data-tool="feedback" aria-controls="tool-feedback" aria-expanded="false">反馈</button>
+        </nav>
+      </div>
+      <span id="model-status" class="pill">正在连接…</span>
+    </header>
     <section id="welcome" class="explore-home" aria-labelledby="explore-title">
       <h1 id="explore-title">仓库探索</h1>
       <form id="import-form" class="explore-search">
@@ -36,18 +53,54 @@
     </section>
 
     <section id="project" class="project hidden">
-      <div class="project-heading"><div><div class="feedback-title"><h1 id="project-name"></h1><button type="button" id="feedback-open" class="secondary">反馈</button></div><p id="project-description"></p></div><button id="sync-button" class="secondary" type="button">同步仓库 ↻</button><button id="export-button" class="secondary">导出笔记 ↓</button></div>
-      <details id="document-index" class="document-index">
-        <summary><span id="doc-state">文档语义索引</span><span class="doc-manage">管理</span></summary>
-        <div id="doc-types"></div>
-        <p class="doc-help">关闭类型会清除其向量；取消构建可稍后重试。原文搜索始终可用。</p>
-        <button id="doc-clear" class="secondary" type="button">清除全部向量索引</button>
-        <span id="doc-error" role="status"></span>
-      </details>
-
-
+      <section class="conversation" aria-label="对话">
+        <div id="messages" class="messages" aria-live="polite"></div><details class="chat-sources"><summary>引用与证据 <span id="source-count">0</span></summary><div id="sources" class="sources"><p class="empty-note">提问后，在这里查看回答所依据的源码片段。</p></div></details><form id="chat-form" class="composer"><label for="question" class="sr-only">关于仓库的问题</label><textarea id="question" rows="2" maxlength="2000" placeholder="例如：一个请求从入口到数据层，经过哪些文件？" required></textarea>
+          <div class="composer-toolbar">
+            <button id="model-toggle" class="model-toggle" type="button" aria-expanded="false" aria-controls="model-panel" aria-label="选择模型与推理等级">
+              <span id="model-name">选择模型</span><span id="effort-name"></span><i class="picker-caret" aria-hidden="true"></i>
+            </button>
+            <div id="model-panel" class="model-panel hidden" role="group" aria-label="模型设置">
+              <div class="picker-row"><label for="model-list-toggle">模型</label><button id="model-list-toggle" type="button" aria-haspopup="listbox" aria-expanded="false" aria-controls="model-choice">选择模型</button><i aria-hidden="true"></i></div>
+              <select id="model-choice" class="model-list hidden" aria-label="模型" size="8"></select>
+              <label id="custom-model-label" class="picker-custom hidden">自定义模型 ID<input id="custom-model" maxlength="128" autocomplete="off" placeholder="输入模型 ID"></label>
+              <div class="picker-row"><label for="effort-choice">推理等级</label><select id="effort-choice"></select><i aria-hidden="true"></i></div>
+              <button id="refresh-models" class="picker-refresh" type="button">刷新模型列表</button>
+            </div>
+            <button id="pause-button" class="secondary hidden" type="button">暂停</button>
+            <button id="send-button" type="submit" aria-label="发送问题" title="发送问题">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                <path d="M12 20V4m-7 7 7-7 7 7" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+                <rect x="5" y="5" width="14" height="14" rx="2" fill="currentColor"/>
+              </svg>
+            </button>
+          </div></form>
+          <section id="update-note" class="update-note hidden" aria-label="项目更新">
+            <div class="update-note-title"><strong id="update-note-title">项目更新</strong><button id="update-note-dismiss" type="button" aria-label="删除本会话的更新简介" title="删除本会话的更新简介">×</button></div>
+            <p id="update-note-summary"></p>
+            <div class="update-note-actions"><a id="update-note-diff" target="_blank" rel="noopener noreferrer">查看差异 ↗</a><button id="update-note-sync" type="button">同步源码</button></div>
+          </section></section>
+      <aside id="tool-drawer" aria-labelledby="drawer-title" hidden>
+        <div class="drawer-heading"><h2 id="drawer-title"></h2><button type="button" id="drawer-close" aria-label="关闭工具面板" title="关闭面板">×</button></div>
+        <section id="tool-sync" class="drawer-body" aria-labelledby="nav-sync" hidden>
+<p id="project-description"></p>
       <div id="project-stats" class="stats"></div>
       <p id="sync-summary" class="muted"></p><div id="coverage" class="coverage hidden"></div>
+<button id="sync-button" class="primary" type="button">同步仓库</button>
+<p id="sync-hint" role="status"></p>
+        </section>
+        <section id="tool-files" class="drawer-body repository-browser" aria-labelledby="nav-files" hidden>
+<p class="file-total">已索引文件 <span id="file-count"></span></p>    <input id="file-filter" placeholder="按文件路径筛选…" aria-label="筛选文件">
+    <div class="tree-actions"><button id="tree-expand" type="button">全部展开</button><button id="tree-collapse" type="button">全部折叠</button></div>
+    <div id="file-list" class="file-list"></div>
+        </section>
+        <section id="tool-search" class="drawer-body repository-browser" aria-labelledby="nav-search" hidden>
+<form id="code-search-form" class="code-search-form">
+      <label for="code-search-query">搜索内容</label><input id="code-search-query" maxlength="200" required placeholder="例如 addNote、GET /notes" autocomplete="off">
+      <label for="code-search-path">路径筛选（可选）</label><input id="code-search-path" maxlength="200" placeholder="例如 src/ 或 .py" autocomplete="off">
+      <div class="code-search-actions"><select id="code-search-mode" aria-label="搜索方式"><option value="literal">关键词 · 不区分大小写</option><option value="ranked">相关片段 · BM25</option><option value="hybrid">自动检索 · 按问题选路</option></select><button id="code-search-button" class="primary" type="submit">搜索</button></div>
+    </form>
+    <p id="code-search-status" class="code-search-status" role="status">输入函数名或关键词搜索代码，无需调用模型。</p>
+    <div id="code-search-results"></div>
         <fieldset id="evaluation-panel" class="hidden">
           <legend>检索评测</legend>
           <div class="retrieval-actions">
@@ -58,8 +111,10 @@
           </div>
           <p id="evaluation-status" role="status"></p>
         </fieldset>
-
-<dialog id="checklist-choice" aria-labelledby="checklist-choice-title">
+        </section>
+        <section id="tool-checklist" class="drawer-body" aria-labelledby="nav-checklist" hidden>
+<div id="checklist-rebuild-confirm" class="drawer-confirm" role="group" aria-label="确认重新生成" hidden><p>重新生成会重置旧清单的完成状态和备注。</p><button type="button" class="secondary" id="checklist-rebuild-cancel">取消</button> <button type="button" class="primary" id="checklist-rebuild-accept">确认重新生成</button></div>
+<section hidden id="checklist-choice" aria-labelledby="checklist-choice-title">
   <h3 id="checklist-choice-title">如何生成项目上手清单？</h3>
   <p>当前服务未配置模型。你可以配置模型生成中文介绍，也可以直接根据仓库文件生成清单。</p>
   <div id="checklist-config-help" hidden>
@@ -68,7 +123,7 @@
   </div>
   <button id="checklist-configure" class="primary" type="button">配置模型</button>
   <button id="checklist-local" class="secondary" type="button">不使用模型生成</button>
-</dialog>
+</section>
 <section id="checklist-panel" class="checklist-panel" aria-labelledby="checklist-title">
   <div class="checklist-header">
     <button id="checklist-toggle" class="checklist-heading" aria-expanded="false" aria-controls="checklist-body" type="button">
@@ -91,49 +146,22 @@
     <p id="checklist-meta" class="checklist-meta"></p>
   </div>
 </section>
+        </section>
+        <section id="tool-vectors" class="drawer-body" aria-labelledby="nav-vectors" hidden>
+<section id="document-index" class="document-index">
+        <p id="doc-state" role="status">文档语义索引</p>
+        <div id="doc-types"></div>
+        <p class="doc-help">关闭类型会清除其向量；取消构建可稍后重试。原文搜索始终可用。</p>
+        <button id="doc-clear" class="secondary" type="button">清除全部向量索引</button>
+        <div id="doc-clear-confirm" class="drawer-confirm" role="group" aria-label="确认清除" hidden><p>将清除这个仓库的全部文档向量，并关闭各类型的向量构建。</p><button type="button" class="secondary" id="doc-clear-cancel">取消</button> <button type="button" class="primary" id="doc-clear-accept">确认清除</button></div>
+        <span id="doc-error" role="status"></span>
+      </section>
+        </section>
+        <section id="tool-feedback" class="drawer-body" aria-labelledby="nav-feedback" hidden>
 
-      <div class="explorer-grid"><section class="conversation"><div class="panel-title">项目问答 <span id="session-title"></span></div><div id="messages" class="messages" aria-live="polite"></div><form id="chat-form" class="composer"><label for="question" class="sr-only">关于仓库的问题</label><textarea id="question" rows="2" maxlength="2000" placeholder="例如：一个请求从入口到数据层，经过哪些文件？" required></textarea>
-          <div class="composer-toolbar">
-            <button id="wiki-open" type="button" class="secondary">项目 Wiki</button>
-            <button id="model-toggle" class="model-toggle" type="button" aria-expanded="false" aria-controls="model-panel" aria-label="选择模型与推理等级">
-              <span id="model-name">选择模型</span><span id="effort-name"></span><i class="picker-caret" aria-hidden="true"></i>
-            </button>
-            <div id="model-panel" class="model-panel hidden" role="group" aria-label="模型设置">
-              <div class="picker-row"><label for="model-list-toggle">模型</label><button id="model-list-toggle" type="button" aria-haspopup="listbox" aria-expanded="false" aria-controls="model-choice">选择模型</button><i aria-hidden="true"></i></div>
-              <select id="model-choice" class="model-list hidden" aria-label="模型" size="8"></select>
-              <label id="custom-model-label" class="picker-custom hidden">自定义模型 ID<input id="custom-model" maxlength="128" autocomplete="off" placeholder="输入模型 ID"></label>
-              <div class="picker-row"><label for="effort-choice">推理等级</label><select id="effort-choice"></select><i aria-hidden="true"></i></div>
-              <button id="refresh-models" class="picker-refresh" type="button">刷新模型列表</button>
-            </div>
-            <button id="pause-button" class="secondary hidden" type="button">暂停</button>
-            <button id="stop-button" class="secondary hidden" type="button">停止 ■</button>
-            <button id="send-button" class="primary" type="submit">发送 ↑</button>
-          </div></form>
-          <section id="update-note" class="update-note hidden" aria-label="项目更新">
-            <div class="update-note-title"><strong id="update-note-title">项目更新</strong><button id="update-note-dismiss" type="button" aria-label="删除本会话的更新简介" title="删除本会话的更新简介">×</button></div>
-            <p id="update-note-summary"></p>
-            <div class="update-note-actions"><a id="update-note-diff" target="_blank" rel="noopener noreferrer">查看差异 ↗</a><button id="update-note-sync" type="button">同步源码</button></div>
-          </section></section><aside class="evidence-panel"><section class="repository-browser" aria-label="仓库导航与搜索">
-  <div class="explorer-tabs" role="tablist" aria-label="仓库浏览方式">
-    <button id="explorer-tab-files" type="button" role="tab" aria-selected="true" aria-controls="explorer-panel-files">项目文件 <span id="file-count"></span></button>
-    <button id="explorer-tab-search" type="button" role="tab" aria-selected="false" aria-controls="explorer-panel-search" tabindex="-1">代码搜索</button>
-  </div>
-  <div id="explorer-panel-files" role="tabpanel" aria-labelledby="explorer-tab-files">
-    <input id="file-filter" placeholder="按文件路径筛选…" aria-label="筛选文件">
-    <div class="tree-actions"><button id="tree-expand" type="button">全部展开</button><button id="tree-collapse" type="button">全部折叠</button></div>
-    <div id="file-list" class="file-list"></div>
-  </div>
-  <div id="explorer-panel-search" class="hidden" role="tabpanel" aria-labelledby="explorer-tab-search">
-    <form id="code-search-form" class="code-search-form">
-      <label for="code-search-query">搜索内容</label><input id="code-search-query" maxlength="200" required placeholder="例如 addNote、GET /notes" autocomplete="off">
-      <label for="code-search-path">路径筛选（可选）</label><input id="code-search-path" maxlength="200" placeholder="例如 src/ 或 .py" autocomplete="off">
-      <div class="code-search-actions"><select id="code-search-mode" aria-label="搜索方式"><option value="literal">关键词 · 不区分大小写</option><option value="ranked">相关片段 · BM25</option><option value="hybrid">自动检索 · 按问题选路</option></select><button id="code-search-button" class="primary" type="submit">搜索</button></div>
-    </form>
-    <p id="code-search-status" class="code-search-status" role="status">输入函数名或关键词搜索代码，无需调用模型。</p>
-    <div id="code-search-results"></div>
-  </div>
-</section>
-<div class="panel-title evidence-title">引用与证据 <span id="source-count">0</span></div><div id="sources" class="sources"><p class="empty-note">提问后，在这里查看回答所依据的源码片段。</p></div></aside></div>
+        </section>
+        <section id="tool-reader" class="drawer-body" aria-label="源码阅读器" hidden></section>
+      </aside>
     </section>
     <div id="toast" class="toast hidden" role="alert"></div>
     <footer>REPOPILOT <span>源码有迹可循，探索自有方向。</span><span class="footer-right">PYTHON / v0.8.1</span></footer>

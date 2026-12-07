@@ -14,8 +14,9 @@ import { readSSE } from './sse.js';
 import { renderAnswer as renderMarkdownAnswer } from './render.js';
 const $ = id => document.getElementById(id);
 let currentSession = null;
+let submittingChat = false;
 let chatView = null; let runActionPending = false; let repoOpenVersion=0;
-let importing = false;
+let importing = false, syncingRepo = null;
 const pendingChecklistChoices = new Set();
 const firstChecklistVisits = new Set();
 let appRelease = null;
@@ -30,17 +31,76 @@ window.addEventListener('pagehide', () => sessionSync.pause());
 window.addEventListener('offline', () => sessionSync.pause());
 window.addEventListener('online', () => { if (!chatView) sessionSync.resume(); });
 window.addEventListener('pageshow', () => { if (!chatView) sessionSync.resume(); });
-const openFile = createReader(message => toast(message));
-const explorer = createExplorer(openFile);
-const checklist = createChecklist(openFile);
-$('feedback-open').onclick = () => {
-  if (active) openFeedback({repo:active, appRelease, session:currentSession, turns:history, plan:checklist.currentPlan(active.id), api});
+const drawer = $('tool-drawer');
+const toolButtons = Array.from($('repo-navbar').querySelectorAll('[data-tool]'));
+let activeTool = null, readerOrigin = null, readerTrigger = null, feedbackReset = null;
+
+/** Show one non-modal tool. Mounted panels keep their values and independent scroll positions. */
+function showTool(name, moveFocus = true) {
+  if (activeTool === 'reader' && name !== 'reader') {
+    const reader = $('tool-reader').querySelector('dialog[open]');
+    if (reader) reader.close();
+  }
+  activeTool = name;
+  for (const button of toolButtons) button.setAttribute('aria-expanded', String(button.dataset.tool === name));
+  for (const panel of drawer.querySelectorAll(':scope > .drawer-body')) panel.hidden = panel.id !== 'tool-' + name;
+  drawer.hidden = !name;
+  if (!name) { delete $('project').dataset.tool; return; }
+  $('project').dataset.tool = name;
+  $('drawer-title').textContent = name === 'reader' ? '源码阅读器' : $('nav-' + name).textContent;
+  if (name === 'feedback' && active) {
+    const host = $('tool-feedback');
+    if (!host.firstElementChild || feedbackReset?.()) {
+      host.replaceChildren();
+      feedbackReset = openFeedback(host, {repo:active, appRelease, session:currentSession, turns:history, plan:checklist.currentPlan(active.id), api});
+    }
+  }
+  if (name === 'checklist') checklist.reveal();
+  if (moveFocus) {
+    const field = {files:'file-filter', search:'code-search-query'}[name];
+    $(field || 'drawer-close').focus({preventScroll:true});
+  }
+}
+
+/** Close a file back to its originating tool, or return keyboard focus to the navigation. */
+function dismissTool() {
+  const previous = activeTool;
+  if (!previous) return;
+  const reader = previous === 'reader';
+  showTool(reader ? readerOrigin : null, false);
+  const target = reader ? readerTrigger : $('nav-' + previous);
+  (target?.isConnected && target.getClientRects().length ? target : $('question')).focus({preventScroll:true});
+}
+
+for (const button of toolButtons) button.onclick = () => {
+  if (button.dataset.tool === activeTool) dismissTool();
+  else showTool(button.dataset.tool);
 };
+$('drawer-close').onclick = dismissTool;
+document.addEventListener('keydown', event => {
+  if (event.key !== 'Escape' || !activeTool || event.defaultPrevented || event.isComposing) return;
+  if (document.querySelector('dialog:modal, :popover-open') || !$('model-panel').classList.contains('hidden')) return;
+  if (!drawer.contains(event.target) && !$('repo-navbar').contains(event.target)) return;
+  event.preventDefault();
+  dismissTool();
+});
+
+const openFile = createReader(message => toast(message), {
+  show(dialog) {
+    readerOrigin = activeTool;
+    readerTrigger = document.activeElement;
+    $('tool-reader').append(dialog);
+    showTool('reader', false);
+  },
+  back: dismissTool,
+});
+const explorer = createExplorer(openFile);
+const checklist = createChecklist(openFile, () => showTool('checklist', false));
 const documentIndex = createDocumentIndex();
 const retrieval = createRetrieval();
 const discovery = createDiscovery(url => importRepository(url, true));
-const openWiki = createWiki({api, openFile});
-$('wiki-open').onclick = () => { if (active && !busy) openWiki(active); };
+const openWiki = createWiki({api, openFile:createReader(message => toast(message))});
+$('wiki-open').onclick = () => { if (active) openWiki(active); };
 const sectionsUI = createSections({api,toast,onChange:refreshRepos});
 const sidebarUI = createSidebar({
   root:$('repo-list'), onOpen:(id,sessionId)=>openRepo(id,sessionId).catch(e=>toast(e.message)),
@@ -50,6 +110,7 @@ const sidebarUI = createSidebar({
 const el = (tag, className, text) => { const node = document.createElement(tag); if (className) node.className = className; if (text !== undefined) node.textContent = text; return node; };
 async function api(path, body) {
   const response = await fetch(path, body === undefined ? {} : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  if (response.status === 401) { window.location.replace('/login'); throw Error('请重新登录。'); }
   const data = await response.json(); if (!response.ok) throw Error(data.error || '请求失败。'); return data;
 }
 function toast(message) { $('toast').textContent = message; $('toast').classList.remove('hidden'); clearTimeout(toastTimer); toastTimer = setTimeout(() => $('toast').classList.add('hidden'), 9000); }
@@ -61,7 +122,7 @@ function setBusy(value) {
   sidebarUI.setBusy(value);
   retrieval.setBusy(value);
   for (const node of document.querySelectorAll('button, #repo-url, #model-choice, #custom-model, #effort-choice')) {
-    if (node.closest('.code-reader, #sources, .repository-browser, #checklist-panel, #discover, #evaluation-panel, #document-index, .sections-dialog, #repo-list, .sidebar-menu') || node.matches('.citation, .file-item')) continue;
+    if (node.closest('#repo-navbar, #tool-drawer, .code-reader, #sources, .repository-browser, #checklist-panel, #discover, #evaluation-panel, #document-index, .sections-dialog, #repo-list, .sidebar-menu') || node.matches('.citation, .file-item')) continue;
     node.disabled = value;
   }
   updateRunControls();
@@ -175,7 +236,7 @@ function renderAnswer(container, item) {
     if (canReadCurrent(item)) readSource(item, item.sources.find(source => source.id === id));
     else {
       const snapshot = container.parentElement.querySelector(`[data-snapshot="${id}"]`);
-      if (!snapshot) return target?.scrollIntoView({block: 'nearest'});
+      if (!snapshot) { document.querySelector('.chat-sources').open = true; return target?.scrollIntoView({block: 'nearest'}); }
       const more = snapshot.parentElement.closest('details');
       if (more) more.open = true;
       snapshot.open = true;
@@ -209,8 +270,12 @@ function answerEvidence(item, content) {
   return section;
 }
 function addMessage(item) {
-  const user = el('article', 'message user'); user.append(el('div', 'message-label', 'You'), el('div', 'message-content', item.question));
-  const assistant = el('article', 'message assistant'); const label = el('div', 'message-label', 'RepoPilot');
+  const user = el('article', 'message user');
+  user.setAttribute('aria-label', '你的问题');
+  user.append(el('div', 'message-content', item.question));
+  const assistant = el('article', 'message assistant');
+  assistant.setAttribute('aria-label', '助手回答');
+  const label = el('div', 'message-label');
   label.append(el('small', '', item.mode === 'agent' ? `AGENT · ${item.model || '默认模型'} · ${item.effort || 'default'}` : '检索摘录 · 未调用生成模型'));
   if (historical(item)) label.append(el('small', '', `历史版本 · ${(item.repoSha || '未知').slice(0, 7)} · 当前源码已更新`));
   if (item.versionInferred) label.append(el('small', '', '版本由迁移时索引推定'));
@@ -255,12 +320,17 @@ async function openRepo(id, sessionId) {
   if(opening!==repoOpenVersion)return;
   detachChat();
   const entering = active?.id !== id || !$('welcome').classList.contains('hidden');
+  if (entering || currentSession?.id !== result.session.id || active?.indexVersion !== result.repo.indexVersion) {
+    showTool(null, false);
+    $('tool-feedback').replaceChildren();
+    feedbackReset = null;
+    document.querySelector('.chat-sources').open = false;
+  }
   active = result.repo; files = result.files; history = result.history; currentSession=result.session;
   renderUpdateNote(result.updateNote);
   sidebarUI.revealSession(active, currentSession, result.sessions);
-  $('session-title').textContent = currentSession.title;
   showView('project');
-  $('breadcrumb').textContent = active.id; $('project-name').textContent = active.name; $('project-description').textContent = active.description;
+  $('breadcrumb').textContent = active.id; $('project-name').textContent = active.name; $('project-name').title = active.id; $('project-description').textContent = active.description;
   $('project-stats').replaceChildren(...[`${active.language}`, `${active.fileCount} 个文件`, `${active.chunkCount} 个片段`, active.demo ? '内置演示数据' : `commit ${active.sha.slice(0, 7)}`].map(t => el('span', '', t)));
   const sync = active.lastSync;
   $('sync-summary').textContent = sync?.previousSha ? `最近同步：新增 ${sync.added} · 更新 ${sync.updated} · 移出当前索引 ${sync.removed} · 未变 ${sync.unchanged}。历史会话与清单进度已保留。` : '';
@@ -274,14 +344,26 @@ async function openRepo(id, sessionId) {
   documentIndex.open(active);
   retrieval.setRepository(active, result.evaluation);
   $('messages').replaceChildren();
-  if (!history.length) { const empty = el('div', 'empty-chat'); empty.append(el('b', '', '从好奇，到理解。'), document.createTextNode('描述你想了解的代码。')); $('messages').append(empty); }
+  if (!history.length) {
+    const empty = el('div', 'empty-chat');
+    const icon = el('span', 'empty-code', '{ }');
+    icon.setAttribute('aria-hidden', 'true');
+    empty.append(icon, el('b', '', '想先了解哪部分代码？'));
+    for (const prompt of ['项目从哪里启动？', '主要目录如何分工？']) {
+      const suggestion = el('button', 'prompt-option', prompt);
+      suggestion.type = 'button';
+      suggestion.onclick = () => { $('question').value = prompt; $('question').focus(); };
+      empty.append(suggestion);
+    }
+    $('messages').append(empty);
+  }
   history.forEach(addMessage); renderSources(history.at(-1));
   sessionSync.open(active.id, currentSession.id, currentSession.history_revision, history.at(-1)?.id ?? 0);
   watchChat(result.chatRun);
   await refreshRepos();
   if (opening !== repoOpenVersion) return;
   syncImportControls();
-  if (!firstVisit && !$('checklist-choice').open) $('question').focus({preventScroll:true});
+  if (!firstVisit && !activeTool) $('question').focus({preventScroll:true});
 }
 async function refreshSessionList() {
   if (active) await sidebarUI.refreshSessions(active.id);
@@ -305,16 +387,26 @@ async function sessionAction(action,repo,session) {
     else {
       if (active?.id === repo && currentSession?.id === session.id) {
         currentSession = result.sessions.find(s=>s.id===session.id) || currentSession;
-        $('session-title').textContent = currentSession.title;
       }
       await sidebarUI.refreshSessions(repo);
     }
   }catch(error){toast(error.message);}finally{setBusy(false);sidebarUI.focusSessionMenu(session.id);}
 }
+$('mobile-projects').onclick = () => {
+  const open = document.body.classList.toggle('mobile-projects');
+  $('mobile-projects').setAttribute('aria-expanded', String(open));
+  if (open) { $('new-repo').focus(); }
+};
 function showView(view) {
+  document.body.classList.remove('mobile-projects');
+  $('mobile-projects').setAttribute('aria-expanded', 'false');
+  document.body.classList.toggle('in-project', view === 'project');
+  $('repo-navbar').classList.toggle('hidden', view !== 'project');
+  $('workspace-location').classList.toggle('hidden', view === 'project');
   if (view === 'welcome') {
     detachChat();
     sessionSync.close();
+    showTool(null, false);
   }
   ['welcome', 'project'].forEach(id => $(id).classList.toggle('hidden', id !== view));
   $('new-repo').classList.toggle('active', view === 'welcome');
@@ -365,6 +457,8 @@ $('sync-button').onclick = () => { if (active && !active.demo) importRepository(
 function syncImportControls() {
   $('import-button').disabled = busy || importing;
   $('sync-button').disabled = busy || importing || !active || active.demo;
+  $('sync-hint').textContent = active?.demo ? '内置演示仓库使用固定版本。'
+    : syncingRepo && syncingRepo === active?.id ? $('progress-text').textContent : '';
 }
 async function importRepository(url, reuseExisting = false, sync = false) {
   if (busy) return;
@@ -372,15 +466,17 @@ async function importRepository(url, reuseExisting = false, sync = false) {
   const opening = repoOpenVersion;
   const follow = !$('welcome').classList.contains('hidden') || (sync && active?.id === url);
   importing = true;
-  syncImportControls();
+  syncingRepo = sync ? url : null;
   $('progress-panel').classList.remove('hidden');
   $('progress-text').textContent = url + ' · 准备导入…';
   $('progress-bar').value = 0;
+  syncImportControls();
   try {
     const sessionId = sync && active?.id === url ? currentSession?.id : undefined;
     let job = await api(sync ? '/api/repo/sync' : '/api/import', sync ? {repo: url} : { url, reuseExisting });
     while (job.state === 'running') {
       $('progress-text').textContent = url + ' · ' + job.message; $('progress-bar').value = job.progress;
+      syncImportControls();
       await new Promise(resolve => setTimeout(resolve, 700)); job = await api(`/api/jobs/${job.id}`);
     }
     if (job.state === 'error') throw Error(job.error);
@@ -393,21 +489,25 @@ async function importRepository(url, reuseExisting = false, sync = false) {
       await refreshRepos();
       toast([job.repo.id + (sync ? ' 已同步。' : ' 已导入。'), ...(job.warnings || [])].join(' '));
     }
-  } catch (e) { toast(e.message); } finally { importing = false; syncImportControls(); $('progress-panel').classList.add('hidden'); }
+  } catch (e) { toast(e.message); } finally { importing = false; syncingRepo = null; syncImportControls(); $('progress-panel').classList.add('hidden'); }
 }
 const runLabels = {
   queued: '正在等待后台执行…', running: '正在后台生成…', pausing: '正在等待当前步骤完成…', paused: '已暂停，可继续生成',
   committing: '正在保存回答…', cancelling: '正在停止…', cancelled: '已停止 · 未保存', failed: '生成失败',
 };
 
+/** Keep the primary button in stop mode from submission through the current run's final event. */
 function updateRunControls() {
   const state = chatView?.run.state;
-  $('send-button').classList.toggle('hidden', !!state);
-  $('pause-button').classList.toggle('hidden', !['queued', 'running', 'paused'].includes(state));
+  const inProgress = submittingChat || !!chatView;
+  const button = $('send-button');
+  button.type = inProgress ? 'button' : 'submit';
+  button.title = chatView?.retrying ? '取消重试' : inProgress ? '停止生成' : '发送问题';
+  button.setAttribute('aria-label', button.title);
+  button.disabled = busy || (inProgress && (runActionPending || !['queued', 'running', 'pausing', 'paused'].includes(state)));
+  $('pause-button').classList.toggle('hidden', chatView?.retrying || !['queued', 'running', 'paused'].includes(state));
   $('pause-button').textContent = state === 'paused' ? '继续' : '暂停';
   $('pause-button').disabled = busy || runActionPending;
-  $('stop-button').classList.toggle('hidden', !['queued', 'running', 'pausing', 'paused', 'cancelling'].includes(state));
-  $('stop-button').disabled = busy || runActionPending || state === 'cancelling';
 }
 
 function rememberChat(repo, sessionId) {
@@ -442,17 +542,51 @@ function watchChat(run) {
   updateRunControls();
   $('messages').scrollTop = $('messages').scrollHeight;
 
+  let preview = '';
+  let excerpt = '';
+  let waiting = null;
+  let retryTimer;
+
+  function clearRetry() {
+    clearInterval(retryTimer);
+    waiting = null;
+  }
+  controller.signal.addEventListener('abort', clearRetry, {once: true});
+
+  function showRetry() {
+    if (!waiting) return;
+    const seconds = Math.max(0, Math.ceil(waiting.until - Date.now() / 1000));
+    status.textContent = seconds
+      ? `${waiting.reason} ${seconds} 秒后自动重试（${waiting.attempt}/${waiting.limit}），可停止。`
+      : `正在准备第 ${waiting.attempt} 次重试…`;
+  }
+
+  function showPending() {
+    if (preview || excerpt) {
+      view.content.replaceChildren(el('small', 'muted', preview ? '回答预览 · 生成中' : '已读取的源码摘录'),
+        el('p', '', preview || excerpt));
+    } else {
+      view.content.textContent = runLabels[run.state] || '正在处理…';
+    }
+  }
+
   function state(value) {
+    clearRetry();
+    watch.retrying = false;
+    if (value === 'running') preview = '';
     run.state = value;
     status.textContent = runLabels[value] || '';
-    if (!item.answer) view.content.textContent = runLabels[value] || '正在处理…';
+    if (!item.answer) showPending();
     updateRunControls();
   }
 
   function finish(result, label) {
     detachChat();
     if (result) applyChatUpdates([result]);
-    else status.textContent = label;
+    else {
+      status.textContent = label;
+      view.content.textContent = label;
+    }
     sessionSync.resume();
   }
 
@@ -470,12 +604,32 @@ function watchChat(run) {
           return;
         }
         if (!response.ok || !response.body) throw Error('暂时无法订阅问答任务。');
-        status.textContent = runLabels[run.state];
+        if (waiting) showRetry();
+        else status.textContent = runLabels[run.state];
         for await (const message of readSSE(response.body)) {
           if (chatView !== watch) return;
           const event = JSON.parse(message.data);
           after = event.seq;
           retryDelay = 500;
+          if (event.type === 'retry-wait') {
+            clearRetry();
+            waiting = event;
+            watch.retrying = true;
+            updateRunControls();
+            showRetry();
+            retryTimer = setInterval(showRetry, 1000);
+          }
+          if (event.type === 'retry-start') {
+            clearRetry();
+            watch.retrying = true;
+            updateRunControls();
+            status.textContent = `正在进行第 ${event.attempt} 次重试…`;
+          }
+          if (event.type === 'retry-end') {
+            watch.retrying = false;
+            status.textContent = runLabels[run.state];
+            updateRunControls();
+          }
           if (event.type === 'run-state') {
             state(event.state);
             if (event.state === 'cancelled') {
@@ -487,12 +641,21 @@ function watchChat(run) {
             item.answer = '';
             view.content.textContent = runLabels[run.state];
           }
+          if (event.type === 'answer-preview') {
+            preview = event.text;
+            showPending();
+          }
           if (event.type === 'delta') {
             item.answer += event.delta;
             renderAnswer(view.content, item);
           }
           if (event.type === 'source') {
             item.sources.push(event.source);
+            if (!excerpt && event.source.text?.trim()) {
+              const text = event.source.text.trim();
+              excerpt = event.source.path + ' · ' + Array.from(text).slice(0, 160).join('') + (Array.from(text).length > 160 ? '…' : '');
+              if (!item.answer) showPending();
+            }
             renderSources(item);
           }
           if (event.type === 'step') {
@@ -505,8 +668,9 @@ function watchChat(run) {
             return;
           }
           if (event.type === 'error') {
-            if (!item.answer) view.content.textContent = '未能完成回答。';
             finish(null, runLabels.failed);
+            view.content.textContent = event.error || '未能完成回答。';
+            if (!$('question').value) $('question').value = run.question;
             toast(event.error);
             return;
           }
@@ -530,6 +694,7 @@ async function submitQuestion(question) {
   const repo = active.id;
   const sessionId = currentSession.id;
   const runId = crypto.randomUUID();
+  submittingChat = true;
   setBusy(true);
   try {
     const run = await api('/api/chat/runs', {
@@ -544,6 +709,7 @@ async function submitQuestion(question) {
     if (existing?.run) watchChat(existing.run);
     else toast(error.message);
   } finally {
+    submittingChat = false;
     setBusy(false);
   }
 }
@@ -564,15 +730,10 @@ async function controlRun(action) {
   }
 }
 $('pause-button').onclick = () => controlRun(chatView?.run.state === 'paused' ? 'resume' : 'pause');
-$('stop-button').onclick = () => controlRun('stop');
+$('send-button').onclick = () => { if (chatView) controlRun('stop'); };
 
 $('chat-form').onsubmit = e => { e.preventDefault(); submitQuestion($('question').value); };
 $('question').onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); submitQuestion($('question').value); } };
-$('export-button').onclick = () => {
-  if (!active) return;
-  const text = `# ${active.id} · ${currentSession?.title || '探索笔记'}\n\nCommit: ${active.sha}\n\n` + history.map(h => `## ${h.question}\n\n回答版本：${h.repoSha || "未知"}${h.versionInferred ? "（迁移时推定）" : ""}\n\n${h.answer}\n\n### 参考来源\n${h.sources.map(s => `- [${s.id}] ${s.path}:${s.start}–${s.end}${s.url ? ` (${s.url})` : ''}`).join('\n')}`).join('\n\n---\n\n');
-  const url = URL.createObjectURL(new Blob([text], { type: 'text/markdown;charset=utf-8' })); const a = el('a'); a.href = url; a.download = `${active.name}-${currentSession.id.slice(0,8)}-notes.md`; a.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
-};
 function selectedModel() {
   return $('model-choice').value === '__custom__' ? $('custom-model').value.trim() : $('model-choice').value;
 }
@@ -679,7 +840,7 @@ document.addEventListener('keydown', event => {
 async function init() {
   discovery.show();
   try {
-    const status = await api('/api/status'); modelConfigured = status.modelConfigured;
+    const status = await api('/api/status'); $('sign-out').classList.toggle('hidden', !status.privateWorkspace); modelConfigured = status.modelConfigured;
     appRelease = status.appRelease;
     modelCatalog = status.models;
     let savedModel, savedEffort;

@@ -6,6 +6,7 @@ export function createDocumentIndex() {
   let repo, version, timer, sequence = 0, pending = false, last = '';
   const number = n => Number(n).toLocaleString('zh-CN');
   function close() {
+    $('doc-clear-confirm').hidden = true;
     clearTimeout(timer); sequence++; repo = null; pending = false; last = '';
   }
   function render(data) {
@@ -71,12 +72,17 @@ export function createDocumentIndex() {
   }
   function change(action, kind) {
     if (pending || !repo) return;
-    if (action === 'clear' && !confirm('清除本项目全部向量并关闭所有类型许可？仓库文件、对话和清单将保留。')) return;
+    $('doc-clear-confirm').hidden = true;
     pending = true; last = '';
-    for (const control of $('document-index').querySelectorAll('button,input')) control.disabled = true;
+    for (const control of $('document-index').querySelectorAll('#doc-clear,#doc-types button,#doc-types input')) control.disabled = true;
     refresh(action, kind);
   }
-  $('doc-clear').onclick = () => change('clear');
+  $('doc-clear').onclick = () => {
+    $('doc-clear-confirm').hidden = false;
+    $('doc-clear-cancel').focus();
+  };
+  $('doc-clear-cancel').onclick = () => { $('doc-clear-confirm').hidden = true; $('doc-clear').focus(); };
+  $('doc-clear-accept').onclick = () => change('clear');
   return {close, open(next) {
     close(); repo = next; version = next.indexVersion;
     $('doc-types').replaceChildren(); $('doc-error').textContent = ''; $('doc-state').textContent = '正在读取文档索引状态';

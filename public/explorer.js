@@ -10,25 +10,6 @@ export function createExplorer(openFile) {
   let repo = null, files = [], controller = null, generation = 0;
   const expanded = new Map();
 
-  function selectTab(name, focus = false) {
-    for (const tab of ['files', 'search']) {
-      const selected = tab === name;
-      $(`explorer-tab-${tab}`).setAttribute('aria-selected', String(selected));
-      $(`explorer-tab-${tab}`).tabIndex = selected ? 0 : -1;
-      $(`explorer-panel-${tab}`).classList.toggle('hidden', !selected);
-    }
-    if (focus) $(`explorer-tab-${name}`).focus();
-  }
-  for (const tab of ['files', 'search']) {
-    $(`explorer-tab-${tab}`).onclick = () => selectTab(tab);
-    $(`explorer-tab-${tab}`).onkeydown = event => {
-      if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) {
-        event.preventDefault();
-        selectTab(event.key === 'Home' ? 'files' : event.key === 'End' ? 'search' : tab === 'files' ? 'search' : 'files', true);
-      }
-    };
-  }
-
   function renderFiles() {
     const needle = $('file-filter').value.trim().toLowerCase();
     const filtered = files.filter(file => file.path.toLowerCase().includes(needle));
@@ -144,7 +125,6 @@ export function createExplorer(openFile) {
       for (const id of ['file-filter', 'code-search-query', 'code-search-path']) $(id).value = '';
       $('code-search-mode').value = 'literal'; $('code-search-button').disabled = false;
       $('code-search-results').replaceChildren(); $('code-search-status').textContent = '输入函数名或关键词搜索代码，无需调用模型。';
-      selectTab('files');
     }
     renderFiles();
   }

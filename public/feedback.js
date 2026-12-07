@@ -4,11 +4,11 @@ const element = (tag,text) => {const node=document.createElement(tag);if(text!==
 const range = source => source.path+(source.start ? ':L'+source.start+(source.end!==source.start?'–'+source.end:'') : '');
 const shorten = text => text.length<=19000 ? text : text.slice(0,18960)+'\n…（仅附以上节选）';
 
-export function openFeedback({repo,appRelease,session,turns,plan,api}) {
-  if(document.getElementById('project-feedback'))return;
-  const dialog=element('dialog'); dialog.id='project-feedback';dialog.setAttribute('aria-labelledby','feedback-title');
+/** Mount a feedback draft for this session. A clean or submitted draft may refresh on reopening. */
+export function openFeedback(host, {repo,appRelease,session,turns,plan,api}) {
+  const dialog=element('div'); dialog.id='project-feedback';
   // Static markup only. Repository content, user input and previews use DOM text properties.
-  dialog.innerHTML = `<form><div class="fb-heading"><h2 id="feedback-title">项目反馈</h2><button type="button" data-close>关闭</button></div>
+  dialog.innerHTML = `<form aria-label="项目反馈">
     <section data-compose><label>反馈对象<select data-type></select></label>
     <label data-picker>关联对象<select data-target></select></label>
     <label>问题说明<textarea data-description required maxlength="4000" rows="3" placeholder="你遇到了什么？原本预期是什么？"></textarea></label>
@@ -117,8 +117,9 @@ export function openFeedback({repo,appRelease,session,turns,plan,api}) {
     get('model').disabled=get('keep').disabled=!get('bound').checked;
   };
   category.onchange=options;target.onchange=fields;get('back').onclick=()=>review(false);
-  get('close').onclick=()=>dialog.close();dialog.oncancel=e=>{if(pending)e.preventDefault();};
-  dialog.onclose=()=>dialog.remove();
+  let dirty=false;
+  form.addEventListener('input', () => { dirty=true; });
+  form.addEventListener('change', () => { dirty=true; });
   form.onsubmit=async event=>{
     event.preventDefault();if(pending||step==='done')return;
     const values=contents(), key=JSON.stringify(values);
@@ -134,13 +135,14 @@ export function openFeedback({repo,appRelease,session,turns,plan,api}) {
       review(true);get('submit').focus();return;
     }
     if(key!==prior){requestId=crypto.randomUUID();prior=key;}
-    pending=true;get('submit').disabled=get('back').disabled=get('close').disabled=true;
+    pending=true;get('submit').disabled=get('back').disabled=true;
     try{
       const result=await api('/api/feedback',{requestId,...values});
       get('review').hidden=true;get('submit').hidden=get('back').hidden=true;
       get('status').textContent='已收到，反馈编号 FB-'+result.number+'。';step='done';
     }catch(error){get('status').textContent=error.message+' 表单已保留。';}
-    finally{pending=false;get('submit').disabled=get('back').disabled=get('close').disabled=false;}
+    finally{pending=false;get('submit').disabled=get('back').disabled=false;}
   };
-  options();document.body.append(dialog);dialog.showModal();
+  options();host.append(dialog);
+  return () => !pending && (step==='done' || (!dirty && step==='edit'));
 }
