@@ -1,0 +1,12 @@
+# Use together with compose.yaml and compose.production.yaml on the deployment host.
+x-image: &release-image "${REPOPILOT_IMAGE:?set the verified production image tag or digest}"
+services:
+  app:
+    image: *release-image
+    build: !reset null
+  chat-worker:
+    image: *release-image
+  worker:
+    image: *release-image
+  beat:
+    image: *release-image

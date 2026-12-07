@@ -31,4 +31,33 @@ jobs:
       - run: python -m pip install --require-hashes -r requirements-dev.txt
       - run: python -m pytest -q
       - if: matrix.python == '3.12'
-        run: docker build -t repopilot-python:ci .
+        run: |
+          docker build --target evaluation -t repopilot-python:evaluation .
+          docker run --rm repopilot-python:evaluation python -m eval.run_loopforge --help
+          docker build -t repopilot-python:ci .
+          docker run --rm repopilot-python:ci sh -ec 'test ! -e /app/eval && test ! -e /app/tests && test ! -e /app/public/retrieval.js'
+
+  publish:
+    needs: test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and publish the production image
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}:sha-${GITHUB_SHA}"
+          docker build --target runtime --build-arg REPOPILOT_RELEASE="$GITHUB_SHA" -t "$image" .
+          docker run --rm "$image" sh -ec 'test ! -e /app/eval && test ! -e /app/tests && test ! -e /app/public/retrieval.js'
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push "$image"
+          printf 'REPOPILOT_IMAGE=%s\n' "$image" > release.env
+          tar -czf repopilot-deploy.tar.gz compose.yaml compose.production.yaml compose.release.yaml deploy/nginx .env.example release.env
+      - uses: actions/upload-artifact@v4
+        with:
+          name: repopilot-deploy
+          path: repopilot-deploy.tar.gz

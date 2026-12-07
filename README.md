@@ -60,13 +60,13 @@ docker compose ps
 docker compose logs --tail 50
 ```
 
-容器名 `repopilot-python-app-1`，镜像 `repopilot-python:local`，默认端口 3211，与 Node.js 版 3210 独立。关系数据和向量保存在 PostgreSQL 命名卷，模型缓存及报告保存在 `./data`。镜像构建时运行离线 Python 测试，生产镜像以非 root 用户启动，使用只读根文件系统。参见 [Docker 部署说明](docs/docker.md)。
+容器名 `repopilot-python-app-1`，镜像 `repopilot-python:local`，默认端口 3211，与 Node.js 版 3210 独立。关系数据和向量保存在 PostgreSQL 命名卷，模型缓存及报告保存在 `./data`。CI 运行 Python 测试，生产镜像以非 root 用户启动，使用只读根文件系统。参见 [Docker 部署说明](docs/docker.md)。
 
 ## 数据迁移与备份
 
 旧 Python 版升级前先停止旧应用写入，保留整个 `data` 目录（包括 SQLite 的 WAL）。首次启动发现 `data/repopilot.db` 时，自动在一个 PostgreSQL 事务中导入并逐表核对行数。已完成的迁移不会重复；目标已有业务数据但没有迁移记录时拒绝合并。导入失败会回滚并阻止启动，不会悄悄切到空库。原 SQLite 文件不会被改写。Node.js 版可先用原有 `repopilot.migrate` 命令创建独立、一致的 SQLite 快照，再迁入。
 
-容器的业务数据和向量写入 `pgdata` 命名卷，模型文件、Serena 符号索引和评测报告仍在 `data/`。备份、还原和回退见 [Docker 运维说明](docs/docker.md)。网页评测直接从 PostgreSQL 读取一致快照；以前的离线实验仍可用 `python -m repopilot.export_corpus Tencent/LoopForge --output corpus.db` 导出单仓库语料供 `--db` 使用，导出不包含对话或 Wiki。
+容器的业务数据和向量写入 `pgdata` 命名卷，模型文件、Serena 符号索引和评测报告仍在 `data/`。备份、还原和回退见 [Docker 运维说明](docs/docker.md)。测试环境专用的网页评测直接从 PostgreSQL 读取一致快照；以前的离线实验仍可用 `python -m repopilot.export_corpus Tencent/LoopForge --output corpus.db` 导出单仓库语料供 `--db` 使用，导出不包含对话或 Wiki。
 
 ## 开发与测试
 

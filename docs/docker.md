@@ -58,6 +58,26 @@ HTTP 应返回 308。浏览器访问 HTTPS 首页时跳转到登录表单，未�
 
 在本地 Docker Desktop，用同一仓库的 20 个独立会话经 HTTPS 同时提问。测试模型等到 20 个请求全部到达才返回，20 个 SSE 客户端均收到完成事件，并逐一从 PostgreSQL 核对会话和答案。在目标机器上，实际吞吐和内存取决于仓库大小、是否启用本地向量模型以及模型服务配额。
 
+## 测试环境的检索评测
+
+默认镜像 `runtime` 保留项目代码搜索、Agent 和遥测。黄金题集、评测程序和网页评测控件仅随 `evaluation` 构建目标交付。在独立测试目录使用测试专属的 `.env`，设置 `REPOPILOT_PORT=3311` 和 `REPOPILOT_EVAL_DATA_DIR=./data-evaluation`，并使用独立的数据库密码和模型密钥。测试服务通过回环端口访问。
+
+```sh
+docker compose -p repopilot-evaluation -f compose.yaml -f compose.evaluation.yaml build app
+docker compose -p repopilot-evaluation -f compose.yaml -f compose.evaluation.yaml up -d --no-build --wait
+```
+
+打开测试端口，在匹配题集快照的 Tencent/LoopForge 项目中进入「代码搜索」。评测依旧要求对应的向量索引就绪。原生 Python 从完整源码启动时，显式设置 `REPOPILOT_ENABLE_EVALUATION=1` 才会加载评测。离线脚本仍可由 CI 或开发者直接运行。上线前的登录、项目导入和问答验收应另用下文发布的生产镜像，在预发布数据上执行。
+
+## ECS 仅部署运行镜像
+
+推送到 main 后，GitHub Actions 在矩阵测试通过后将 Linux amd64 运行镜像发布至 GHCR，并提供 `repopilot-deploy` 构件。下载构件，将其中的 `repopilot-deploy.tar.gz` 传到 ECS，在原生产部署目录解压。包中的 `release.env` 指向该提交的镜像。首次部署按上文准备生产 `.env`、密码文件和证书。使用私有镜像时，先用有该包读取权限的账号登录 ghcr.io。后续升级沿用原项目名和原数据路径。
+
+```sh
+dc() { docker compose --env-file .env --env-file release.env -f compose.yaml -f compose.production.yaml -f compose.release.yaml "$@"; }
+dc config -q && dc pull && dc up -d --no-build --wait
+```
+
 ## 运维
 
 ```powershell
