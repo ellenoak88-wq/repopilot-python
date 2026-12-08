@@ -13,8 +13,13 @@ from .models import DEEPSEEK_FLASH, select_model, uses_responses
 from .model_resilience import ChatRetry, ModelCircuits, TransientFailure, check_response, classify_provider_error
 from .stream import consume_provider_stream
 
+MAX_REGENERATIONS = 3
+INITIAL_TOOL_ROUNDS = 12
+REVISION_TOOL_ROUNDS = 6
+
+
 async def ask_agent(*, repo, files, question, history=None, config=None, on_event=None, transport=None, summary=None, wiki_hints=None, continuation=None, document_search=None, document_types=(), checkpoint=None, progress=None, retry=None):
-    """Answer against repository evidence, retrying only the interrupted model round before streaming."""
+    """Validate cited text in Python and return failures to the same investigation for up to three revisions."""
     config = config or select_model()
     if not config["key"]:
         raise ValueError("请先为所选模型配置 API Key，再发送问题。")
@@ -63,8 +68,7 @@ async def ask_agent(*, repo, files, question, history=None, config=None, on_even
         emit({"type": "source", "source": source})
         return source
 
-    inquiry = Investigation(files, cite, record, document_search, document_types,
-                            on_catalog_read=lambda source: remember("读取原文", [source]), question=question)
+    inquiry = Investigation(files, cite, record, document_search, document_types)
     async def step(name, operation, *, capture=False):
         if progress is None:
             return await operation()
@@ -76,7 +80,7 @@ async def ask_agent(*, repo, files, question, history=None, config=None, on_even
         async def with_state():
             result = await operation()
             investigation = dict(facts=inquiry.facts, opened=list(inquiry.opened),
-                                 checked=list(inquiry.checked.values()), findings=inquiry.findings)
+                                 checked=list(inquiry.checked.values()), findings=inquiry.findings, reasons=inquiry.reasons.copy())
             return dict(result=result, sources=sources[a:], trace=trace[b:], evidence=evidence_log[c:],
                         investigation=investigation, usage=usage_totals.copy())
 
@@ -91,6 +95,7 @@ async def ask_agent(*, repo, files, question, history=None, config=None, on_even
             inquiry.opened = {item["id"]: item for item in sources if item["id"] in state["opened"]}
             inquiry.checked = {item["fact"]: item for item in state["checked"]}
             inquiry.findings = state["findings"]
+            inquiry.reasons = {int(k): v for k, v in state.get("reasons", {}).items()}
         return value["result"]
 
     messages: list[dict[str, Any]] = [{"role": "system", "content":
@@ -124,25 +129,30 @@ async def ask_agent(*, repo, files, question, history=None, config=None, on_even
     response_input = messages[:]
     if config["model"] in ("gpt-6.2-sol", "gpt-6.2-astra"):
         response_input[0] = {**response_input[0], "role": "developer"}
-    answer = ""
+    submissions = 0
+    deadline = INITIAL_TOOL_ROUNDS
+    needs_lookup = False
+
+    def correction(reason, next_round):
+        """Count one rejected submission and reserve a bounded tool window for its replacement."""
+        nonlocal submissions, deadline, needs_lookup
+        submissions += 1
+        remaining = MAX_REGENERATIONS + 1 - submissions
+        record("回答校验未通过", reason, submission=submissions, remaining=remaining)
+        deadline = next_round + (REVISION_TOOL_ROUNDS if remaining else 0)
+        needs_lookup = True
+        if remaining:
+            return f"{reason} 还可重新生成 {remaining} 次。先补搜或重新读取原文，再调用 review_facts 修正提交。"
+        return reason
+
     async with httpx.AsyncClient(timeout=120, follow_redirects=False, transport=transport) as client:
-        last_round = 12
-        for round_index in range(last_round + 1):
+        for round_index in range(INITIAL_TOOL_ROUNDS + MAX_REGENERATIONS * REVISION_TOOL_ROUNDS):
             if checkpoint:
                 await checkpoint()
-            if round_index == last_round or inquiry.findings:
-                # Only a finding with evidence checked against an opened file is eligible before the final audit.
-                if progress is not None:
-                    first = next((row for row in inquiry.findings if row.get("evidence")), None)
-                    if first:
-                        progress.show_preview(first["finding"])
-                await step("audit", lambda: inquiry.audit_links(question, config, transport, tally_usage),
-                           capture=True)
-                answer = inquiry.answer()
-                emit({"type": "delta", "delta": answer})
+            if round_index >= deadline or inquiry.findings:
                 break
             available = inquiry.tools
-            if round_index >= last_round - 2 and inquiry.facts:
+            if inquiry.facts and round_index == deadline - 1:
                 available = [t for t in available if t["function"]["name"] == "review_facts"]
             emit({"type": "answer-reset"})
             record("模型分析", f"第 {round_index + 1} 轮")
@@ -213,9 +223,12 @@ async def ask_agent(*, repo, files, question, history=None, config=None, on_even
                 raise ValueError("模型未返回有效消息，请检查兼容接口。")
             calls = message.get("tool_calls") or []
             if not calls:
-                correction = {"role":"user","content":"调查尚未完成。继续使用工具，只用 read_file 原文支持结论。在 review_facts 中标明缺少证据的事项。"}
-                messages.extend([{"role":"assistant","content":message.get("content") or ""},correction])
-                response_input.append(correction)
+                hint = "调查尚未完成。先用 plan_search 拆解问题，再读取原文并调用 review_facts 提交结论与引文。"
+                if inquiry.facts:
+                    hint = correction("回答未通过工具提交，无法核对引文。", round_index + 1)
+                feedback = {"role": "user", "content": hint}
+                messages.extend([{**message, "role": "assistant"}, feedback])
+                response_input.append(feedback)
                 continue
             if len(calls) > 8:
                 raise ValueError("模型请求的工具数量过多，请缩小问题范围。")
@@ -223,16 +236,22 @@ async def ask_agent(*, repo, files, question, history=None, config=None, on_even
             if deepseek and message.get("reasoning_content") is not None:
                 tool_message["reasoning_content"] = message["reasoning_content"]
             messages.append(tool_message)
+            submitted = False
             for call in calls:
                 if checkpoint:
                     await checkpoint()
                 tool_calls += 1
+                name = call["function"]["name"]
                 async def execute_tool():
                     try:
                         args = json.loads(call["function"].get("arguments") or "{}")
                         if not isinstance(args, dict):
                             raise ValueError("Invalid arguments")
-                        name = call["function"]["name"]
+                        if name == "review_facts":
+                            if submitted:
+                                raise ValueError("每次生成只接受一次提交")
+                            if needs_lookup:
+                                raise ValueError("上次校验后还没有补查原文，请先检索或读取相关文件")
                         if name not in {t["function"]["name"] for t in available}:
                             raise ValueError("Tool unavailable at this investigation stage")
                         with telemetry.operation("agent." + name):
@@ -253,14 +272,24 @@ async def ask_agent(*, repo, files, question, history=None, config=None, on_even
                     return output
 
                 output = await step(f"tool:{round_index}:{call['id']}", execute_tool, capture=True)
+                if name == "review_facts" and not submitted:
+                    submitted = True
+                    if isinstance(output, dict) and "error" in output:
+                        output = {"error": correction(output["error"], round_index + 1)}
+                elif not submitted and name in {"read_file", "search_lines", "search_docs_semantic"} and not (
+                    isinstance(output, dict) and "error" in output
+                ):
+                    needs_lookup = False
                 encoded = json.dumps(output, ensure_ascii=False)
                 messages.append({"role": "tool", "tool_call_id": call["id"], "content": encoded})
                 if responses_api:
                     response_input.append({"type": "function_call_output", "call_id": call["id"], "output": encoded})
+    answer = inquiry.answer()
     valid_ids = {p["source"] for row in inquiry.findings for p in row["evidence"]}
     answer = re.sub(r"\[S(\d+)\]", lambda m: m[0] if f"S{m[1]}" in valid_ids else "[引用无效]", answer)
     if valid_ids and not re.search(r"\[S\d+\]", answer):
         answer += "\n\n提示：本次回答缺少可核验的仓库引用。"
+    emit({"type": "delta", "delta": answer})
     record("完成回答", f"{len(sources)} 个可追溯来源")
     cited = list(dict.fromkeys(ref for ref in re.findall(r"\[(S\d+)\]", answer) if ref in valid_ids))
     telemetry.record_citations(len(cited))

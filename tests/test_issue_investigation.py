@@ -66,7 +66,7 @@ async def test_blind_input_and_retry_budget(fixture,monkeypatch):
     assert len(calls)==1
 
 
-async def test_verifier_stage_uses_actual_audit_with_frozen_reads():
+async def test_stage_rechecks_frozen_reads_without_model_credentials():
     sources=[{"id":f"S{i}","path":f"doc{i}.md","text":v,"start":1,"end":1} for i,v in enumerate(("one","two"),1)]
     trace=[{"label":"拆解问题","facts":["第一项","第二项"]},{"label":"复核调用关系"}]
     rows=[]
@@ -75,16 +75,12 @@ async def test_verifier_stage_uses_actual_audit_with_frozen_reads():
         rows.append(row)
         trace.extend([{"label":"阅读文件","sourceIds":[s["id"]]},
                       {"label":"核对事实","detail":s["text"],"fact":i,"evidence":row["evidence"]}])
-    def response(request):
-        transport.calls+=1
-        payload=json.loads(json.loads(request.content)["messages"][1]["content"])
-        assert payload["read_file"]==sources
-        return httpx.Response(200,json={"choices":[{"message":{"content":json.dumps({"findings":rows})}}]})
-    transport=httpx.MockTransport(response)
-    transport.calls=0
-    result=await issue_playback.run("issue-stage",{},{"question":"原问题","trace":trace,"sources":sources},
-                                    [],{},{"model":"fixture","base":"https://test.invalid","key":"test"},transport)
-    assert transport.calls==1 and result["verdict"]=="unknown"
+    obj = {"question": "原问题", "trace": trace, "sources": sources}
+    result = await issue_playback.playback("issue-stage", {}, obj, [], {})
+    assert result["verdict"] == "unknown" and "各项引文均" in result["reason"]
+    sources[0]["text"] = "changed"
+    result = await issue_playback.playback("issue-stage", {}, obj, [], {})
+    assert result["verdict"] == "fail" and "逐字" in result["reason"]
 
 
 def test_catalog_unordered_duplicates_and_extra():

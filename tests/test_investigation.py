@@ -56,34 +56,26 @@ async def test_chat_follows_a_name_from_the_opened_caller(monkeypatch):
             },
         ),
     ]
+    retry_read = ("read_file", {"fact": 2, "path": "policy.py", "start": 1})
+    missing = ("review_facts", {"findings": [{"fact": 2, "finding": "缺少部署数据", "evidence": []}]})
+    calls.insert(-1, retry_read)
+    calls.extend([retry_read, missing, retry_read, missing])
     replies = iter(calls)
 
     def provider(request):
         body = json.loads(request.content)
         messages = body["messages"]
-        if "tools" not in body:
-            assert "传入对象" in messages[0]["content"]
-            message = {"content": json.dumps({"findings": [calls[-1][1]["findings"][0]]})}
-        else:
-            name, args = next(replies)
-            if name == "plan_search":
-                assert [t["function"]["name"] for t in body["tools"]] == ["plan_search"]
-            elif name == "search_lines":
-                assert "return check_limit(value)" in messages[-1]["content"]
-            elif name == "read_file":
-                assert args["path"] in messages[-1]["content"]
-                assert '"id": "S' not in messages[-1]["content"]
-            elif args["findings"][0]["evidence"][0]["source"] == "S1":
-                assert "逐字" in messages[-1]["content"]
-            message = {
-                "tool_calls": [
-                    {
-                        "id": str(len(messages)),
-                        "type": "function",
-                        "function": {"name": name, "arguments": json.dumps(args)},
-                    }
-                ]
-            }
+        assert "tools" in body
+        name, args = next(replies)
+        if name == "plan_search":
+            assert [t["function"]["name"] for t in body["tools"]] == ["plan_search"]
+        elif name == "search_lines":
+            assert "return check_limit(value)" in messages[-1]["content"]
+        elif name == "read_file" and args["fact"] == 2:
+            assert "还可重新生成" in messages[-1]["content"]
+            assert "需要 1 至 8 条" in messages[-1]["content"]
+        message = {"tool_calls": [{"id": str(len(messages)), "type": "function",
+                   "function": {"name": name, "arguments": json.dumps(args)}}]}
         return httpx.Response(200, json={"choices": [{"message": message}]})
 
     async def agent(**kwargs):
@@ -112,6 +104,8 @@ async def test_chat_follows_a_name_from_the_opened_caller(monkeypatch):
         assert "`value <= 16` [S2]" in result["answer"]
         assert "源码证据不足" in result["answer"]
         assert result["appRelease"] == store.history(repo["id"])[-1]["appRelease"]
+        assert next(replies, None) is None
+        assert [t["remaining"] for t in result["trace"] if t["label"] == "回答校验未通过"] == [3, 2, 1, 0]
         snapshot = result["evidenceSnapshot"]
         assert snapshot["citedIds"] == ["S1", "S2"]
         assert any(r["tool"] == "grep" and r["path"] == "service.py" for r in snapshot["retrieved"])
@@ -173,7 +167,7 @@ async def test_partial_review_retains_verified_facts_when_budget_ends():
     answer = inquiry.answer()
     assert "`run myapp` [S1]" in answer and "当前内存" in answer and "源码证据不足" in answer
 
-async def test_finding_length_through_initial_review_and_independent_audit(monkeypatch):
+async def test_finding_length_checked_for_all_facts():
     seq = iter(("S1", "S2"))
     inquiry = Investigation([{"path":"a", "content":"first"}, {"path":"b", "content":"second"}],
                             lambda source: {**source, "id": next(seq)}, lambda *a, **kw: None)
@@ -186,72 +180,7 @@ async def test_finding_length_through_initial_review_and_independent_audit(monke
         inquiry.review([row])
     row["finding"] = "甲" * 1800
     inquiry.review([row])
-    async def model(*args, **kwargs):
-        assert kwargs["max_tokens"] == 6500
-        return {"findings":[row]}
-    monkeypatch.setattr("repopilot.investigation.request_json", model)
-    await inquiry.audit_links("如何操作", {}, None, None)
     assert inquiry.findings[0]["finding"] == row["finding"]
-    row["finding"] += "乙"
-    await inquiry.audit_links("如何操作", {}, None, None)
-    assert "1800" in inquiry.findings[0]["audit_error"]
-
-async def test_truncated_project_intro_audit_preserves_other_sections():
-    files = [{"path": "guide.md", "content": "usage"}, {"path": "main.py", "content": "start"}]
-    seq = iter(("S1", "S2"))
-    inquiry = Investigation(files, lambda source: {**source, "id": next(seq)}, lambda *a, **kw: None)
-    inquiry.facts = ["项目定位", "业务场景", "痛点", "架构", "使用形式", "输入和输出"]
-    for file in files:
-        await inquiry.run("read_file", {"fact": 1, "path": file["path"], "start": 1})
-    proofs = [{"source": "S1", "quote": "usage"}, {"source": "S2", "quote": "start"}]
-    inquiry.review([{"fact": i, "finding": "初审草稿", "evidence": proofs} for i in range(1, 7)])
-    calls = []
-
-    def provider(request):
-        payload = json.loads(request.content)
-        packet = json.loads(payload["messages"][1]["content"])
-        ids = [fact["fact"] for fact in packet["facts"]]
-        calls.append(ids)
-        assert payload["max_tokens"] == (16000 if len(ids) == 1 else 6500)
-        if len(ids) > 2 or 4 in ids:
-            return httpx.Response(200, json={"choices": [{"finish_reason": "length"}]})
-        rows = [{"fact": i, "finding": "已验证" + str(i), "evidence": proofs} for i in ids]
-        if ids == [3]:
-            rows.append({"fact": 4, "finding": "越界结论", "evidence": proofs})
-        return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps({"findings": rows})}}]})
-
-    config = {"model": "deepseek-flash", "key": "fixture", "base": "https://test.invalid"}
-    await inquiry.audit_links("介绍项目", config, httpx.MockTransport(provider), None)
-    answer = inquiry.answer()
-    assert calls == [[1, 2], [3, 4], [3], [4], [5, 6]]
-    assert all("已验证" + str(i) in answer for i in (1, 2, 3, 5, 6))
-    assert "输出长度" in inquiry.findings[3]["audit_error"]
-    assert not inquiry.findings[3]["evidence"]
-    assert all(text not in answer for text in ("初审草稿", "ModelOutputLimit", "越界结论"))
-
-async def test_recover_intro_from_opened_files_when_all_initial_proofs_fail():
-    sources = iter(("S1", "S2"))
-    inv = Investigation([{"path": "SKILL.md", "content": "Keep decisions per stage."},
-                         {"path": "scripts/index.py", "content": "return paths"}],
-                        lambda source: {**source, "id": next(sources)}, lambda *args, **kwargs: None)
-    inv.facts = ["业务场景", "架构"]
-    for i, path in enumerate(inv.files, 1):
-        await inv.run("read_file", {"fact": i, "path": path, "start": 1})
-    bad = {"fact": 1, "finding": "未经验证", "evidence": [{"source": "S1", "quote": "absent"}]}
-    with pytest.raises(ValueError):
-        inv.review([bad, bad])
-    calls = []
-    def provider(req):
-        data = json.loads(json.loads(req.content)["messages"][1]["content"])
-        calls.append([f["fact"] for f in data["facts"]])
-        assert {s["id"] for s in data["read_file"]} == {"S1", "S2"}
-        reply = {"findings": [{"fact": 1, "finding": "按阶段保留决策。", "evidence": [{"source": "S1", "quote": "Keep decisions per stage."}]},
-                              {"fact": 2, "finding": "函数返回路径。", "evidence": [{"source": "S2", "quote": "return paths"}]}]}
-        return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(reply)}}]})
-    await inv.audit_links("介绍项目", {"model":"deepseek-flash", "key":"fixture", "base":"https://test.invalid"},
-                          httpx.MockTransport(provider), None)
-    assert calls == [[1, 2]]
-    assert "按阶段保留决策。" in inv.answer() and "[S2]" in inv.answer() and "本轮没有确认" not in inv.answer()
 
 
 async def test_duplicate_or_invalid_fact_does_not_discard_later_valid_sibling():
@@ -260,18 +189,52 @@ async def test_duplicate_or_invalid_fact_does_not_discard_later_valid_sibling():
     await inv.run("read_file", {"fact":1,"path":"README.md","start":1})
     first = {"fact":1,"finding":"第一项", "evidence":[{"source":"S1","quote":"first"}]}
     second = {"fact":2,"finding":"第二项", "evidence":[{"source":"S1","quote":"second"}]}
-    inv.review([first, first, {"fact":0}, second])
+    with pytest.raises(ValueError, match="编号未知或重复"):
+        inv.review([first, first, {"fact":0}, second])
+    inv.review([])
     assert [r["finding"] for r in inv.findings] == ["第一项","第二项"]
 
-async def test_single_file_recovery_checks_only_missing_fact(monkeypatch):
-    inv = Investigation([{"path":"README.md", "content":"start"}], lambda s:{**s, "id":"S1"}, lambda *a,**kw: None)
-    inv.facts = ["已有结论", "未提交结论"]
-    await inv.run("read_file", {"fact": 1, "path":"README.md", "start":1})
-    with pytest.raises(ValueError, match="其余事实编号"):
-        inv.review([{"fact": 1, "finding":"保留这一项", "evidence":[{"source":"S1","quote":"start"}]}])
-    async def verify(messages, *args, **kwargs):
-        assert [f["fact"] for f in json.loads(messages[1]["content"])["facts"]] == [2]
-        return {"findings":[{"fact":2,"finding":"未记载部署状态", "evidence":[]}]}
-    monkeypatch.setattr("repopilot.investigation.request_json", verify)
-    await inv.audit_links("介绍项目", {}, None, None)
-    assert "保留这一项" in inv.answer() and "未记载部署状态" in inv.answer()
+@pytest.mark.parametrize("model", ["gpt-6.2-sol", "deepseek-flash"])
+async def test_third_revision_can_read_new_source_and_finish(model):
+    files = [{"path": "a.md", "content": "See guide"}, {"path": "guide.md", "content": "run demo"}]
+    def submit(source, quote):
+        return ("review_facts", {"findings": [{"fact": 1, "finding": "执行 run demo",
+                                               "evidence": [{"source": source, "quote": quote}]}]})
+    sequence = [
+        ("plan_search", {"facts": [{"fact": "如何开始", "terms": ["guide"]}]}),
+        ("read_file", {"fact": 1, "path": "a.md", "start": 1}),
+        submit("S1", "missing"),
+        ("search_lines", {"fact": 1, "terms": ["run"]}),
+        submit("S9", "run demo"),
+        ("read_file", {"fact": 1, "path": "guide.md", "start": 1}),
+        submit("S2", "Run demo"),
+        ("read_file", {"fact": 1, "path": "guide.md", "start": 1}),
+        submit("S2", "run demo"),
+    ]
+    seen = []
+    def provider(request):
+        payload = json.loads(request.content)
+        assert payload["model"] == model
+        index = len(seen)
+        name, args = sequence[index]
+        seen.append(name)
+        responses = model == "gpt-6.2-sol"
+        history = payload["input"] if responses else payload["messages"]
+        if index in (3, 5, 7):
+            detail = history[-1]["output" if responses else "content"]
+            assert ("逐字" if index != 5 else "编号") in detail
+            assert f"还可重新生成 {(9-index)//2} 次" in detail
+            assert "search_lines" in str(payload["tools"])
+        call = {"name": name, "arguments": json.dumps(args)}
+        if responses:
+            return httpx.Response(200, json={"output": [{"type": "function_call", "call_id": str(index), **call}]})
+        return httpx.Response(200, json={"choices": [{"message": {"tool_calls": [
+            {"id": str(index), "type": "function", "function": call}]}}]})
+    result = await ask_agent(repo={"id": "demo", "sha": "a", "demo": True}, files=files,
+                             question="列出 85 个技能和 16 个斜杠命令", config={
+                                 "model": model, "key": "test", "base": "https://test.invalid"},
+                             transport=httpx.MockTransport(provider))
+    assert seen == [name for name, _ in sequence]
+    assert result["evidenceSnapshot"]["citedIds"] == ["S2"]
+    assert "执行 run demo" in result["answer"]
+    assert next(t["facts"] for t in result["trace"] if t["label"] == "拆解问题") == ["如何开始"]
