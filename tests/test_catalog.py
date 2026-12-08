@@ -99,10 +99,10 @@ async def test_rejected_fact_does_not_discard_valid_sibling(monkeypatch):
     rows=[{"fact":n,"finding":s,"evidence":[{"source":f"S{n}","quote":s}]} for n,s in enumerate(("one","two"),1)]
     inv.review(rows)
     async def response(*a,**kw):
-        return {"findings":[{**rows[0],"finding":"x"*901},rows[1]]}
+        return {"findings":[{**rows[0],"finding":"x"*1801},rows[1]]}
     monkeypatch.setattr("repopilot.investigation.request_json",response)
     await inv.audit_links("question",{},None,None)
-    assert "900" in inv.answer() and "源码证据不足" not in inv.answer() and "[S2]" in inv.answer()
+    assert "1800" in inv.answer() and "源码证据不足" not in inv.answer() and "[S2]" in inv.answer()
 
 
 async def test_inventory_survives_count_only_plan_and_exhausted_review():

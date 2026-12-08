@@ -13,6 +13,9 @@ from .line_search import grep_lines
 from .model_json import request_json
 
 
+MAX_FINDING_CHARS = 1800
+
+
 def schema(properties, required):
     return {"type": "object", "properties": properties, "required": required, "additionalProperties": False}
 
@@ -291,6 +294,7 @@ class Investigation:
         return None
 
     def review(self, rows):
+        """Retain valid findings while reporting missing evidence or oversized individual findings."""
         if not isinstance(rows, list):
             raise ValueError("请提供 findings 数组")
         seen = set()
@@ -310,7 +314,7 @@ class Investigation:
                 continue
             value = row.get("finding")
             try:
-                finding = short_text(value, 900)
+                finding = short_text(value, MAX_FINDING_CHARS)
                 evidence = row.get("evidence")
                 if not isinstance(evidence, list) or len(evidence) > 8:
                     raise ValueError("证据列表无效")
@@ -372,6 +376,7 @@ class Investigation:
         return self.findings
 
     async def audit_links(self, question, config, transport, on_usage):
+        """Independently verify cross-file findings with the same per-fact limit as initial review."""
         if not self.findings:
             self.finish_review()
         for pos,row in enumerate(self.findings):
@@ -433,13 +438,13 @@ class Investigation:
                 if not isinstance(proofs, list) or len(proofs) > 8:
                     failures[i] = "证据列表格式或数量无效"
                     continue
-                if not isinstance(finding, str) or not finding.strip() or len(finding) > 900:
-                    failures[i] = "结论为空或超过 900 字符"
+                if not isinstance(finding, str) or not finding.strip() or len(finding) > MAX_FINDING_CHARS:
+                    failures[i] = f"结论为空或超过 {MAX_FINDING_CHARS} 字符"
                     continue
                 try:
                     verified = [self.resolve_proof(p, i) for p in proofs]
                     if all(p["source"] in shown for p in verified):
-                        audited[i] = ReviewedFact(fact=i, finding=short_text(row["finding"], 900), evidence=verified)
+                        audited[i] = ReviewedFact(fact=i, finding=short_text(row["finding"], MAX_FINDING_CHARS), evidence=verified)
                     else:
                         failures[i] = "引用来源未送入核验器"
                 except (TypeError, ValueError, KeyError):

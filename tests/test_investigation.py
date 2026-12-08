@@ -171,3 +171,26 @@ async def test_partial_review_retains_verified_facts_when_budget_ends():
         )
     answer = inquiry.answer()
     assert "`run myapp` [S1]" in answer and "当前内存" in answer and "源码证据不足" in answer
+
+async def test_finding_length_through_initial_review_and_independent_audit(monkeypatch):
+    seq = iter(("S1", "S2"))
+    inquiry = Investigation([{"path":"a", "content":"first"}, {"path":"b", "content":"second"}],
+                            lambda source: {**source, "id": next(seq)}, lambda *a, **kw: None)
+    inquiry.facts = ["如何操作"]
+    for path in ("a", "b"):
+        await inquiry.run("read_file", {"fact":1, "path":path, "start":1})
+    proofs = [{"source":"S1", "quote":"first"}, {"source":"S2", "quote":"second"}]
+    row = {"fact":1, "finding":"甲" * 1801, "evidence":proofs}
+    with pytest.raises(ValueError, match="1800"):
+        inquiry.review([row])
+    row["finding"] = "甲" * 1800
+    inquiry.review([row])
+    async def model(*args, **kwargs):
+        assert kwargs["max_tokens"] == 6500
+        return {"findings":[row]}
+    monkeypatch.setattr("repopilot.investigation.request_json", model)
+    await inquiry.audit_links("如何操作", {}, None, None)
+    assert inquiry.findings[0]["finding"] == row["finding"]
+    row["finding"] += "乙"
+    await inquiry.audit_links("如何操作", {}, None, None)
+    assert "1800" in inquiry.findings[0]["audit_error"]
