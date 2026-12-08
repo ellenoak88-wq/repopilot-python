@@ -88,6 +88,8 @@ def short_text(value, limit):
 
 
 class ReviewedFact(TypedDict):
+    batches: NotRequired[list[dict]]
+    unique: NotRequired[int]
     catalog: NotRequired[bool]
     audit_error: NotRequired[str]
     fact: int
@@ -180,8 +182,11 @@ class Investigation:
             result = collect(self, fact, source["path"], col, heading, self.expected_count(fact))
             if not result:
                 raise ValueError("没有可验证的条目，请核对目录范围")
+            previous = self.checked.get(fact, {}).get("unique", 0)
             self.checked[fact] = result
-            return {"fact":fact,"status":"清单已核实","sourceIds":[p["source"] for p in result["evidence"]]}
+            total = result["unique"]
+            return {"fact":fact,"status":"已记录所选范围","added":total-previous,"total":total,
+                    "sourceIds":[p["source"] for p in result["evidence"]]}
         if name == "search_docs_semantic" and self.document_search:
             query = short_text(args.get("query"), 600)
             items = await self.document_search(query)

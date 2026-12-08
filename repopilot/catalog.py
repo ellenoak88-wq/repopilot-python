@@ -106,9 +106,6 @@ def collect(inquiry: "Investigation", fact: int, path: str, column: str, heading
     rows, skipped = extract(lines,column,heading)
     if not rows:
         return None
-    names = Counter()
-    output = []
-    proofs = {}
     missing = []
     for section,number,name in rows:
         if not any(s["start"]<=number<=s["end"] for s in sources):
@@ -131,7 +128,7 @@ def collect(inquiry: "Investigation", fact: int, path: str, column: str, heading
         if inquiry.on_catalog_read:
             inquiry.on_catalog_read(source)
         missing = [n for n in missing if n>end]
-    last = None
+    verified = []
     for section,number,name in rows:
         s = next((s for s in sources if s["start"]<=number<=s["end"]),None)
         if not s:
@@ -142,19 +139,38 @@ def collect(inquiry: "Investigation", fact: int, path: str, column: str, heading
         if offset>=len(original) or original[offset]!=lines[number-1]:
             skipped += 1
             continue
+        verified.append([number, name, section, s["id"]])
+    if not verified:
+        return None
+    # Keep the structured evidence in the checked fact so durable round replay restores it too.
+    previous = inquiry.checked.get(fact, {}).get("batches", [])
+    batch = dict(path=path, column=column, heading=heading, rows=verified, gaps=skipped+len(missing))
+    batches = [b for b in previous if (b["path"],b["column"],b["heading"]) != (path,column,heading)]
+    batches.append(batch)
+    return render_catalog(inquiry, fact, batches, expected)
+
+
+def render_catalog(inquiry, fact, batches, expected):
+    """Merge verified rows in source order; overlapping reads and retries count each occurrence once."""
+    occurrences = {(b["path"], n, name): (section, sid)
+                   for b in batches for n, name, section, sid in b["rows"]}
+    names = Counter()
+    output = []
+    proofs = {}
+    last = None
+    for (path, number, name), (section, sid) in sorted(occurrences.items()):
         names[name] += 1
-        if names[name]>1:
+        if names[name] > 1:
             continue
-        sid = s["id"]
-        proofs[sid] = {"source":sid,"path":path,"quote":original[offset]}
+        s = inquiry.opened[sid]
+        quote = s["text"].split("\n")[number-s["start"]]
+        proofs[sid] = {"source":sid,"path":path,"quote":quote}
         key = (section,sid)
         if last!=key:
             output.append([section,sid,number,number,[]])
         output[-1][3] = number
         output[-1][4].append(name)
         last = key
-    if not names:
-        return None
     report = [f"从所选清单核实 {len(names)} 个不同名称。"]
     for title,sid,start,end,items in output:
         # Keep repository headings as inert inline code; names were validated above.
@@ -165,12 +181,14 @@ def collect(inquiry: "Investigation", fact: int, path: str, column: str, heading
         report.append("核对范围为历史已读取的原文行。")
     if expected and expected!=len(names):
         report.append(f"题目预期 {expected} 项，与核实数量相差 {abs(expected-len(names))} 项。")
-    if skipped or missing:
-        report.append(f"仍有 {skipped+len(missing)} 行未核实。")
+    gaps = sum(b["gaps"] for b in batches)
+    if gaps:
+        report.append(f"仍有 {gaps} 条未核实记录。")
     duplicates = sum(n-1 for n in names.values())
     if duplicates:
         report.append(f"原文另有 {duplicates} 次重复出现。")
     inquiry.record("核对结构化清单", f"{len(names)} 个不同名称",fact=fact,sourceIds=list(proofs),
-                   unique=len(names),duplicates=duplicates,unverified=skipped+len(missing))
-    return {"fact":fact,"finding":"\n\n".join(report),"evidence":list(proofs.values()),"catalog":True}
+                   unique=len(names),duplicates=duplicates,unverified=gaps)
+    return {"fact":fact,"finding":"\n\n".join(report),"evidence":list(proofs.values()),"catalog":True,
+            "batches":batches,"unique":len(names)}
 

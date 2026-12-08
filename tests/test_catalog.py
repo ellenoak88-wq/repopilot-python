@@ -45,6 +45,31 @@ async def test_heading_scoped_list_and_ambiguous_headings():
         collect(inv,1,"options.md","","Local")
 
 
+async def test_five_catalog_sections_accumulate_with_overlapping_reads():
+    groups = (58, 10, 5, 5, 7)
+    doc = ["# Formats"]
+    names = set()
+    for group, count in enumerate(groups):
+        doc.extend([f"## Family {group}", "| Format |", "| --- |"])
+        for n in range(count):
+            name = f"fmt-{group}-{n:02d}"
+            names.add(name)
+            doc.append(f"| {name} |")
+    inv = inquiry([{"path":"formats.md", "content":"\n".join(doc)}])
+    inv.facts = ["列出 85 个格式"]
+    source = await inv.run("read_file", {"fact":1, "path":"formats.md", "start":1})
+    args = {"fact":1, "source":source["id"], "column":"Format"}
+    total = 0
+    for group, count in enumerate(groups):
+        result = await inv.run("extract_catalog", {**args, "heading":f"Family {group}"})
+        total += count
+        assert (result["added"], result["total"]) == (count, total)
+    assert (await inv.run("extract_catalog", args))["added"] == 0
+    inv.review([])
+    assert all(inv.answer().count(f"`{name}`") == 1 for name in names)
+    assert len(inv.findings[0]["evidence"]) > 1
+
+
 async def test_markdown_catalog_tool_loop():
     files=[{"path":"manual.md","content":"# Available formats\n| Description | Format |\n| --- | --- |\n| text | TXT |\n| graphics | SVG |"}]
     calls=[("plan_search",{"facts":[{"fact":"列出文件格式","terms":["Format"]}]}),
