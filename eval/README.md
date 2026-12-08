@@ -323,3 +323,23 @@ JSON 的 `results` 中，`metrics` 是最终排序，`beforeRerank` 是重排前
 在检索评测中勾选「含 Agent 补搜（调用模型）」，或运行 `python -m eval.run_loopforge --mode hybrid --split test --post-search`。报告的 `postSearch` 使用后端默认配置的模型，每道可答题从空会话开始，Wiki 仅提示路径。首轮独立请求 5 条并做 Serena 补全。原有的候选前 50 指标仍来自另外一次检索。
 
 四个阶段分别是首轮、首轮加所有成功的 search_code、再加 read_file、最终答案引用的片段。每个阶段都按实际交给模型的文本与黄金行范围的 SHA-256 核对，统计证据联合覆盖、单片段覆盖、至少命中一组和整题找全。未调用工具的题保留在题数分母中；补搜带来新证据的题另以实际补搜题数为分母。答案中的来源标记按引用片段覆盖计分，不评判文字结论正确性。保留集只输出汇总；若模型连续两次无法完成同题，整轮报错，原报告保留。
+
+## 发布验收与检索实验
+
+`eval.run_loopforge`、候选重排和补搜对照脚本衡量各自的检索策略。它们的提示词、输入或 token 预算可以不同。前五证据覆盖率、前五十命中率按实验协议解读；历史报告沿用原来的口径。
+
+发布验收使用 **专用测试工作区**。准备与网页相同的待发布版本、模型配置和已导入的固定快照，等导入、Wiki 和清单后台任务结束。验收会逐题创建真实会话，发送模型请求，最后重新生成一次该工作区的清单。每次比较两个版本时从同一份初始数据副本开始，以免 Wiki、会话或索引状态干扰结果。
+
+```powershell
+.\.venv\Scripts\python.exe -m eval.release_acceptance --url http://127.0.0.1:3211 --output work/release-acceptance.json
+```
+
+默认只跑 LoopForge 的 test 划分。设置 `--model`、`--effort` 可复现网页具体选择；需要登录的测试环境通过环境变量 `REPOPILOT_EVAL_COOKIE` 提供该工作区的会话 Cookie。测试端调用网页的 `/api/chat/runs`，从事件流收取最终结果，使用服务端默认调查路由。模型只接收用户问题和应用正常构造的上下文。每题使用独立会话；要重放连续追问，可用 `--cases 脱敏题集.jsonl --snapshot 快照.json` 并给同组问题设置相同的 `sessionGroup`，按原始先后顺序排列。自定义文件沿用默认题集的字段和证据哈希格式。
+
+输出 JSON 包含版本、模型、索引和题集指纹、原始回答、来源、错误及各指标的分子和分母。引用指标只计算回答中实际出现的来源编号，按文件、行号和原文哈希与黄金证据核对。失败的可回答题仍计入分母。无法从源码回答的题保留原始回答供人工复核。清单成功率每次运行以一次显式模型生成为样本，不代表导入任务的长期成功率。
+
+要评估新手能否上手，先为可操作的问题定义观察标准，例如“按回答找到正确目录并启动示例，看到文档说明的成功标志”。让首次接触仓库的读者仅使用冻结的回答实际操作，记录成功或失败。将 JSON 记录写为 `{"实际runId":true,"另一个实际runId":false}`，执行以下命令重算。缺少观察样本时该指标为 null。引用覆盖率衡量可见出处，技术结论与表述是否正确仍需复核。
+
+```powershell
+.\.venv\Scripts\python.exe -m eval.release_acceptance --rescore --output work/release-acceptance.json --reviews work/beginner-observations.json
+```
