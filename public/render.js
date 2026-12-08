@@ -9,8 +9,8 @@ const markdownParser = new Marked(markdownOptions);
 
 /** Read a single-line proof written by Investigation.answer, including older unpadded backtick spans. */
 function proofLine(line, sources) {
-  // The stored proof is at most 800 characters; the two delimiter runs can each add 801.
-  if (line.length > 2420) return null;
+  // An opened source contains up to 9000 characters plus Markdown delimiters.
+  if (line.length > 27032) return null;
   const end = /(`+) \[(S\d+)\]$/.exec(line);
   const source = end && sources.get(end[2]);
   if (!source?.text || !line.startsWith('`')) return null;

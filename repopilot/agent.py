@@ -10,7 +10,7 @@ import httpx
 from . import telemetry
 from .chat_history import TOOLS as HISTORY_TOOLS
 from .context_budget import handoff, packed, page, prepare_round
-from .investigation import INSTRUCTIONS, Investigation
+from .investigation import INSTRUCTIONS, CitationRangeError, Investigation
 from .models import DEEPSEEK_FLASH, select_model, uses_responses
 from .model_resilience import ChatRetry, ModelCircuits, TransientFailure, check_response, classify_provider_error
 from .stream import consume_provider_stream
@@ -73,8 +73,7 @@ async def ask_agent(*, repo, files, question, history=None, config=None, on_even
         return source
 
     inquiry = Investigation(files, cite, record, document_search, document_types)
-    if context_policy:
-        inquiry.visible_lines = {}
+    inquiry.visible_lines = {}
     async def step(name, operation, *, capture=False):
         if progress is None:
             return await operation()
@@ -168,16 +167,17 @@ async def ask_agent(*, repo, files, question, history=None, config=None, on_even
     needs_lookup = False
     exchange_start = len(messages)
 
-    def correction(reason, next_round):
+    def correction(reason, next_round, require_lookup=True):
         """Count one rejected submission and reserve a bounded tool window for its replacement."""
         nonlocal submissions, deadline, needs_lookup
         submissions += 1
         remaining = MAX_REGENERATIONS + 1 - submissions
         record("回答校验未通过", reason, submission=submissions, remaining=remaining)
         deadline = next_round + (REVISION_TOOL_ROUNDS if remaining else 0)
-        needs_lookup = True
+        needs_lookup = require_lookup
         if remaining:
-            return f"{reason} 还可重新生成 {remaining} 次。先补搜或重新读取原文，再调用 review_facts 修正提交。"
+            action = "先补搜或重新读取原文" if needs_lookup else "可直接在已读范围内重选行号"
+            return f"{reason} 还可重新生成 {remaining} 次。{action}，再调用 review_facts 修正提交。"
         return reason
 
     async with httpx.AsyncClient(timeout=120, follow_redirects=False, transport=transport) as client:
@@ -228,14 +228,15 @@ async def ask_agent(*, repo, files, question, history=None, config=None, on_even
                     inquiry.narrow_reads = decision["narrow"]
                     for sid, lines in decision["shown"].items():
                         inquiry.note_visible(sid, lines)
-                sent_items = body[key] if decision["compacted"] else body[key][exchange_start:]
-                for item in sent_items:
-                    if item.get("role") == "tool" or item.get("type") == "function_call_output":
-                        payload = json.loads(item.get("output", item.get("content")))
-                        if isinstance(payload, dict) and payload.get("id") in inquiry.opened and "text" in payload:
-                            inquiry.note_visible(payload["id"], range(payload["start"], payload["end"] + 1))
                 context_stats.append({k: v for k, v in decision.items() if k not in ("items", "summary", "shown")})
-                exchange_start = len(body[key])
+            key = "input" if responses_api else "messages"
+            sent_items = body[key] if context_policy and decision["compacted"] else body[key][exchange_start:]
+            for item in sent_items:
+                if item.get("role") == "tool" or item.get("type") == "function_call_output":
+                    payload = json.loads(item.get("output", item.get("content")))
+                    if isinstance(payload, dict) and payload.get("id") in inquiry.opened and "text" in payload:
+                        inquiry.note_visible(payload["id"], range(payload["start"], payload["end"] + 1))
+            exchange_start = len(body[key])
             endpoint = "responses" if responses_api else "chat/completions"
             async def request_round():
                 with telemetry.operation("llm.round") as span:
@@ -337,7 +338,7 @@ async def ask_agent(*, repo, files, question, history=None, config=None, on_even
                             remember("读取原文", [output])
                     except (ValueError, KeyError, TypeError) as e:
                         record("工具参数需修正", str(e))
-                        output = {"error": str(e)}
+                        output = {"error": str(e), "requireLookup": not isinstance(e, CitationRangeError)}
                     return output
 
                 output = await step(f"tool:{round_index}:{call['id']}", execute_tool, capture=True)
@@ -348,23 +349,25 @@ async def ask_agent(*, repo, files, question, history=None, config=None, on_even
                 if name == "review_facts" and not submitted:
                     submitted = True
                     if isinstance(output, dict) and "error" in output:
-                        output = {"error": correction(output["error"], round_index + 1)}
+                        output = {"error": correction(output["error"], round_index + 1, output.get("requireLookup", True))}
                 elif not submitted and name in {"read_file", "search_lines", "search_docs_semantic"} and not (
                     isinstance(output, dict) and "error" in output
                 ):
                     needs_lookup = False
+                if name == "read_file" and isinstance(output, dict) and "text" in output:
+                    numbered = "\n".join(f"{n}: {line}" for n, line in
+                                         enumerate(output["text"].split("\n"), output["start"]))
+                    output = {**output, "text": numbered}
                 encoded = json.dumps(output, ensure_ascii=False)
                 messages.append({"role": "tool", "tool_call_id": call["id"], "content": encoded})
                 if responses_api:
                     response_input.append({"type": "function_call_output", "call_id": call["id"], "output": encoded})
     answer = history_answer or inquiry.answer()
-    valid_ids = {p["source"] for row in inquiry.findings for p in row["evidence"]}
-    answer = re.sub(r"\[S(\d+)\]", lambda m: m[0] if f"S{m[1]}" in valid_ids else "[引用无效]", answer)
-    if valid_ids and not re.search(r"\[S\d+\]", answer):
+    cited = list(dict.fromkeys(p["source"] for row in inquiry.findings for p in row["evidence"]))
+    if cited and not re.search(r"\[S\d+\]", answer):
         answer += "\n\n提示：本次回答缺少可核验的仓库引用。"
     emit({"type": "delta", "delta": answer})
     record("完成回答", f"{len(sources)} 个可追溯来源")
-    cited = list(dict.fromkeys(ref for ref in re.findall(r"\[(S\d+)\]", answer) if ref in valid_ids))
     telemetry.record_citations(len(cited))
     extras = {}
     if context_policy:

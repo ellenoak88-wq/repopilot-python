@@ -34,7 +34,7 @@ async def test_chat_follows_a_name_from_the_opened_caller(monkeypatch):
             "review_facts",
             {
                 "findings": [
-                    {"fact": 1, "finding": "最多 16", "evidence": [{"source": "S2", "quote": "value < 16"}]},
+                    {"fact": 1, "finding": "最多 16", "evidence": [{"source": "S2", "startLine": 3, "endLine": 3}]},
                     {"fact": 2, "finding": "缺少部署数据", "evidence": []},
                 ]
             },
@@ -47,8 +47,8 @@ async def test_chat_follows_a_name_from_the_opened_caller(monkeypatch):
                         "fact": 1,
                         "finding": "最多 16",
                         "evidence": [
-                            {"source": "S1", "quote": "return check_limit(value)"},
-                            {"source": "S2", "quote": "value <= 16"},
+                            {"source": "S1", "startLine": 2, "endLine": 2},
+                            {"source": "S2", "startLine": 2, "endLine": 2},
                         ],
                     },
                     {"fact": 2, "finding": "缺少部署数据", "evidence": []},
@@ -96,18 +96,18 @@ async def test_chat_follows_a_name_from_the_opened_caller(monkeypatch):
             )
         assert response.status_code == 200
         result = response.json()
-        assert [s["path"] for s in result["sources"]] == ["service.py", "policy.py"]
+        assert [s["path"] for s in result["sources"][:2]] == ["service.py", "policy.py"]
         assert [t["label"] for t in result["trace"] if t["label"] in ("核对事实", "证据不足")][-2:] == [
             "核对事实",
             "证据不足",
         ]
-        assert "`value <= 16` [S2]" in result["answer"]
+        assert "return value <= 16` [S4]" in result["answer"]
         assert "源码证据不足" in result["answer"]
         assert result["appRelease"] == store.history(repo["id"])[-1]["appRelease"]
         assert next(replies, None) is None
         assert [t["remaining"] for t in result["trace"] if t["label"] == "回答校验未通过"] == [3, 2, 1, 0]
         snapshot = result["evidenceSnapshot"]
-        assert snapshot["citedIds"] == ["S1", "S2"]
+        assert snapshot["citedIds"] == ["S3", "S4"]
         assert any(r["tool"] == "grep" and r["path"] == "service.py" for r in snapshot["retrieved"])
         assert store.history(repo["id"])[-1]["evidenceSnapshot"] == snapshot
     finally:
@@ -127,21 +127,21 @@ async def test_read_ranges_only_cover_delivered_lines_and_snapshot_paths():
     assert (source["text"], source["end"]) == ("first", 1)
     with pytest.raises(ValueError, match="快照"):
         await inquiry.run("read_file", {"fact": 1, "path": "../elsewhere", "start": 1})
-    with pytest.raises(ValueError, match="逐字"):
+    with pytest.raises(ValueError):
         await inquiry.run(
             "review_facts",
             {
                 "findings": [
-                    {"fact": 1, "finding": "看到了第二行", "evidence": [{"source": "S1", "quote": "xxxx"}]}
+                    {"fact": 1, "finding": "看到了第二行", "evidence": [{"source": "S1", "startLine": 2, "endLine": 2}]}
                 ]
             },
         )
-    proof = {"fact": 1, "finding": "找到了文本", "evidence": [{"source": "a#L2", "quote": "first"}]}
-    with pytest.raises(ValueError, match="逐字"):
+    proof = {"fact": 1, "finding": "找到了文本", "evidence": [{"source": "a#L2", "startLine": 1, "endLine": 1}]}
+    with pytest.raises(ValueError):
         await inquiry.run("review_facts", {"findings": [proof]})
-    proof["evidence"][0]["source"] = "a#L1"
+    proof["evidence"][0]["source"] = "S1"
     await inquiry.run("review_facts", {"findings": [proof]})
-    assert inquiry.findings[0]["evidence"] == [{"source": "S1", "path": "a", "quote": "first"}]
+    assert inquiry.findings[0]["evidence"][0]["quote"] == "first"
 
 
 async def test_partial_review_retains_verified_facts_when_budget_ends():
@@ -160,7 +160,7 @@ async def test_partial_review_retains_verified_facts_when_budget_ends():
             "review_facts",
             {
                 "findings": [
-                    {"fact": 1, "finding": "执行 myapp", "evidence": [{"source": "S1", "quote": "run myapp"}]}
+                    {"fact": 1, "finding": "执行 myapp", "evidence": [{"source": "S1", "startLine": 1, "endLine": 1}]}
                 ]
             },
         )
@@ -174,7 +174,7 @@ async def test_finding_length_checked_for_all_facts():
     inquiry.facts = ["如何操作"]
     for path in ("a", "b"):
         await inquiry.run("read_file", {"fact":1, "path":path, "start":1})
-    proofs = [{"source":"S1", "quote":"first"}, {"source":"S2", "quote":"second"}]
+    proofs = [{"source":"S1", "startLine":1,"endLine":1}, {"source":"S2", "startLine":1,"endLine":1}]
     row = {"fact":1, "finding":"甲" * 1801, "evidence":proofs}
     with pytest.raises(ValueError, match="1800"):
         inquiry.review([row])
@@ -187,8 +187,8 @@ async def test_duplicate_or_invalid_fact_does_not_discard_later_valid_sibling():
     inv = Investigation([{"path":"README.md","content":"first\nsecond"}], lambda s:{**s,"id":"S1"}, lambda *a,**kw:None)
     inv.facts = ["第一项", "第二项"]
     await inv.run("read_file", {"fact":1,"path":"README.md","start":1})
-    first = {"fact":1,"finding":"第一项", "evidence":[{"source":"S1","quote":"first"}]}
-    second = {"fact":2,"finding":"第二项", "evidence":[{"source":"S1","quote":"second"}]}
+    first = {"fact":1,"finding":"第一项", "evidence":[{"source":"S1","startLine":1,"endLine":1}]}
+    second = {"fact":2,"finding":"第二项", "evidence":[{"source":"S1","startLine":2,"endLine":2}]}
     with pytest.raises(ValueError, match="编号未知或重复"):
         inv.review([first, first, {"fact":0}, second])
     inv.review([])
@@ -197,19 +197,19 @@ async def test_duplicate_or_invalid_fact_does_not_discard_later_valid_sibling():
 @pytest.mark.parametrize("model", ["gpt-6.2-sol", "deepseek-flash"])
 async def test_third_revision_can_read_new_source_and_finish(model):
     files = [{"path": "a.md", "content": "See guide"}, {"path": "guide.md", "content": "run demo"}]
-    def submit(source, quote):
+    def submit(source, line):
         return ("review_facts", {"findings": [{"fact": 1, "finding": "执行 run demo",
-                                               "evidence": [{"source": source, "quote": quote}]}]})
+                                               "evidence": [{"source": source, "startLine": line, "endLine": line}]}]})
     sequence = [
         ("plan_search", {"facts": [{"fact": "如何开始", "terms": ["guide"]}]}),
         ("read_file", {"fact": 1, "path": "a.md", "start": 1}),
-        submit("S1", "missing"),
+        submit("S1", 2),
         ("search_lines", {"fact": 1, "terms": ["run"]}),
-        submit("S9", "run demo"),
+        submit("S9", 1),
         ("read_file", {"fact": 1, "path": "guide.md", "start": 1}),
-        submit("S2", "Run demo"),
+        submit("S2", 2),
         ("read_file", {"fact": 1, "path": "guide.md", "start": 1}),
-        submit("S2", "run demo"),
+        submit("S2", 1),
     ]
     seen = []
     def provider(request):
@@ -222,7 +222,7 @@ async def test_third_revision_can_read_new_source_and_finish(model):
         history = payload["input"] if responses else payload["messages"]
         if index in (3, 5, 7):
             detail = history[-1]["output" if responses else "content"]
-            assert ("逐字" if index != 5 else "编号") in detail
+            assert ("行号" if index != 5 else "编号") in detail
             assert f"还可重新生成 {(9-index)//2} 次" in detail
             assert "search_lines" in str(payload["tools"])
         call = {"name": name, "arguments": json.dumps(args)}
@@ -238,3 +238,29 @@ async def test_third_revision_can_read_new_source_and_finish(model):
     assert result["evidenceSnapshot"]["citedIds"] == ["S2"]
     assert "执行 run demo" in result["answer"]
     assert next(t["facts"] for t in result["trace"] if t["label"] == "拆解问题") == ["如何开始"]
+
+async def test_exact_lines_preserve_whitespace_and_can_be_reselected_without_reading_again():
+    files = [{"path": "x.py", "content": 'ignored\n    limit = "x  y"\nignored\n    limit = "x  y"'}]
+    calls = iter([("plan_search", {"facts": [{"fact": "配置", "terms": ["limit"]}]}),
+                  ("read_file", {"fact": 1, "path": "x.py", "start": 2}),
+                  ("review_facts", {"findings": [{"fact": 1, "finding": "保留缩进", "evidence": [
+                      {"source": "S1", "startLine": 5, "endLine": 5}]}]}),
+                  ("review_facts", {"findings": [{"fact": 1, "finding": "保留缩进", "evidence": [
+                      {"source": "S1", "startLine": 4, "endLine": 4}]}]})])
+    def provider(req):
+        messages = json.loads(req.content)["messages"]
+        name, args = next(calls)
+        if name == "review_facts" and messages[-1]["role"] == "tool":
+            previous = json.loads(messages[-1]["content"])
+            if "error" in previous:
+                assert "直接" in previous["error"]
+            else:
+                assert previous["text"].startswith('2:     limit = "x  y"')
+        from conftest import provider_reply
+        return provider_reply((name, args))
+    result = await ask_agent(repo={"id":"demo","sha":"a","demo":True}, files=files, question="配置",
+                             config={"model":"fixture","key":"test","base":"https://test.invalid"},
+                             transport=httpx.MockTransport(provider))
+    assert result["evidenceSnapshot"]["citedIds"] == ["S2"]
+    source = result["sources"][1]
+    assert (source["start"], source["end"], source["text"]) == (4, 4, '    limit = "x  y"')

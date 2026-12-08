@@ -67,7 +67,7 @@ async def test_responses_tool_round_preserves_reasoning_and_citations(model):
             {"type": "function_call", "call_id": name, "name": name, "arguments": json.dumps(args)}]}}])
     result = await ask_agent(repo=REPO, files=FILES, question="如何安装", config={"key": "fake", "base": "https://provider.test/v1", "model": model, "effort": "high"}, on_event=events.append, transport=httpx.MockTransport(handler))
     assert len(requests) == 3
-    assert "安装说明" in result["answer"] and result["evidenceSnapshot"]["citedIds"] == ["S1"]
+    assert "安装说明" in result["answer"] and result["evidenceSnapshot"]["citedIds"] == ["S2"]
     assert any(e["type"] == "delta" for e in events)
 
 
@@ -119,6 +119,6 @@ async def test_deepseek_flash_stream_replays_reasoning_for_tool_round(dedicated)
                              config=config, on_event=events.append, transport=httpx.MockTransport(handler))
     assert len(requests) == 3
     assert "安装说明" in result["answer"]
-    assert result["evidenceSnapshot"]["citedIds"] == ["S1"]
+    assert result["evidenceSnapshot"]["citedIds"] == ["S2"]
     assert any(row["path"] == "README.md" for row in result["evidenceSnapshot"]["retrieved"])
     assert "internal reasoning" not in json.dumps([result, events])

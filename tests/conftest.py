@@ -56,7 +56,7 @@ def investigation_calls(path, quote, finding):
         ("plan_search", {"facts": [{"fact": "查阅说明", "terms": [quote[:40]]}]}),
         ("read_file", {"fact": 1, "path": path, "start": 1}),
         ("review_facts", {"findings": [{"fact": 1, "finding": finding,
-                                       "evidence": [{"source": "S1", "quote": quote}]}]}),
+                                       "evidence": [{"source": "S1", "startLine": 1, "endLine": 1}]}]}),
     ]
 
 

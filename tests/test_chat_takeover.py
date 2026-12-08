@@ -39,14 +39,14 @@ async def test_postgres_takeover_reuses_model_and_tools(pg, monkeypatch):
                 return call("plan_search", {"facts": [{"fact": "启动", "terms": ["npm"], "glob": "README.md"}]})
             if len(tools) == 1:
                 counts["read"] += 1
-                return call("read_file", {"fact": 1, "path": "README.md", "start": 1})
+                return call("read_file", {"fact": 1, "path": "README.md", "start": 1, "end": 1})
             counts["review"] += 1
             if owner == "old":
                 reviewing.set()
                 await asyncio.Future()
             opened = json.loads(tools[-1]["content"])
             return call("review_facts", {"findings": [{"fact": 1, "finding": "已核对启动源码", "evidence": [
-                {"source": opened["id"], "quote": opened["text"].splitlines()[0]}
+                {"source": opened["id"], "startLine": 1, "endLine": 1}
             ]}]})
 
         async def agent(**kwargs):

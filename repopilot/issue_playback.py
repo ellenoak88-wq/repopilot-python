@@ -39,7 +39,14 @@ def captured_facts(obj):
 
 def replay_citations(obj):
     """Recheck captured submissions against exactly the sources the original agent opened."""
-    inquiry = Investigation([], lambda source: source, lambda *args, **kw: None)
+    saved = {s["id"]: s for s in obj.get("sources", [])}
+    def captured_source(chunk):
+        """Resolve an extracted range to the citation saved with this answer."""
+        for source in saved.values():
+            if all(source.get(k) == chunk[k] for k in ("path", "start", "end", "text")):
+                return source
+        raise ValueError("存档中的行级引文与来源快照不一致")
+    inquiry = Investigation([], captured_source, lambda *args, **kw: None)
     inquiry.facts = captured_facts(obj)
     trace = obj.get("trace", [])
     read_ids = {sid for t in trace if t.get("label") == "阅读文件" for sid in t.get("sourceIds", [])}
@@ -49,6 +56,25 @@ def replay_citations(obj):
     if not rows:
         return {"verdict": "unknown", "reason": "没有保存可回放的提交记录。"}
     try:
+        for row in rows:
+            converted = []
+            for proof in row["evidence"]:
+                sid = proof.get("readSource", proof.get("source"))
+                opened = inquiry.opened.get(sid)
+                if not opened:
+                    raise ValueError("存档引文来源未读")
+                if "startLine" in proof:
+                    checked = inquiry.resolve_proof({**proof, "source": sid}, row["fact"])
+                    if checked["quote"] != proof.get("quote"):
+                        raise ValueError("存档行级引文与原文不一致")
+                    converted.append(checked)
+                else:
+                    # Older turns stored literal substrings, including partial lines.
+                    quote = proof.get("quote")
+                    if not isinstance(quote, str) or not quote.strip() or quote not in opened["text"]:
+                        raise ValueError("旧引文无法与已读来源逐字匹配")
+                    converted.append({"source": sid, "startLine": opened["start"], "endLine": opened["end"]})
+            row["evidence"] = converted
         inquiry.review(rows)
     except ValueError as exc:
         return {"verdict": "fail", "reason": str(exc)}

@@ -54,7 +54,7 @@ async def test_import_chat_cancel_revoke_and_semantic_citation():
              ("search_docs_semantic", {"fact": 1, "query": "Launch"}),
              ("read_file", {"fact": 1, "path": "README.md", "start": 1}),
              ("review_facts", {"findings": [{"fact": 1, "finding": "启动绿色服务。",
-               "evidence": [{"source": "S1", "quote": "Launch the green service."}]}]})]
+               "evidence": [{"source": "S1", "startLine": 1, "endLine": 1}]}]})]
 
     async def agent(**kwargs):
         selected.append("document_search" in kwargs)

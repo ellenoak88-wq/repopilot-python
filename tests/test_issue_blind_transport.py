@@ -12,7 +12,7 @@ async def test_blind_list_goes_through_plan_read_review_without_a_second_model()
     files=[{"path":"catalog.md","content":"、".join(skills)},
            {"path":"commands.md","content":"、".join(commands)}]
     original="请列出示例的全部技能与命令。"
-    rows=[{"fact":i,"finding":"、".join(names),"evidence":[{"source":f"S{i}","quote":names[0]}]}
+    rows=[{"fact":i,"finding":"、".join(names),"evidence":[{"source":f"S{i}","startLine": 1, "endLine": 1}]}
           for i,names in enumerate((skills,commands),1)]
     seq=[("plan_search",{"facts":[{"fact":"哪些技能","terms":["item-01"]},{"fact":"哪些斜杠命令","terms":["cmd-01"]}]}),
          ("read_file",{"fact":1,"path":"catalog.md","start":1,"end":1}),

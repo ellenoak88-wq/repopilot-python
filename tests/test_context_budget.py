@@ -66,9 +66,9 @@ def test_oversized_read_shows_only_complete_lines_and_rejects_hidden_quotes():
     inquiry.opened = {"S1": source}
     inquiry.visible_lines = {}
     inquiry.note_visible("S1", shown["S1"])
-    assert inquiry.resolve_proof({"source": "S1", "quote": "line 1 "}, 1)["path"] == "handler.py"
+    assert inquiry.resolve_proof({"source": "S1", "startLine": 1, "endLine": 1}, 1)["path"] == "handler.py"
     with pytest.raises(ValueError):
-        inquiry.resolve_proof({"source": "handler.py#L100", "quote": "line 100"}, 1)
+        inquiry.resolve_proof({"source": "S1", "startLine": 100, "endLine": 100}, 1)
 
 
 @pytest.mark.parametrize("backend", ["sqlite", "postgres"])
@@ -174,7 +174,7 @@ async def test_long_source_investigation_limits_summary_calls_and_reports_real_r
     calls = iter([("plan_search", {"facts": [{"fact": "实现入口", "terms": ["marker_0_0"]}]})]
                  + [("read_file", {"fact": 1, "path": f["path"], "start": 1, "end": 80}) for f in files]
                  + [("review_facts", {"findings": [{"fact": 1, "finding": "已读到实现。", "evidence": [
-                     {"source": "S8", "quote": "marker_7_0"}]}]})])
+                     {"source": "S8","startLine": 1, "endLine": 1}]}]})])
     summaries = []
     def provider(req):
         body = json.loads(req.content)
@@ -189,7 +189,7 @@ async def test_long_source_investigation_limits_summary_calls_and_reports_real_r
     result = await ask_agent(repo={"id": "demo", "sha": "v1", "demo": True}, files=files, config=CFG,
                              question="请逐个核对入口", context_policy={**policy(CFG), "input": 8192},
                              transport=httpx.MockTransport(provider))
-    assert len(summaries) == 2 and "[S8]" in result["answer"]
+    assert len(summaries) == 2 and "marker_7_0" in result["answer"]
     assert any(r.get("method") == "local" for r in result["contextRounds"])
     assert any(s["end"] == 20 for s in result["sources"])
     for source in result["sources"]:
