@@ -146,14 +146,16 @@ async def compact_turn(question, answer, sources, previous, config, transport=No
     return next_state(question, answer, sources, previous), "extractive"
 
 
+REGENERATE = re.compile(r"(?:请)?(?:重新生成(?:上(?:一条|次)(?:回答|回复))?|重新回答|再生成一次|regenerate(?: the (?:last|previous) (?:answer|response))?)[。.!！]?", re.I)
+
+
 def resolve_regeneration(turns, question):
     """Resolve a standalone retry to the last substantive question in this session's snapshot."""
-    retry = re.compile(r"(?:请)?(?:重新生成(?:上(?:一条|次)(?:回答|回复))?|重新回答|再生成一次|regenerate(?: the (?:last|previous) (?:answer|response))?)[。.!！]?", re.I)
-    if not retry.fullmatch(question.strip()):
+    if not REGENERATE.fullmatch(question.strip()):
         return question
     for turn in reversed(turns):
         original = turn["question"].strip()
-        if original and not retry.fullmatch(original):
+        if original and not REGENERATE.fullmatch(original):
             return original
     raise ValueError("当前会话的项目版本没有可重新生成的问题，请输入原问题。")
 

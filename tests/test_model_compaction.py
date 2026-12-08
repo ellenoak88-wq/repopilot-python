@@ -20,7 +20,8 @@ def response(raw):
         {"type": "output_text", "text": json.dumps(raw, ensure_ascii=False)}]}]})
 
 
-async def test_generated_checkpoint_reaches_followup(monkeypatch, tmp_path):
+async def test_v1_generated_checkpoint_reaches_followup(monkeypatch, tmp_path):
+    monkeypatch.setenv("REPOPILOT_CONTEXT_POLICY", "v1")
     monkeypatch.setenv("OPENAI_API_KEY", "fixture")
     monkeypatch.setenv("LLM_BASE_URL", "https://model.test")
     monkeypatch.setenv("DATA_DIR", str(tmp_path))

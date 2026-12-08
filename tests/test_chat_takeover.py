@@ -67,7 +67,8 @@ async def test_postgres_takeover_reuses_model_and_tools(pg, monkeypatch):
                 assert (await client.post("/api/chat/runs", json=payload)).status_code == 202
                 await asyncio.wait_for(reviewing.wait(), 6)
         old = runs.row(uid)
-        assert [name for name, _ in runs.steps(uid)] == ["model:0", "tool:0:plan_search", "model:1", "tool:1:read_file"]
+        assert [name for name, _ in runs.steps(uid)] == ["context:0", "model:0", "tool:0:plan_search",
+                                                       "context:1", "model:1", "tool:1:read_file", "context:2"]
         # Accelerate lease expiry without waiting for the real timeout.
         second.db.execute("UPDATE chat_runs SET lease_until=0,dispatch_after=0 WHERE id=?", (uid,))
         async with b.router.lifespan_context(b), httpx.AsyncClient(
@@ -101,10 +102,14 @@ async def test_expired_owner_cannot_write_to_the_reclaimed_run(pg):
         request = {"mode": "investigate", "question": "验证租约", "repoSha": data["sha"],
                    "indexVersion": data["indexVersion"], "model": "gpt-4.1-mini", "effort": "default"}
         first.start(run_id, repo, session, request)
-        old, _ = first.claim(run_id)
+        first_claim = first.claim(run_id)
+        assert first_claim is not None
+        old, _ = first_claim
         assert second.claim(run_id) is None
         a.db.execute("UPDATE chat_runs SET lease_until=0 WHERE id=?", (run_id,))
-        new, _ = second.claim(run_id)
+        second_claim = second.claim(run_id)
+        assert second_claim is not None
+        new, _ = second_claim
         assert new > old
         with pytest.raises(RunUnavailable):
             first.checkpoint(run_id, old, 0, "expired", {}, [])

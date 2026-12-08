@@ -17,7 +17,7 @@ from .document_index import DocumentIndexes
 
 
 TABLES = ('repositories','files','sessions','chats','project_sections','repo_sections','repo_preferences',
-          'upstream_checks','update_notes','update_dismissals',
+          'upstream_checks','update_notes','update_dismissals','session_compactions',
           'checklists','discovery_cache','wiki_pages','wiki_entries','wiki_editions','wiki_focus','vector_indexes','vector_batches','routed_vector_indexes','routed_vector_batches',
           'document_permissions', *(table for kind in DOCUMENT_TYPES for table in index_tables(kind)))
 ORDERED = {'repositories','sessions','project_sections','wiki_pages','wiki_focus'}

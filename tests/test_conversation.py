@@ -35,7 +35,8 @@ async def test_repeated_regeneration_uses_original_question_in_current_session()
 
 
 
-async def test_long_session_retrieves_old_topic_and_excludes_other_session_and_old_index():
+async def test_v1_long_session_retrieves_old_topic_and_excludes_other_session_and_old_index(monkeypatch):
+    monkeypatch.setenv("REPOPILOT_CONTEXT_POLICY", "v1")
     store = Store(":memory:")
     repo = store.save_repository(DEMO["meta"], DEMO["files"])
     repo_id = repo["id"]

@@ -8,6 +8,8 @@ from urllib.parse import quote
 import httpx
 
 from . import telemetry
+from .chat_history import TOOLS as HISTORY_TOOLS
+from .context_budget import handoff, packed, page, prepare_round
 from .investigation import INSTRUCTIONS, Investigation
 from .models import DEEPSEEK_FLASH, select_model, uses_responses
 from .model_resilience import ChatRetry, ModelCircuits, TransientFailure, check_response, classify_provider_error
@@ -18,7 +20,9 @@ INITIAL_TOOL_ROUNDS = 12
 REVISION_TOOL_ROUNDS = 6
 
 
-async def ask_agent(*, repo, files, question, history=None, config=None, on_event=None, transport=None, summary=None, wiki_hints=None, continuation=None, document_search=None, document_types=(), checkpoint=None, progress=None, retry=None):
+async def ask_agent(*, repo, files, question, history=None, config=None, on_event=None, transport=None, summary=None, wiki_hints=None, continuation=None, document_search=None, document_types=(), checkpoint=None, progress=None, retry=None,
+                    context_policy=None, history_view=None, history_archive=None, previous_summary="",
+                    last_investigation=None, compaction_transport=None):
     """Validate cited text in Python and return failures to the same investigation for up to three revisions."""
     config = config or select_model()
     if not config["key"]:
@@ -69,6 +73,8 @@ async def ask_agent(*, repo, files, question, history=None, config=None, on_even
         return source
 
     inquiry = Investigation(files, cite, record, document_search, document_types)
+    if context_policy:
+        inquiry.visible_lines = {}
     async def step(name, operation, *, capture=False):
         if progress is None:
             return await operation()
@@ -102,9 +108,10 @@ async def ask_agent(*, repo, files, question, history=None, config=None, on_even
         f"仓库 {repo['id']}，提交 {repo['sha']}，已索引 {len(files)} 个文件。" + INSTRUCTIONS}]
     if wiki_hints:
         record("参考项目 Wiki", "、".join(item["title"] for item in wiki_hints))
+        hints_text = json.dumps(wiki_hints, ensure_ascii=False)
         messages.append({"role": "user", "content": "以下是当前项目 Wiki 提供的未核实导航线索。"
                          "沿这些路径查找原始证据，回答前用当前索引核实。\n"
-                         + json.dumps(wiki_hints, ensure_ascii=False)})
+                         + (page(hints_text, 0, 512)[0] if context_policy else hints_text)})
     if summary:
         record("参考会话摘要", f"从较早的 {summary['olderTurns']} 轮中提取 {len(summary['topics'])} 个话题")
         messages.append({"role": "user", "content": (
@@ -112,8 +119,17 @@ async def ask_agent(*, repo, files, question, history=None, config=None, on_even
             "历史回答是待核实线索，请对照当前仓库原文核实。\n"
             + json.dumps(summary["topics"], ensure_ascii=False)
         )})
-    for h in (history or [])[-4:]:
-        messages.extend([{"role": "user", "content": h["question"][:1500]}, {"role": "assistant", "content": re.sub(r"\[[SM]\d+\]", "", h["answer"])[:2500]}])
+    if context_policy:
+        messages[0]["content"] = messages[0]["content"].replace("首先调用 plan_search", "需要调查源码时首先调用 plan_search")
+        messages[0]["content"] += (" 需要回看对话时先 search_history 或 read_history。只问过去说过什么可用 "
+                                   "read_history 的 answer_quote 完成。混合问题仍须查当前 commit 的源码并 review_facts。")
+        for h in history or []:
+            messages.append({"role": "user", "content": "会话轮次 " + packed(h)})
+        if last_investigation:
+            messages.append({"role": "user", "content": "上轮调查记录，仅作定位线索：" + packed(last_investigation)})
+    else:
+        for h in (history or [])[-4:]:
+            messages.extend([{"role": "user", "content": h["question"][:1500]}, {"role": "assistant", "content": re.sub(r"\[[SM]\d+\]", "", h["answer"])[:2500]}])
     if continuation:
         record("衔接连续追问", continuation["topic"])
         messages.append({"role": "user", "content":
@@ -121,6 +137,24 @@ async def ask_agent(*, repo, files, question, history=None, config=None, on_even
             "以当前问题为准，用当前仓库证据核实先前发现和文件线索。\n"
             + json.dumps(continuation, ensure_ascii=False, separators=(",", ":"))})
     messages.append({"role": "user", "content": question})
+    archive_result = None
+    compact_calls = 0
+    context_stats = []
+    history_answer = ""
+    if context_policy and history_archive:
+        async def archive_dialogue():
+            usage = {}
+            value, method = await handoff(previous_summary + "\n" + history_archive["material"],
+                                          {**config, "contextOutput": context_policy["output"]},
+                                          compaction_transport or transport, context_policy["input"], usage.update)
+            return {"summary": value, "method": method, "start": history_archive["start"],
+                    "end": history_archive["end"], "usage": usage}
+        archive_result = await step("archive:history", archive_dialogue)
+        tally_usage(archive_result["usage"])
+        previous_summary = archive_result["summary"]
+        compact_calls += 1
+    if previous_summary:
+        messages.insert(1, {"role": "user", "content": "较早对话交接，仅作历史线索：" + previous_summary})
     responses_api = uses_responses(config["model"])
     deepseek = config["model"] == DEEPSEEK_FLASH
     effort = config.get("effort", "default")
@@ -132,6 +166,7 @@ async def ask_agent(*, repo, files, question, history=None, config=None, on_even
     submissions = 0
     deadline = INITIAL_TOOL_ROUNDS
     needs_lookup = False
+    exchange_start = len(messages)
 
     def correction(reason, next_round):
         """Count one rejected submission and reserve a bounded tool window for its replacement."""
@@ -149,15 +184,17 @@ async def ask_agent(*, repo, files, question, history=None, config=None, on_even
         for round_index in range(INITIAL_TOOL_ROUNDS + MAX_REGENERATIONS * REVISION_TOOL_ROUNDS):
             if checkpoint:
                 await checkpoint()
-            if round_index >= deadline or inquiry.findings:
+            if round_index >= deadline or inquiry.findings or history_answer:
                 break
             available = inquiry.tools
+            if history_view and history_view.params[2]:
+                available = [*available, *HISTORY_TOOLS]
             if inquiry.facts and round_index == deadline - 1:
                 available = [t for t in available if t["function"]["name"] == "review_facts"]
             emit({"type": "answer-reset"})
             record("模型分析", f"第 {round_index + 1} 轮")
             reasoning_enabled = effort not in ("default", "none") or (deepseek and effort == "default")
-            budget = 16000 if reasoning_enabled else 4000
+            budget = context_policy["output"] if context_policy else (16000 if reasoning_enabled else 4000)
             body: dict[str, Any]
             if responses_api:
                 body = dict(model=config["model"], input=response_input, store=False, include=["reasoning.encrypted_content"],
@@ -176,6 +213,29 @@ async def ask_agent(*, repo, files, question, history=None, config=None, on_even
                     body["max_completion_tokens"] = budget
             if on_event:
                 body["stream"] = True
+            if context_policy:
+                key = "input" if responses_api else "messages"
+                decision = await step(f"context:{round_index}", lambda: prepare_round(
+                    body, key, exchange_start, context_policy, question=question, repo=repo, inquiry=inquiry,
+                    trace=trace, previous=previous_summary, history=history, config=config,
+                    transport=compaction_transport or transport, allow_model=compact_calls < 2))
+                if decision["compacted"]:
+                    tally_usage(decision["usage"])
+                    body[key][:] = decision["items"]
+                    record("压缩调查上下文", f"估算 {decision['before']} → {decision['after']} token")
+                    previous_summary = decision["summary"]
+                    compact_calls += int(decision["attempted"])
+                    inquiry.narrow_reads = decision["narrow"]
+                    for sid, lines in decision["shown"].items():
+                        inquiry.note_visible(sid, lines)
+                sent_items = body[key] if decision["compacted"] else body[key][exchange_start:]
+                for item in sent_items:
+                    if item.get("role") == "tool" or item.get("type") == "function_call_output":
+                        payload = json.loads(item.get("output", item.get("content")))
+                        if isinstance(payload, dict) and payload.get("id") in inquiry.opened and "text" in payload:
+                            inquiry.note_visible(payload["id"], range(payload["start"], payload["end"] + 1))
+                context_stats.append({k: v for k, v in decision.items() if k not in ("items", "summary", "shown")})
+                exchange_start = len(body[key])
             endpoint = "responses" if responses_api else "chat/completions"
             async def request_round():
                 with telemetry.operation("llm.round") as span:
@@ -242,7 +302,7 @@ async def ask_agent(*, repo, files, question, history=None, config=None, on_even
                     await checkpoint()
                 tool_calls += 1
                 name = call["function"]["name"]
-                async def execute_tool():
+                async def execute_tool() -> Any:
                     try:
                         args = json.loads(call["function"].get("arguments") or "{}")
                         if not isinstance(args, dict):
@@ -255,7 +315,16 @@ async def ask_agent(*, repo, files, question, history=None, config=None, on_even
                         if name not in {t["function"]["name"] for t in available}:
                             raise ValueError("Tool unavailable at this investigation stage")
                         with telemetry.operation("agent." + name):
-                            output = await inquiry.run(name,args)
+                            if name in ("search_history", "read_history") and history_view:
+                                output = history_view.read(args) if name == "read_history" else history_view.search(args)
+                                if name == "read_history" and "answer_quote" in args:
+                                    excerpt = args["answer_quote"]
+                                    if (inquiry.facts or output["section"] == "investigation" or
+                                            not isinstance(excerpt, str) or not excerpt.strip() or excerpt not in output["text"]):
+                                        raise ValueError("仅可用指定对话页的逐字原文回答纯历史问题")
+                                    output["quotedHistory"] = excerpt
+                            else:
+                                output = await inquiry.run(name,args)
                         if name == "plan_search" and isinstance(output, list):
                             for group in output:
                                 if isinstance(group, dict) and isinstance(hits := group.get("hits"), dict):
@@ -272,6 +341,10 @@ async def ask_agent(*, repo, files, question, history=None, config=None, on_even
                     return output
 
                 output = await step(f"tool:{round_index}:{call['id']}", execute_tool, capture=True)
+                if name == "read_history" and isinstance(output, dict) and output.get("quotedHistory"):
+                    quote_text = re.sub(r"\[S(\d+)\]", r"〔历史来源 S\1〕", output["quotedHistory"])
+                    history_answer = f"对话 · 第 {output['turn']} 条记录\n\n{quote_text}"
+                    break
                 if name == "review_facts" and not submitted:
                     submitted = True
                     if isinstance(output, dict) and "error" in output:
@@ -284,7 +357,7 @@ async def ask_agent(*, repo, files, question, history=None, config=None, on_even
                 messages.append({"role": "tool", "tool_call_id": call["id"], "content": encoded})
                 if responses_api:
                     response_input.append({"type": "function_call_output", "call_id": call["id"], "output": encoded})
-    answer = inquiry.answer()
+    answer = history_answer or inquiry.answer()
     valid_ids = {p["source"] for row in inquiry.findings for p in row["evidence"]}
     answer = re.sub(r"\[S(\d+)\]", lambda m: m[0] if f"S{m[1]}" in valid_ids else "[引用无效]", answer)
     if valid_ids and not re.search(r"\[S\d+\]", answer):
@@ -293,4 +366,9 @@ async def ask_agent(*, repo, files, question, history=None, config=None, on_even
     record("完成回答", f"{len(sources)} 个可追溯来源")
     cited = list(dict.fromkeys(ref for ref in re.findall(r"\[(S\d+)\]", answer) if ref in valid_ids))
     telemetry.record_citations(len(cited))
-    return dict(evidenceSnapshot={"retrieved": evidence_log, "citedIds": cited}, answer=answer, sources=sources, toolCalls=tool_calls, usage=usage_totals, trace=trace, mode="agent", model=config["model"], effort=config.get("effort", "default"))
+    extras = {}
+    if context_policy:
+        extras.update(investigationRecord=inquiry.export_record(repo, trace), contextRounds=context_stats)
+    if archive_result:
+        extras["historyCompaction"] = archive_result
+    return dict(evidenceSnapshot={"retrieved": evidence_log, "citedIds": cited}, answer=answer, sources=sources, toolCalls=tool_calls, usage=usage_totals, trace=trace, mode="agent", model=config["model"], effort=config.get("effort", "default"), **extras)

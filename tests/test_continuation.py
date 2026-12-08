@@ -31,7 +31,8 @@ def test_short_checkpoint_and_legacy_topic_recovery():
     assert "尚未确认写入时机" in gap["progress"]
 
 
-async def test_real_chat_uses_checkpoint_for_search_and_prompt_then_resets(tmp_path):
+async def test_v1_real_chat_uses_checkpoint_for_search_and_prompt_then_resets(tmp_path, monkeypatch):
+    monkeypatch.setenv("REPOPILOT_CONTEXT_POLICY", "v1")
     captured = []
     openings = ["CacheRegistry 缓存策略", "它什么时候过期？", "失败时呢？", "有测试吗？", "然后呢？", "继续"]
     answers = iter(["缓存按 workspaceKey 保存。[S1]"] * 5 + ["已确认过期行为。[S1]", "新主题。[S1]"])

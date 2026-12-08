@@ -5,7 +5,9 @@ from contextlib import nullcontext
 from typing import Any
 
 from . import telemetry
-from .conversation import HISTORY_LIMIT, RECENT_TURNS, compact_turn, continuation_state, resolve_regeneration, summarize
+from .chat_history import ChatHistory
+from .context_budget import policy
+from .conversation import HISTORY_LIMIT, RECENT_TURNS, REGENERATE, compact_turn, continuation_state, resolve_regeneration, summarize
 from .models import select_model
 from .model_resilience import ChatRetry, ModelCircuits
 from .release import app_release
@@ -21,16 +23,37 @@ class ChatAnswers:
 
     def freeze(self, repo, session_id, question, config, auto_wiki):
         """Capture conversation hints and version identifiers without persisting provider credentials."""
-        history = self.store.context_history(repo["id"], session_id, repo["indexVersion"], HISTORY_LIMIT)
         original = question
-        question = resolve_regeneration(history, original)
+        version = os.getenv("REPOPILOT_CONTEXT_POLICY", "v2")
+        if version == "v2":
+            until = self.store.db.execute("SELECT coalesce(max(id),0) FROM chats WHERE repo=? AND session_id=?",
+                                          (repo["id"], session_id)).fetchone()[0]
+            history_view = ChatHistory(self.store, repo["id"], session_id, until)
+            limits = policy(config)
+            recent = history_view.recent(min(8192, limits["input"] // 3), min(16384, limits["input"] // 2))
+            prior, archive = history_view.archive(recent, limits)
+            latest = recent[-1]["id"] if recent else None
+            record = history_view.read({"turn_id": latest, "section": "investigation"}) if latest else None
+            context = dict(contextPolicy="v2", historyUntil=until, budget=limits, recent=recent,
+                           previousSummary=prior["summary"], archive=archive, lastInvestigation=record,
+                           summary=None, handoff=None)
+            # Retry uses the stored effective question, including earlier regenerations.
+            if REGENERATE.fullmatch(original.strip()):
+                eligible = self.store.context_history(repo["id"], session_id, repo["indexVersion"], HISTORY_LIMIT)
+                question = resolve_regeneration(eligible, original)
+        elif version == "v1":
+            history = self.store.context_history(repo["id"], session_id, repo["indexVersion"], HISTORY_LIMIT)
+            question = resolve_regeneration(history, original)
+            context = dict(recent=history[-RECENT_TURNS:], summary=summarize(history[:-RECENT_TURNS], question),
+                           handoff=continuation_state(history, question))
+        else:
+            raise ValueError("REPOPILOT_CONTEXT_POLICY 应为 v1 或 v2")
         return {
             "repo": repo["id"], "sessionId": session_id, "question": original, "effectiveQuestion": question,
             "repoSha": repo["sha"], "indexVersion": repo["indexVersion"], "mode": "investigate",
             "model": config["model"], "effort": config.get("effort", "default"),
             "provider": hashlib.sha256(config["base"].encode()).hexdigest(), "trace": telemetry.outgoing_headers(),
-            "recent": history[-RECENT_TURNS:], "summary": summarize(history[:-RECENT_TURNS], question),
-            "handoff": continuation_state(history, question),
+            **context,
             "wikiHints": auto_wiki.hints(repo, question, evidence=os.getenv("REPOPILOT_WIKI_EVIDENCE", "0") == "1"),
             "documentTypes": self.documents.ready(repo),
         }
@@ -68,6 +91,12 @@ class ChatAnswers:
             kwargs["wiki_hints"] = hints
         if progress is not None:
             kwargs.update(progress=progress, checkpoint=progress.boundary)
+        if request.get("contextPolicy") == "v2":
+            kwargs.update(context_policy=request["budget"], previous_summary=request["previousSummary"],
+                          history_archive=request["archive"], last_investigation=request["lastInvestigation"],
+                          history_view=ChatHistory(store, repo["id"], request["sessionId"], request["historyUntil"]),
+                          compaction_transport=self.compaction_transport)
+            return await self.agent(**kwargs, **({"on_event": on_event} if on_event else {}))
 
         async def run_agent():
             return await self.agent(**kwargs, **({"on_event": on_event} if on_event else {}))

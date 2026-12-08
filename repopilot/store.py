@@ -63,6 +63,10 @@ class Store:
                 repo TEXT REFERENCES repositories(id) ON DELETE CASCADE, base TEXT, head TEXT,
                 summary TEXT, ahead INTEGER, claim TEXT NOT NULL, started DOUBLE PRECISION NOT NULL,
                 PRIMARY KEY(repo,base,head));
+            CREATE TABLE IF NOT EXISTS session_compactions (
+                repo TEXT NOT NULL, session_id TEXT REFERENCES sessions(id) ON DELETE CASCADE,
+                after_turn BIGINT NOT NULL, last_turn BIGINT NOT NULL, summary TEXT NOT NULL,
+                PRIMARY KEY(repo,session_id,last_turn));
             CREATE TABLE IF NOT EXISTS update_dismissals (
                 session_id TEXT REFERENCES sessions(id) ON DELETE CASCADE, base TEXT, head TEXT,
                 PRIMARY KEY(session_id,base,head));
@@ -224,6 +228,7 @@ class Store:
 
     def delete_session(self, repo, session_id):
         with self.db:
+            self.db.execute("DELETE FROM session_compactions WHERE repo=? AND session_id=?", (repo, session_id))
             self.db.execute("DELETE FROM chats WHERE repo=? AND session_id=?", (repo, session_id))
             self.db.execute("DELETE FROM update_dismissals WHERE session_id=? AND session_id IN (SELECT id FROM sessions WHERE repo=?)", (session_id, repo))
             self.db.execute("DELETE FROM sessions WHERE repo=? AND id=?", (repo, session_id))
@@ -280,6 +285,10 @@ class Store:
             inserted = self.db.execute("INSERT INTO chats(repo,payload,session_id) VALUES (?,?,?) RETURNING id", (repo, encoded, session["id"])).fetchone()
             assert inserted is not None  # INSERT ... RETURNING produced a row.
             chat_id = inserted[0]
+            if archive := payload.get("historyCompaction"):
+                self.db.execute("INSERT INTO session_compactions(repo,session_id,after_turn,last_turn,summary) "
+                                "VALUES (?,?,?,?,?) ON CONFLICT(repo,session_id,last_turn) DO NOTHING",
+                                (repo, session["id"], archive["start"], archive["end"], archive["summary"]))
             self.db.execute("UPDATE sessions SET updated_at=?,history_revision=history_revision+1 WHERE id=?", (now(), session["id"]))
         return with_review_ref({**payload, "id": chat_id, "sessionId": session["id"]})
 

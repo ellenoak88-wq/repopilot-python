@@ -61,12 +61,14 @@ async def test_sync_reuses_only_matching_git_blobs():
     assert result['files'][1]['content'] == 'print(2)'
 
 
-async def test_old_context_not_used_after_sync():
+async def test_old_dialogue_keeps_its_version_after_sync():
     store=Store(':memory:'); store.save_repository(META,FILES)
     store.add_chat(META['id'],dict(question='安装',answer='old'))
     store.save_repository({**META,'sha':'new'},FILES)
     async def agent(**kwargs):
-        assert kwargs['history'] == []
+        old, = kwargs['history']
+        assert old['answer'] == 'old' and old['repoSha'] == 'first'
+        assert kwargs['repo']['sha'] == 'new'
         return dict(answer='new',sources=[],trace=[],mode='agent')
     async with running_client(transport=httpx.ASGITransport(app=create_app(store=store,agent=agent)),base_url='http://127.0.0.1:3211') as client:
         response=await run_chat(client, {'repo':META['id'],'question':'安装'})

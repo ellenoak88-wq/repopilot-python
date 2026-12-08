@@ -56,7 +56,7 @@ class SectionService:
                 raise SectionConflict('项目索引已变化，请刷新后重新确认删除。')
             self.store.db.execute('DELETE FROM update_dismissals WHERE session_id IN (SELECT id FROM sessions WHERE repo=?)', (repo['id'],))
             document_tables = [t for kind in DOCUMENT_TYPES for t in index_tables(kind)]
-            for table in (*document_tables, 'document_permissions', 'update_notes','upstream_checks','files','chats','sessions','repo_sections','repo_preferences','checklists','vector_indexes','vector_batches','routed_vector_indexes','routed_vector_batches',
+            for table in (*document_tables, 'document_permissions', 'session_compactions', 'update_notes','upstream_checks','files','chats','sessions','repo_sections','repo_preferences','checklists','vector_indexes','vector_batches','routed_vector_indexes','routed_vector_batches',
                           'wiki_entries','wiki_pages','wiki_editions','wiki_focus'):
                 if self.store.has_table(table):
                     self.store.db.execute(f'DELETE FROM {table} WHERE repo=?',(repo['id'],))

@@ -103,6 +103,49 @@ class Investigation:
         self.opened = {}
         self.findings: list[ReviewedFact] = []
         self.checked: dict[int, ReviewedFact] = {}
+        self.narrow_reads = False
+        self.visible_lines: dict[str, set[int]] | None = None
+
+    def note_visible(self, sid, lines):
+        """Remember lines delivered in model input. Tool calls in the same batch cannot cite an unseen read."""
+        if self.visible_lines is not None and sid in self.opened:
+            self.visible_lines.setdefault(sid, set()).update(lines)
+
+    def visible_quote(self, source, quote, start, end):
+        """Match a quote inside a contiguous span of actually delivered lines, including repeated strings."""
+        rows = source["text"].split("\n")
+        allowed = self.visible_lines.get(source["id"], set()) if self.visible_lines is not None else None
+        span = []
+        for n in range(start, end + 1):
+            if allowed is None or n in allowed:
+                span.append(rows[n - source["start"]])
+            else:
+                if quote in "\n".join(span):
+                    return True
+                span.clear()
+        return quote in "\n".join(span)
+
+    def export_record(self, repo, trace):
+        """Link findings and open questions to the exact opened ranges in this turn's snapshot."""
+        facts = []
+        for i, question in enumerate(self.facts, 1):
+            row = self.checked.get(i)
+            proofs = []
+            for proof in row["evidence"] if row else []:
+                source = self.opened[proof["source"]]
+                item = {**proof, "start": source["start"], "end": source["end"]}
+                quote = proof["quote"]
+                pos = source["text"].find(quote)
+                if pos >= 0 and source["text"].find(quote, pos + 1) < 0:
+                    item["quoteStart"] = source["start"] + source["text"][:pos].count("\n")
+                    item["quoteEnd"] = item["quoteStart"] + quote.count("\n")
+                proofs.append(item)
+            facts.append(dict(question=question, status="supported" if proofs else "unresolved",
+                              finding=row["finding"] if row else self.reasons.get(i, ""), evidence=proofs))
+        return dict(schemaVersion=1, repoSha=repo.get("sha"), indexVersion=repo.get("indexVersion"), facts=facts,
+                    openQuestions=[f["question"] for f in facts if f["status"] == "unresolved"],
+                    lookups=[{k: r[k] for k in ("fact", "terms", "glob", "detail") if k in r}
+                             for r in trace if "terms" in r][-12:])
 
     @property
     def tools(self):
@@ -200,7 +243,8 @@ class Investigation:
             raise ValueError("结束行无效")
         parts = []
         size = 0
-        for line in lines[start - 1 : min(end, start + 99, len(lines))]:
+        line_limit = 20 if self.narrow_reads else 100
+        for line in lines[start - 1 : min(end, start + line_limit - 1, len(lines))]:
             if size + len(line) > 9000:
                 break
             parts.append(line)
@@ -212,7 +256,7 @@ class Investigation:
         self.record(
             "阅读文件", f"事实 {fact} · {path}:{start}–{source['end']}", fact=fact, sourceIds=[source["id"]]
         )
-        return source
+        return {**source, "nextStart": source["end"] + 1} if source["end"] < len(lines) else source
 
     def resolve_proof(self, proof, fact):
         if not isinstance(proof, dict):
@@ -221,7 +265,7 @@ class Investigation:
         quote = short_text(proof.get("quote"), 800)
         source = self.opened.get(ref.removeprefix("[").removesuffix("]"))
         if source is not None:
-            if quote in source["text"]:
+            if self.visible_quote(source, quote, source["start"], source["end"]):
                 return {"source": source["id"], "path": source["path"], "quote": quote}
             raise ValueError(
                 f"事实 {fact}：请从 {source['id']}.text 逐字摘录关键原文，去掉展示格式"
@@ -232,8 +276,7 @@ class Investigation:
             start, end = int(match[2]), int(match[3] or match[2])
             for opened in self.opened.values():
                 if opened["path"] == match[1] and opened["start"] <= start <= end <= opened["end"]:
-                    lines = opened["text"].split("\n")
-                    if quote in "\n".join(lines[start - opened["start"] : end - opened["start"] + 1]):
+                    if self.visible_quote(opened, quote, start, end):
                         return {"source": opened["id"], "path": opened["path"], "quote": quote}
         raise ValueError(
             f"事实 {fact}：请使用 read_file 返回的编号 {list(self.opened)} 并逐字引用原文"
