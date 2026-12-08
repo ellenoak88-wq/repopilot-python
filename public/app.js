@@ -242,6 +242,13 @@ function renderAnswer(container, item) {
       snapshot.querySelector('summary').focus();
     }
   }, item.mode === 'agent');
+  // Saved investigation answers use a standalone bold paragraph for each fact title.
+  for (const paragraph of container.querySelectorAll(':scope > p')) {
+    if (paragraph.childNodes.length !== 1 || paragraph.firstElementChild?.tagName !== 'STRONG') continue;
+    const heading = document.createElement('h3');
+    heading.append(...paragraph.firstElementChild.childNodes);
+    paragraph.replaceWith(heading);
+  }
 }
 function answerEvidence(item, content) {
   const byId = new Map(item.sources.map(source => [source.id, source]));

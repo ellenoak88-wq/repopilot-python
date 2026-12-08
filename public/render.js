@@ -1,10 +1,52 @@
 import { Marked } from './vendor/marked.js';
 import DOMPurify from './vendor/purify.js';
 const escapeHTML = value => value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-const markdownParser = new Marked({ gfm: true, breaks: true, renderer: {
+const markdownOptions = { gfm: true, breaks: true, renderer: {
   html: ({ text }) => escapeHTML(text),
   image: ({ text }) => escapeHTML(text || ''),
-} });
+} };
+const markdownParser = new Marked(markdownOptions);
+
+/** Read a single-line proof written by Investigation.answer, including older unpadded backtick spans. */
+function proofLine(line, sources) {
+  // The stored proof is at most 800 characters; the two delimiter runs can each add 801.
+  if (line.length > 2420) return null;
+  const end = /(`+) \[(S\d+)\]$/.exec(line);
+  const source = end && sources.get(end[2]);
+  if (!source?.text || !line.startsWith('`')) return null;
+  const body = line.slice(0, end.index + end[1].length);
+  const leading = /^`+/.exec(body)[0].length;
+  for (let width = 1; width <= Math.min(leading, end[1].length); width++) {
+    const quote = body.slice(width, -width);
+    if (!quote || !source.text.includes(quote)) continue;
+    const runs = quote.match(/`+/g) || [];
+    if (width === 1 + runs.reduce((max, run) => Math.max(max, run.length), 0)) return {quote, source};
+  }
+  return null;
+}
+
+/** Parse verified proof lines before Markdown interprets a run of backticks as a code fence. */
+function answerParser(sources) {
+  const parser = new Marked(markdownOptions);
+  parser.use({ extensions: [{
+    name: 'sourceExcerpt', level: 'block',
+    tokenizer(src) {
+      if (!src.startsWith('`')) return;
+      const line = src.split('\n', 1)[0];
+      const proof = proofLine(line, sources);
+      if (proof) return { type: 'sourceExcerpt', raw: line + (src.length > line.length ? '\n' : ''), ...proof };
+    },
+    renderer({quote, source}) {
+      const doc = /(?:\.(?:md|mdx|markdown|mdown)|(?:^|\/)readme)$/i.test(source.path);
+      const codeExample = doc && markdownParser.lexer(source.text).some(token => token.type === 'code' && token.text.includes(quote));
+      const content = doc && !codeExample
+        ? markdownParser.parseInline(quote.replace(/^ {0,3}#{1,6}\s+/, ''))
+        : '<code>' + escapeHTML(quote) + '</code>';
+      return '<blockquote><p>' + content + ' [' + escapeHTML(source.id) + ']</p></blockquote>\n';
+    },
+  }] });
+  return parser;
+}
 
 // Parse Markdown, sanitize it, then decorate only text outside code and links.
 // Never strip quotes, parentheses or backslashes from model output.
@@ -12,8 +54,10 @@ export function renderAnswer(container, answer, sources = [], onCitation = () =>
   container.replaceChildren();
   container.classList.toggle('markdown-body', markdown);
   const text = typeof answer === 'string' ? answer : '';
+  const byId = new Map(sources.map(source => [source.id, source]));
   if (markdown) {
-    const fragment = DOMPurify.sanitize(markdownParser.parse(text), {
+    const parser = byId.size ? answerParser(byId) : markdownParser;
+    const fragment = DOMPurify.sanitize(parser.parse(text), {
       RETURN_DOM_FRAGMENT: true,
       ALLOWED_TAGS: ['p','br','h1','h2','h3','h4','h5','h6','strong','em','del','blockquote','ul','ol','li','pre','code','hr','a','table','thead','tbody','tr','th','td'],
       ALLOWED_ATTR: ['href','title','start','align'],
@@ -31,7 +75,6 @@ export function renderAnswer(container, answer, sources = [], onCitation = () =>
   while (walker.nextNode()) {
     if (!walker.currentNode.parentElement.closest('code, pre, a')) nodes.push(walker.currentNode);
   }
-  const byId = new Map(sources.map(source => [source.id, source]));
   for (const node of nodes) {
     if (!/\[S\d+\]/.test(node.data)) continue;
     const fragment = document.createDocumentFragment();

@@ -474,7 +474,11 @@ span.checklist-stage-heading::before{visibility:hidden}
 #messages .assistant {
   color: #243b30;
 }
-#messages .assistant .message-content { font-size: 14px; line-height: 1.75; }
+#messages .assistant .message-content { color: #202124; font-size: 15px; line-height: 1.8; }
+#messages .assistant .markdown-body :is(h1,h2,h3,h4,h5,h6) { color: #151618; font-weight: 650; line-height: 1.45; }
+#messages .assistant .markdown-body h3 { font-size: 1.16em; margin-block: 1.25em .4em; }
+#messages .assistant .markdown-body blockquote { margin: .45em 0; padding: .1em .8em; border-left: 2px solid #cdd3d0; background: transparent; color: #373b39; }
+#messages .assistant .markdown-body blockquote p { margin: .2em 0; }
 #messages .message-label { align-items: baseline; justify-content: flex-start; gap: 8px; flex-wrap: wrap; }
 #messages .message-label small { color: #566c60; font-size: 10px; }
 #messages .assistant .markdown-body > :first-child { margin-top: 0; }
@@ -546,7 +550,7 @@ span.checklist-stage-heading::before{visibility:hidden}
 }
 @media (max-width: 480px) {
   #project[data-tool] #tool-drawer { width: calc(100% - 10px); border-bottom-left-radius: 10px; }
-  #messages .assistant .message-content { font-size: 13.5px; }
+  #messages .assistant .message-content { font-size: 14px; }
   .conversation .composer #question { min-height: 36px; }
 }
 
