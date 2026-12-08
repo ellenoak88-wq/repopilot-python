@@ -104,3 +104,45 @@ async def test_rejected_fact_does_not_discard_valid_sibling(monkeypatch):
     await inv.audit_links("question",{},None,None)
     assert "900" in inv.answer() and "源码证据不足" not in inv.answer() and "[S2]" in inv.answer()
 
+
+async def test_inventory_survives_count_only_plan_and_exhausted_review():
+    skills = [f"format-{i:02}" for i in range(85)]
+    commands = [f"view-{i:02}" for i in range(16)]
+    files = [{"path":"docs/reference.md", "content":"\n".join(
+        ["# Skill catalog", "| Skill |", "| --- |", *[f"| {name} |" for name in skills]])}]
+    files.extend({"path":f"commands/{name}.md", "content":f"---\nname: {name}\n---\n# /{name}"}
+                 for name in commands)
+    inv = Investigation(files, lambda c: {**c, "id":f"S{len(inv.opened)+1}"}, lambda *a,**kw:None,
+                        question="具体是 哪85 项技能、16 个斜杠命令")
+    plan = await inv.run("plan_search", {"facts":[{"fact":"仓库有多少项", "terms":["85"]}]})
+    assert [p["question"] for p in plan] == ["列出85 个技能的名称", "列出16 个斜杠命令的名称"]
+    await inv.run("list_files", {"fact":2,"glob":"commands/*.md"})
+    inv.finish_review()
+    answer = inv.answer()
+    assert all(answer.count(f"`{name}`")==1 for name in skills)
+    assert all(answer.count(f"`/{name}`")==1 for name in commands)
+    proofs = inv.findings[1]["evidence"]
+    assert len(proofs) == 16
+    assert all(p["quote"] in inv.opened[p["source"]]["text"] and f"[{p['source']}]" in answer for p in proofs)
+
+
+def test_directory_count_does_not_invent_names_and_qualified_questions_keep_their_scope():
+    from repopilot.catalog import command_definitions, requested_lists
+    assert requested_lists("列出支持 Linux 的斜杠命令") == []
+    inv = inquiry([{"path":"commands/example.md","content":"# Some examples\nTry /unrelated"},
+                   {"path":"commands/a.md","content":"---\nname: actual\n---"}])
+    result = command_definitions(inv, 1, 2)
+    assert result["unique"] == 1 and "`/actual`" in result["finding"]
+    assert "匹配 2 个" in result["finding"] and "另有 1 个文件" in result["finding"]
+    assert "/unrelated" not in result["finding"] and "/example" not in result["finding"]
+
+
+async def test_scoped_directory_tool_cites_declarations_only_in_requested_directory():
+    inv = inquiry([{"path":f"{prefix}commands/demo.md", "content":f"# /{name}"}
+                   for prefix, name in ((".one/", "first"), (".two/", "second"))])
+    inv.facts = ["Which slash commands are defined under .two?"]
+    result = await inv.run("list_files", {"fact":1, "glob":".two/commands/*.md", "verifyCommandNames":True})
+    assert result["verifiedNames"] == 1 and result["sourceIds"] == ["S1"]
+    inv.review([])
+    assert "`/second`" in inv.answer() and "/first" not in inv.answer()
+

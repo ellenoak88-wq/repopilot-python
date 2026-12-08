@@ -84,7 +84,7 @@ async def ask_agent(*, repo, files, chunks, question, history=None, config=None,
         return source
 
     inquiry = Investigation(files, cite, record, document_search, document_types,
-                            on_catalog_read=lambda source: remember("读取原文", [source])) if investigate else None
+                            on_catalog_read=lambda source: remember("读取原文", [source]), question=question) if investigate else None
     fact_hint = None if inquiry else next((h for h in wiki_hints or [] if h.get("evidence")), None)
 
     @telemetry.measured("retrieval.search")

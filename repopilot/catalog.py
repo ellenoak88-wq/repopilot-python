@@ -85,6 +85,81 @@ def simple_column(fact):
     return None
 
 
+def requested_lists(question):
+    """Recognize unqualified name lists only when every part of the question asks for an inventory."""
+    if not re.search(r"哪|列出|列举|分别是什么|所有|全部", question):
+        return []
+    parts = re.split(r"[、，,；;]|以及|和|与", question.strip().rstrip("？?。"))
+    if not parts or len(parts) > 8 or not all(simple_column(p) for p in parts):
+        return []
+    plans = []
+    for part in parts:
+        noun = re.search(r"斜杠命令|技能|插件|命令", part)
+        count = re.search(r"\d+", part)
+        if not noun:
+            return []
+        quantity = count[0] + " 个" if count else "全部"
+        plans.append({"fact": f"列出{quantity}{noun[0]}的名称", "terms": [simple_column(part)]})
+    return plans
+
+
+def command_definitions(inquiry, fact, expected, *, directory=None):
+    """Verify declarations in the selected commands directory, or the only one in the snapshot."""
+    if inquiry.captured_reads_only:
+        return None
+    groups = {}
+    for path in inquiry.files:
+        match = re.fullmatch(r"((?:[^/]+/)*commands)/([^/]+)\.md", path)
+        if match and (directory is None or directory == match[1]):
+            groups.setdefault(match[1], []).append(path)
+    if len(groups) != 1:
+        return None
+    directory, paths = next(iter(groups.items()))
+    paths.sort()
+    batches = []
+    for path in paths[:128]:
+        lines = inquiry.files[path].splitlines()[:40]
+        front = lines.index("---", 1) if lines[:1] == ["---"] and "---" in lines[1:] else 0
+        declarations = []
+        for n, line in enumerate(lines, 1):
+            if 1 < n <= front:
+                match = re.fullmatch(r"""name:\s*["']?/?([\w-]+)["']?\s*""", line)
+                if match:
+                    declarations.append((n, "/" + match[1]))
+            elif n > front + 1 or not front:
+                if not line.strip():
+                    continue
+                match = re.fullmatch(r"#\s+`?(/[\w-]+)`?(?:\s+.*)?", line)
+                if match:
+                    declarations.append((n, match[1]))
+                break
+        if len({name for _, name in declarations}) != 1:
+            continue
+        number, name = declarations[-1]
+        if len(lines[number-1]) > 9000:
+            continue
+        source = inquiry.cite(dict(path=path, start=number, end=number, text=lines[number-1]))
+        inquiry.opened[source["id"]] = source
+        if inquiry.on_catalog_read:
+            inquiry.on_catalog_read(source)
+        batches.append(dict(path=path, column="", heading="", gaps=0,
+                            rows=[[number, name, "", source["id"]]]))
+    missing = len(paths) - len(batches)
+    previous = [b for b in inquiry.checked.get(fact, {}).get("batches", [])
+                if b.get("directory") != directory]
+    for batch in batches:
+        batch["directory"] = directory
+    if previous or batches:
+        result = render_catalog(inquiry, fact, [*previous, *batches], expected)
+    else:
+        result = {"fact":fact, "catalog":True, "finding":"未核实到命令名称。", "unique":0, "evidence":[]}
+    result["directory"] = directory
+    result["finding"] += f"\n\n当前索引匹配 {len(paths)} 个命令目录 Markdown 文件，其中 {len(batches)} 个有可核实的名称声明。"
+    if missing:
+        result["finding"] += f"另有 {missing} 个文件尚未核实名称。"
+    return result
+
+
 def collect(inquiry: "Investigation", fact: int, path: str, column: str, heading: str = "",
             expected: int | None = None) -> "ReviewedFact | None":
     if not column and not heading:

@@ -153,6 +153,18 @@ def followup_search_hint(state):
     return " ".join(dict.fromkeys([*parts, *identifiers[:2]]))
 
 
+def resolve_regeneration(turns, question):
+    """Resolve a standalone retry to the last substantive question in this session's snapshot."""
+    retry = re.compile(r"(?:请)?(?:重新生成(?:上(?:一条|次)(?:回答|回复))?|重新回答|再生成一次|regenerate(?: the (?:last|previous) (?:answer|response))?)[。.!！]?", re.I)
+    if not retry.fullmatch(question.strip()):
+        return question
+    for turn in reversed(turns):
+        original = turn["question"].strip()
+        if original and not retry.fullmatch(original):
+            return original
+    raise ValueError("当前会话的项目版本没有可重新生成的问题，请输入原问题。")
+
+
 def continuation_state(turns, question):
     """Recover legacy turns lazily inside the already filtered history window."""
     if not turns or not FOLLOWUP.search(question.strip()):

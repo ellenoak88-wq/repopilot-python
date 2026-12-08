@@ -8,6 +8,31 @@ from repopilot.server import create_app
 from repopilot.store import Store
 
 
+async def test_repeated_regeneration_uses_original_question_in_current_session():
+    store = Store(":memory:")
+    repo = store.save_repository(DEMO["meta"], DEMO["files"])
+    rid = repo["id"]
+    session = store.default_session(rid)["id"]
+    original = "具体是哪 85 项技能、16 个斜杠命令？"
+    for question in (original, "重新生成"):
+        store.add_chat(rid, {"question":question, "answer":"旧回答"}, session)
+    seen = []
+    async def agent(**kwargs):
+        seen.append(kwargs["question"])
+        return {"answer":"核对完毕", "sources":[], "trace":[]}
+    app = create_app(store=store, agent=agent)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1:3211") as client:
+        for _ in range(2):
+            result = await client.post("/api/chat", json={"repo":rid, "sessionId":session, "question":"重新生成"})
+            result.raise_for_status()
+            assert result.json()["question"] == "重新生成" and result.json()["effectiveQuestion"] == original
+        assert seen == [original, original]
+        other = store.create_session(rid, "新会话")["id"]
+        result = await client.post("/api/chat", json={"repo":rid, "sessionId":other, "question":"重新生成"})
+        assert result.status_code == 400
+    store.close()
+
+
 async def test_long_session_retrieves_old_topic_and_excludes_other_session_and_old_index():
     store = Store(":memory:")
     repo = store.save_repository(DEMO["meta"], DEMO["files"])

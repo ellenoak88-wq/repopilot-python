@@ -244,7 +244,7 @@ class Store:
     def context_history(self, repo, session_id, version, limit):
         rows = self.db.execute(f"""
             SELECT id,
-                substr(coalesce({self.field('payload','question')}, ''), 1, 1500) AS question,
+                substr(coalesce({self.field('payload','effectiveQuestion')},{self.field('payload','question')}, ''), 1, 2000) AS question,
                 substr(coalesce({self.field('payload','answer')}, ''), 1, 2500) AS answer
             FROM chats
             WHERE repo=? AND session_id=? AND {self.field('payload','indexVersion')}=?

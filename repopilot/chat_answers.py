@@ -7,7 +7,7 @@ from typing import Any
 
 from . import telemetry
 from .completion import complete, load_index
-from .conversation import HISTORY_LIMIT, RECENT_TURNS, compact_turn, continuation_state, followup_search_hint, summarize
+from .conversation import HISTORY_LIMIT, RECENT_TURNS, compact_turn, continuation_state, followup_search_hint, resolve_regeneration, summarize
 from .gap_retrieval import soft_search
 from .models import select_model
 from .model_resilience import ChatRetry, ModelCircuits
@@ -25,8 +25,10 @@ class ChatAnswers:
     def freeze(self, repo, session_id, question, mode, config, auto_wiki):
         """Capture conversation hints and version identifiers without persisting provider credentials."""
         history = self.store.context_history(repo["id"], session_id, repo["indexVersion"], HISTORY_LIMIT)
+        original = question
+        question = resolve_regeneration(history, original)
         return {
-            "repo": repo["id"], "sessionId": session_id, "question": question,
+            "repo": repo["id"], "sessionId": session_id, "question": original, "effectiveQuestion": question,
             "repoSha": repo["sha"], "indexVersion": repo["indexVersion"], "mode": mode,
             "model": config["model"], "effort": config.get("effort", "default"),
             "provider": hashlib.sha256(config["base"].encode()).hexdigest(), "trace": telemetry.outgoing_headers(),
@@ -41,7 +43,7 @@ class ChatAnswers:
         """Read a consistent source snapshot, then run the agent outside the database transaction."""
         store, hybrid, documents, data_dir = self.store, self.hybrid, self.documents, self.data_dir
         recent, summary, handoff = (request[k] for k in ("recent", "summary", "handoff"))
-        question, retrieval_mode = request["question"], request["mode"]
+        question, retrieval_mode = request.get("effectiveQuestion", request["question"]), request["mode"]
         config = select_model(request["model"], request["effort"])
         if request.get("provider") != hashlib.sha256(config["base"].encode()).hexdigest():
             raise ValueError("模型服务地址已变化，请重新提问。")
@@ -121,6 +123,8 @@ class ChatAnswers:
     def payload(request, result):
         payload = {"question": request["question"], **result, "createdAt": now(), "appRelease": app_release(),
                     "repoSha": request["repoSha"], "indexVersion": request["indexVersion"]}
+        if request.get("effectiveQuestion", request["question"]) != request["question"]:
+            payload["effectiveQuestion"] = request["effectiveQuestion"]
         if tid := telemetry.trace_id():
             payload["traceId"] = tid
         if request["summary"]:
