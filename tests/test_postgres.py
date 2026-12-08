@@ -1,4 +1,5 @@
 """Real engine tests. Each case owns a new PostgreSQL schema, never the caller's tables."""
+import json
 from contextlib import closing
 import os
 import uuid
@@ -47,8 +48,13 @@ async def test_import_and_use_live_data(pg, tmp_path):
             old.db.execute("INSERT INTO update_dismissals VALUES (?,?,?)", (sid, 'base', 'head'))
         state = {'topic':'启动'}
         first = old.add_chat(rid, dict(question='怎么启动？', answer='运行 python。', continuationState=state), sid)
-        wiki = Wiki(old)
-        page = wiki.save(repo, {**wiki.draft(repo, first['id']), 'title':'启动'}, merge=False)
+        Wiki(old)
+        page = {"id": "legacy"}
+        with old.db:
+            old.db.execute("INSERT INTO wiki_pages(id,repo,title,title_key,revision,updated_at) VALUES (?,?,?,?,?,?)",
+                           ("legacy", rid, "启动", "启动", 1, "2026"))
+            old.db.execute("INSERT INTO wiki_entries VALUES (?,?,?,?,?)",
+                           (rid, "legacy", 1, "old", json.dumps({"answer": first["answer"]})))
         await HybridRetrieval(old, FakeEmbedder()).build(repo)
     counts = migrate(src)
     assert counts and counts['routed_vector_batches'] and counts['wiki_entries'] == 1
