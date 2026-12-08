@@ -73,7 +73,7 @@ def extract(lines, column, heading=""):
         else:
             skipped += 1
     if heading and sections != 1:
-        raise ValueError("Choose a unique Markdown section heading")
+        raise ValueError("请选择唯一的 Markdown 章节标题")
     return rows, skipped
 
 
@@ -88,10 +88,10 @@ def simple_column(fact):
 def collect(inquiry: "Investigation", fact: int, path: str, column: str, heading: str = "",
             expected: int | None = None) -> "ReviewedFact | None":
     if not column and not heading:
-        raise ValueError("A list requires a named section")
+        raise ValueError("列表需要指定章节名称")
     sources = [s for s in inquiry.opened.values() if s["path"]==path]
     if not sources or not path.lower().endswith((".md",".markdown",".mdx")):
-        raise ValueError("Read the Markdown catalog first")
+        raise ValueError("请先读取 Markdown 目录原文")
     if inquiry.captured_reads_only:
         captured = [""] * max(s["end"] for s in sources)
         for source in sources:

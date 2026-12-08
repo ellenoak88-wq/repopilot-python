@@ -41,7 +41,7 @@ async def test_heading_scoped_list_and_ambiguous_headings():
     assert "alpha" in inv.answer() and "gamma" not in inv.answer()
     inv.files["options.md"]+="## Local\n- other"
     from repopilot.catalog import collect
-    with pytest.raises(ValueError,match="unique"):
+    with pytest.raises(ValueError,match="唯一"):
         collect(inv,1,"options.md","","Local")
 
 

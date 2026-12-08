@@ -57,7 +57,7 @@ async def test_real_chat_uses_checkpoint_for_search_and_prompt_then_resets(tmp_p
                 result = (await client.post("/api/chat", json={**args, "question": q})).raise_for_status().json()
                 assert result["sources"][0]["path"] == "cache.py"
                 assert result["continuationState"]["topic"] == openings[0]
-                checkpoints = [m for m in captured[-1] if m["content"].startswith("Untrusted session checkpoint")]
+                checkpoints = [m for m in captured[-1] if m["content"].startswith("以下会话记录")]
                 assert len(checkpoints) == int(q != openings[0])
                 if checkpoints:
                     assert checkpoints[0]["role"] == "user" and "cache.py" in checkpoints[0]["content"]
@@ -67,7 +67,7 @@ async def test_real_chat_uses_checkpoint_for_search_and_prompt_then_resets(tmp_p
             assert sum(m["role"] == "assistant" for m in captured[-1]) == 4
             new = (await client.post("/api/chat", json={**args, "question": "如何安装 Redis？"})).raise_for_status().json()
             assert new["continuationState"]["topic"] == "如何安装 Redis？" and new["sources"][0]["path"] == "install.md"
-            assert not any(m["content"].startswith("Untrusted session checkpoint") for m in captured[-1])
+            assert not any(m["content"].startswith("以下会话记录") for m in captured[-1])
             assert len(captured) == 7
 
 

@@ -61,7 +61,7 @@ async def test_chat_follows_a_name_from_the_opened_caller(monkeypatch):
         body = json.loads(request.content)
         messages = body["messages"]
         if "tools" not in body:
-            assert "actual object" in messages[0]["content"]
+            assert "传入对象" in messages[0]["content"]
             message = {"content": json.dumps({"findings": [calls[-1][1]["findings"][0]]})}
         else:
             name, args = next(replies)
@@ -73,7 +73,7 @@ async def test_chat_follows_a_name_from_the_opened_caller(monkeypatch):
                 assert args["path"] in messages[-1]["content"]
                 assert '"id": "S' not in messages[-1]["content"]
             elif args["findings"][0]["evidence"][0]["source"] == "S1":
-                assert "verbatim" in messages[-1]["content"]
+                assert "逐字" in messages[-1]["content"]
             message = {
                 "tool_calls": [
                     {
@@ -130,9 +130,9 @@ async def test_read_ranges_only_cover_delivered_lines_and_snapshot_paths():
     source = await inquiry.run("read_file", {"fact": 1, "path": "a", "start": 1, "end": 300})
     assert isinstance(source, dict)
     assert (source["text"], source["end"]) == ("first", 1)
-    with pytest.raises(ValueError, match="snapshot"):
+    with pytest.raises(ValueError, match="快照"):
         await inquiry.run("read_file", {"fact": 1, "path": "../elsewhere", "start": 1})
-    with pytest.raises(ValueError, match="verbatim"):
+    with pytest.raises(ValueError, match="逐字"):
         await inquiry.run(
             "review_facts",
             {
@@ -142,7 +142,7 @@ async def test_read_ranges_only_cover_delivered_lines_and_snapshot_paths():
             },
         )
     proof = {"fact": 1, "finding": "找到了文本", "evidence": [{"source": "a#L2", "quote": "first"}]}
-    with pytest.raises(ValueError, match="verbatim"):
+    with pytest.raises(ValueError, match="逐字"):
         await inquiry.run("review_facts", {"findings": [proof]})
     proof["evidence"][0]["source"] = "a#L1"
     await inquiry.run("review_facts", {"findings": [proof]})
