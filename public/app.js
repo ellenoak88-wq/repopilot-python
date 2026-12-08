@@ -364,12 +364,18 @@ async function openRepo(id, sessionId) {
     icon.setAttribute('aria-hidden', 'true');
     const intro = el('button', 'prompt-option', '介绍项目');
     intro.type = 'button';
-    intro.onclick = () => submitQuestion(
+    const introPrompt =
       '请为第一次接触这个仓库的人介绍项目。先用一句话说明它做什么，再分成「业务场景」「解决的痛点」「整体架构」三个小节。' +
       '用仓库中的例子说明谁在什么情况下使用它、原来哪里麻烦、项目怎样解决。讲架构时，沿一次实际操作说明输入经过哪些模块、产生什么结果。' +
-      '用直白的中文和简短的小标题，关键判断就近引用仓库原文，证据不足时指出缺口。',
-      { preserveDraft: true },
-    );
+      '用直白的中文和简短的小标题，关键判断就近引用仓库原文，证据不足时指出缺口。';
+    intro.onclick = () => {
+      const input = $('question');
+      if (!input.value.includes(introPrompt)) {
+        input.value = input.value.trim() ? introPrompt + '\n\n' + input.value : introPrompt;
+      }
+      input.focus();
+      input.setSelectionRange(input.value.length, input.value.length);
+    };
     empty.append(icon, el('b', '', '从哪里开始了解这个项目？'), intro);
     $('messages').append(empty);
   }
@@ -703,8 +709,8 @@ function watchChat(run) {
   follow();
 }
 
-/** Send through the active chat. Shortcuts preserve text already typed in the composer. */
-async function submitQuestion(question, { preserveDraft = false } = {}) {
+/** Submit the user's edited question through the active chat. */
+async function submitQuestion(question) {
   if (!active || busy || chatView || !question.trim()) return;
   if (!modelConfigured) { toast('请先配置模型 API Key，再发送问题。'); return; }
   if (!validModelId.test(selectedModel())) { toast('请选择模型或输入有效的模型 ID。'); return; }
@@ -718,7 +724,7 @@ async function submitQuestion(question, { preserveDraft = false } = {}) {
     const run = await api('/api/chat/runs', {
       repo, sessionId, question, runId, model: selectedModel(), effort: $('effort-choice').value,
     });
-    if (!preserveDraft) $('question').value = '';
+    $('question').value = '';
     watchChat(run);
   } catch (error) {
     // The start request may have reached the server before losing its response.
