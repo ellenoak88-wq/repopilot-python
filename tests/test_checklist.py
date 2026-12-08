@@ -182,3 +182,11 @@ async def test_api_repo_isolation_conflict_and_no_model_calls(state):
         assert (await client.get("/api/checklist", params={"repo": "other/repo"})).json()["plan"] is None
         assert (await client.get("/api/checklist", params={"repo": "missing"})).status_code == 404
         assert store.history(repo["id"]) == []
+
+
+def test_setup_evidence_includes_late_verification_within_same_section():
+    lines = ["# Demo", "## Installation", *["准备依赖"] * 22, "检查输出 READY", "## Other", "无关内容"]
+    tasks, _ = build_tasks([{"path": "README.md", "content": "\n".join(lines)}])
+    source = next(t["source"] for t in tasks if t["stage"] == "setup")
+    assert source["text"].endswith("检查输出 READY")
+    assert source["end"] == lines.index("检查输出 READY") + 1
