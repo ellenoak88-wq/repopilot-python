@@ -91,7 +91,9 @@ LF-014 的第二组仍需证明锁键如何规范化，LF-032 的 npm 入口仍�
 
 ## 固定两路各 150 条的融合对照
 
-在仓库根目录运行 `python -m eval.compare_fusion`（Docker：`docker compose run --rm --no-deps app python -m eval.compare_fusion`）。需要已导入固定快照并建好本地向量索引。默认写入 `data/evaluations/loopforge-dev-fusion.json`，可用 `--db` 和 `--output` 改路径。仅评分开发集；同题只执行一次关键词和一次向量检索，四组共用这两份候选。没有改动应用默认策略。
+当前命令比较四种融合结果的原始顺序。以下历史数字包含旧版重排步骤，复现实验请使用提交 `6ccf589`。
+
+在仓库根目录运行 `python -m eval.compare_fusion`（Docker：`docker compose run --rm --no-deps app python -m eval.compare_fusion`）。需要已导入固定快照并建好本地向量索引。默认写入 `data/evaluations/loopforge-dev-fusion-only.json`，可用 `--db` 和 `--output` 改路径。仅评分开发集；同题只执行一次关键词和一次向量检索，四组共用这两份候选。没有改动应用默认策略。
 
 纯向量直接按相似度排序。三组融合都以 `1/(60+名次)` 为基础，并使用相同的生产重排器。当前融合两路等权；加权组向量与 BM25 权重为 2:1；保留组在相同权重下先保留每路前 75，按路径和行范围去重，以加权分补齐至 150，统一排序后重排。配额仅适用于重排输入。Top 5 与 Top 50 均截自同一份最终排序。
 
@@ -108,7 +110,7 @@ JSON 的 `results` 中，`metrics` 是最终排序，`beforeRerank` 是重排前
 
 ## 固定融合前 50 条，再在窗口内重排
 
-运行 `python -m eval.compare_fusion --rerank-window`，或在构建镜像后执行 `docker compose run --rm --no-deps app python -m eval.compare_fusion --rerank-window`。独立报告：`data/evaluations/loopforge-dev-rerank-window.json`。同一题共用两路各 150 个候选，统一按向量:BM25 = 2:1 融合。仅改变重排器可见的片段数，程序逐题校验窗口内重排前后的前 50 个片段集合。
+历史复现（提交 `6ccf589`）：运行 `python -m eval.compare_fusion --rerank-window`，或在构建镜像后执行 `docker compose run --rm --no-deps app python -m eval.compare_fusion --rerank-window`。独立报告：`data/evaluations/loopforge-dev-rerank-window.json`。同一题共用两路各 150 个候选，统一按向量:BM25 = 2:1 融合。仅改变重排器可见的片段数，程序逐题校验窗口内重排前后的前 50 个片段集合。
 
 | 重排范围 | Top 5 命中组 / 42 | Top 5 合并 / 单片段覆盖率（按题平均） | Top 50 命中组 / 42 | Top 50 命中题 / 26 |
 | --- | ---: | ---: | ---: | ---: |
@@ -120,6 +122,8 @@ JSON 的 `results` 中，`metrics` 是最终排序，`beforeRerank` 是重排前
 
 ## 公开外部基准：RepoQA（检索适配）
 
+当前混合基线只输出未重排的结果，报告文件名带 `-fusion-only`。下表的重排结果来自历史版本。
+
 [EvalPlus RepoQA](https://evalplus.github.io/repoqa.html) 的 Searching Needle Function 提供英文描述、目标函数和固定版本的仓库源码。下载 [2024-06-23 官方数据包](https://github.com/evalplus/repoqa_release/releases/download/2024-06-23/repoqa-2024-06-23.json.gz) 到 `data/benchmarks/repoqa/repoqa-2024-06-23.json.gz`，或用 `--dataset` 指定其位置；脚本检查 SHA-256 并在映射前后核对目标字节区间与行号。
 
 在项目根目录运行 `python -m eval.run_repoqa --language go`，或 `docker compose run --rm --no-deps app python -m eval.run_repoqa --language go`。需要现有的本地多语言 MiniLM 或允许首次下载。默认产物为 `data/evaluations/repoqa-go-2024-06-23.json`。本次取全部 Go 仓库，未按命中情况筛题。每仓单独索引发布包中的源码（保留原始注释），不索引描述与标注，不运行第三方代码、不使用 LLM 作答。每题仅以发布的描述检索，两路各最多 150，向量:BM25 = 2:1，同批比较不重排、前 150 内重排、前 50 内重排，Top 5 和 Top 50 均截自同一排序。正确文件中完整覆盖目标函数行区间才记为命中；每题一个目标，因此联合证据覆盖率等于问题命中率，单片段覆盖率另计。
@@ -130,7 +134,7 @@ JSON 的 `results` 中，`metrics` 是最终排序，`beforeRerank` 是重排前
 
 ## 固定候选的重排器选择与外部验证
 
-先有 `loopforge-dev-rerank-window.json` 与 `repoqa-go-2024-06-23.json` 两份原始报告（见上文），再从 [交叉编码器固定版本](https://huggingface.co/cross-encoder/mmarco-mMiniLMv2-L12-H384-v1/tree/1427fd652930e4ba29e8149678df786c240d8825) 下载 `onnx/model_quint8_avx2.onnx` 及 `tokenizer.json`，平放到 `data/models/mmarco-ce-1427fd6/`。推理不调用远程 API。
+历史复现（提交 `6ccf589`）：先有 `loopforge-dev-rerank-window.json` 与 `repoqa-go-2024-06-23.json` 两份原始报告（见上文），再从 [交叉编码器固定版本](https://huggingface.co/cross-encoder/mmarco-mMiniLMv2-L12-H384-v1/tree/1427fd652930e4ba29e8149678df786c240d8825) 下载 `onnx/model_quint8_avx2.onnx` 及 `tokenizer.json`，平放到 `data/models/mmarco-ce-1427fd6/`。推理不调用远程 API。
 
 1. `python -m eval.fixed_rerank dev`：用原报告的 50 个文件行范围还原候选。比较原融合顺序、现有规则、多语交叉编码器，以及交叉编码器排名与原融合排名的等权 RRF（k=60）。模型输入是查询与“路径、作用域、片段正文”，最长 256 tokens。按题平均的前 5 合并覆盖率选优，同分看前 5 单片段覆盖率，再同分优先简单方案。结果为 `data/evaluations/loopforge-dev-fixed-rerank.json`。
 2. `python -m eval.fixed_rerank go`：检查开发集选择记录、代码及输入报告指纹，然后对完整 Go 子集的同一候选池只运行选定方案和两个对照。结果为 `data/evaluations/repoqa-go-fixed-rerank.json`；含开发报告哈希。两个阶段都要求原始不重排及旧规则的全部 50 条排名精确复现，任何方法不得增删候选。
@@ -216,7 +220,7 @@ JSON 的 `results` 中，`metrics` 是最终排序，`beforeRerank` 是重排前
 
 ## 聊天模型会不会追到函数定义
 
-运行 `python -m eval.definition_followup --output data/evaluations/loopforge-dev-definition-followup.json`。需要本机已索引的 LoopForge 固定快照、向量模型缓存、既有的 LF-014 冻结排名和可访问 gpt-5.4-mini 的配置。每次运行会新建四个独立会话，调用真实模型并经过 `/api/chat`。临时数据库只复制仓库和索引。黄金行号仅用于核对结果，模型收到用户问题和检索返回的片段。
+历史复现（提交 `6ccf589`）：运行 `python -m eval.definition_followup --output data/evaluations/loopforge-dev-definition-followup.json`。需要本机已索引的 LoopForge 固定快照、向量模型缓存、既有的 LF-014 冻结排名和可访问 gpt-5.4-mini 的配置。每次运行会新建四个独立会话，调用真实模型并经过 `/api/chat`。临时数据库只复制仓库和索引。黄金行号仅用于核对结果，模型收到用户问题和检索返回的片段。
 
 2026-11-20 最终一轮使用开发题 LF-014。前三个场景共用先前实验第一次补搜后的五个片段，其中有 `outputs.go:17–46` 的调用点。最后一个场景从线上同款混合检索的首轮结果开始。四个场景的首轮都未包含定义。每个场景运行一次。
 
@@ -239,7 +243,7 @@ JSON 的 `results` 中，`metrics` 是最终排序，`beforeRerank` 是重排前
 - `precision_at_k` 统计能够独立覆盖任一完整标注区间的结果槽位占 k 的比例。一个槽位只计一次，不足 k 条的空槽计 0。黄金标注以外的有用背景不会计入。
 - `evidenceCounts`、`evidenceCountsAt50` 给出联合覆盖和单片段覆盖的证据组数量。分母是证据组总数；`metrics` 中的召回率按题等权平均。
 
-运行 `python -m eval.definition_followup --extra-dev --output data/evaluations/loopforge-dev-chat-metrics.json` 可开启六个独立的真实模型会话。四个场景来自 LF-014，另两个是常规入口的 LF-001 和 LF-008。去掉 `--extra-dev` 可重跑原四场景。复跑需要同一仓库快照、冻结候选、向量缓存和项目已配置的模型接口。
+历史复现（提交 `6ccf589`）：运行 `python -m eval.definition_followup --extra-dev --output data/evaluations/loopforge-dev-chat-metrics.json` 可开启六个独立的真实模型会话。四个场景来自 LF-014，另两个是常规入口的 LF-001 和 LF-008。去掉 `--extra-dev` 可重跑原四场景。复跑需要同一仓库快照、冻结候选、向量缓存和项目已配置的模型接口。
 
 聊天报告的 `metrics` 为每个指标并列写出分子、分母和数值，分母为零时数值为 null。每个场景的 `evidenceMetrics` 列出初始可见、最终可见、被引用的必需证据组下标。只问加锁与释放的对照题只要求调用点。用来源正文复原标注行并校验 SHA-256，允许同一路径的相邻片段拼合，等价证据满足任一处即可。
 
@@ -318,11 +322,11 @@ JSON 的 `results` 中，`metrics` 是最终排序，`beforeRerank` 是重排前
 
 以上为 26 道可答开发题、42 组黄金证据的首轮检索结果。Agent 补搜和答案生成单独评测。
 
-## 默认混合检索的补搜命中率
+## 当前调查问答的证据覆盖率
 
-在检索评测中勾选「含 Agent 补搜（调用模型）」，或运行 `python -m eval.run_loopforge --mode hybrid --split test --post-search`。报告的 `postSearch` 使用后端默认配置的模型，每道可答题从空会话开始，Wiki 仅提示路径。首轮独立请求 5 条并做 Serena 补全。原有的候选前 50 指标仍来自另外一次检索。
+在评测页面勾选「含 Agent 调查问答（调用模型）」，或运行 `python -m eval.run_loopforge --mode hybrid --split test --post-search`。报告的 `postSearch.protocol` 标识调查问答口径。每道可答题使用独立上下文。文档语义工具按已就绪的类型提供。
 
-四个阶段分别是首轮、首轮加所有成功的 search_code、再加 read_file、最终答案引用的片段。每个阶段都按实际交给模型的文本与黄金行范围的 SHA-256 核对，统计证据联合覆盖、单片段覆盖、至少命中一组和整题找全。未调用工具的题保留在题数分母中；补搜带来新证据的题另以实际补搜题数为分母。答案中的来源标记按引用片段覆盖计分，不评判文字结论正确性。保留集只输出汇总；若模型连续两次无法完成同题，整轮报错，原报告保留。
+报告依次统计最先打开的五个来源、全部打开的来源、最终实际引用的来源。每阶段报告联合覆盖率、单片段覆盖率、有命中的题数占比和证据找全的题数占比。候选前 50 的指标来自独立的检索基线；历史报告中的初次检索和补搜阶段采用旧口径。
 
 ## 发布验收与检索实验
 

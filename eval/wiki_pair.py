@@ -17,7 +17,6 @@ from eval.chat_metrics import covered_groups
 from eval.run_loopforge import read_dataset, validate, write_report, score, evidence_counts
 from repopilot.agent import ask_agent
 from repopilot.chunking import chunk_file
-from repopilot.gap_retrieval import soft_search
 from secrets import token_hex
 from repopilot.models import select_model
 from repopilot.retrieval import search
@@ -113,8 +112,8 @@ async def run(args):
         planned=len(cases),
         model=config["model"],
         judge="local blind review",
-        baseline="shared frozen BM25 top 5, max 4 read-only rounds; no session history",
-        wikiBudget="up to two of five slots; same 9000-character source cap in both arms",
+        baseline="investigate-v1: same repository snapshot and question, fresh sessions",
+        wikiBudget="paths or fact hints supplied as unverified navigation context",
         grading="local blind review, independent of hash-checked cited gold coverage",
         runs=rows,
     )
@@ -190,18 +189,11 @@ async def run(args):
         if all((case["id"], a) in done for a in ("paths", "facts")):
             continue
         q = case["question"]
-        initial = search(chunks, q, 5)
         nav = [
             dict(title=h["path"], paths=list(dict.fromkeys(s["path"] for s in pages[h["key"]]["sources"])))
             for h in search(docs, q, 2)
         ]
         facts = fact_hints(pages, q, by_path.get)
-
-        async def retrieve(query, limit):
-            return dict(actual="bm25", items=initial if query == q else search(chunks, query, limit))
-
-        async def gap(query, kind):
-            return dict(items=soft_search(chunks, query, kind))
 
         for arm in ("paths", "facts") if i % 2 == 0 else ("facts", "paths"):
             if (case["id"], arm) in done:
@@ -220,11 +212,8 @@ async def run(args):
                 result = await ask_agent(
                     repo=repo,
                     files=files,
-                    chunks=chunks,
                     question=q,
                     config=config,
-                    retriever=retrieve,
-                    gap_retriever=gap,
                     wiki_hints=(facts or nav) if arm == "facts" else nav,
                     on_event=lambda e: None,
                 )

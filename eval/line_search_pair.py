@@ -14,7 +14,7 @@ import httpx
 
 from eval.chunk_gold_audit import inputs
 from eval.chat_metrics import covered_groups
-from eval.file_first import ROOT, packet
+from eval.evidence_packets import ROOT, packet
 from eval.graphify_pair import ANSWER, baseline, preview, request, tokens
 from eval.run_loopforge import write_report
 from repopilot.chunking import chunk_file

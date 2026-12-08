@@ -14,10 +14,10 @@ import numpy as np
 from eval.broad_followup import append_hits, packet, tokens
 from eval.chat_metrics import covered_groups
 from eval.chunk_gold_audit import inputs
-from eval.file_first import ROOT, fit
+from eval.evidence_packets import ROOT, fit
 from eval.run_loopforge import write_report
 from repopilot.chunking import chunk_file
-from repopilot.evidence_slots import overlaps
+from eval.evidence_packets import overlaps
 from repopilot.hybrid import chunk_key, fuse
 from repopilot.line_search import grep_lines
 from repopilot.retrieval import ALIASES, search, tokenize

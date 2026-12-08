@@ -16,7 +16,7 @@ from dotenv import load_dotenv
 
 from eval.broad_followup import ANSWER, BROAD, FOLLOW, SearchPlan, append_hits, call, centered, packet, score, tokens
 from eval.chunk_gold_audit import inputs
-from eval.file_first import ROOT, SOURCE
+from eval.evidence_packets import ROOT, SOURCE
 from eval.graphify_pair import preview
 from eval.run_loopforge import copy_corpus, read_dataset, validate, write_report
 from repopilot.chunking import chunk_file
@@ -73,7 +73,7 @@ async def hold_initial(snap, cases, files, syms):
             assert repo and index.routed_read_scope(repo, chunks)[1] == "ready"
             first = {}
             for case in cases:
-                result = await index.retrieve(repo, chunks, case["question"], 5, mode="hybrid")
+                result = await index.retrieve(repo, chunks, case["question"], 5)
                 assert not result.get("warning"), result.get("warning")
                 first[case["id"]] = [preview(c) for c in complete(result["items"], files, syms)[0]]
             write_report(path, first)

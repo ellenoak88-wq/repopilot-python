@@ -8,7 +8,7 @@ from eval.broad_followup import score
 from eval.chat_metrics import covered_groups
 from eval.chunk_gold_audit import inputs
 from eval.graphify_pair import preview
-from eval.file_first import ROOT
+from eval.evidence_packets import ROOT
 from eval.navigation_round import BUDGETS, WORK, read
 from eval.run_loopforge import read_dataset, write_report
 

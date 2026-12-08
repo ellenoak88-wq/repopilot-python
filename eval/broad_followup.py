@@ -11,7 +11,7 @@ import httpx
 from dotenv import load_dotenv
 from eval.chat_metrics import covered_groups
 from eval.chunk_gold_audit import inputs
-from eval.file_first import ROOT, SOURCE, packet
+from eval.evidence_packets import ROOT, SOURCE, packet
 from eval.graphify_pair import ANSWER, request, tokens
 from eval.run_loopforge import write_report
 from repopilot.line_search import grep_lines

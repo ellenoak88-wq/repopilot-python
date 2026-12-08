@@ -15,6 +15,7 @@ from statistics import mean
 
 from repopilot.chunking import CHUNKER_VERSION
 from repopilot.embeddings import make_embedder
+from repopilot.retrieval import search
 from repopilot.hybrid import HybridRetrieval
 from repopilot.store import Store
 from repopilot.database import read_snapshot
@@ -163,11 +164,15 @@ async def evaluate(store, retriever, snapshot, cases, mode, split, document_sear
         raise ValueError("当前划分没有可评分的题目。")
     rows = []
     for number, case in enumerate(scored, 1):
-        options = {"document_search": document_search} if document_search else {}
-        result = await retriever.retrieve(repo, chunks, case["question"], limit=max(CUTOFFS), mode=mode, **options)
-        if result["actual"] != mode:
-            raise ValueError(f"检索降级：{result['warning']}")
-        rows.append(score(case, result["items"]))
+        if mode == "bm25":
+            items = search(chunks, case["question"], max(CUTOFFS))
+        else:
+            options = {"document_search": document_search} if document_search else {}
+            result = await retriever.retrieve(repo, chunks, case["question"], limit=max(CUTOFFS), **options)
+            if result["actual"] != mode:
+                raise ValueError(f"检索降级：{result['warning']}")
+            items = result["items"]
+        rows.append(score(case, items))
         print(f"{mode} · 已评估 {number}/{len(scored)} 题", flush=True)
     names = [f"{metric}_at_{k}" for k in CUTOFFS
              for metric in ("hit_rate", "union_recall", "single_chunk_recall", "union_complete", "union_reciprocal_rank", "precision")]
@@ -228,7 +233,8 @@ async def run(args):
             results = [await evaluate(store, retriever, snapshot, cases, mode, args.split, doc_search) for mode in modes]
             if post_search:
                 from eval.post_search import evaluate as evaluate_post_search
-                agent_metrics = await evaluate_post_search(store, retriever, snapshot, cases, args.split, data_dir, src, document_search=doc_search)
+                agent_metrics = await evaluate_post_search(store, snapshot, cases, args.split, src,
+                                                            document_search=doc_search, document_types=ready_types)
             else:
                 agent_metrics = None
         finally:

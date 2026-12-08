@@ -9,7 +9,7 @@ import json
 from pathlib import Path
 import tempfile
 
-from eval.compare_fusion import POOL, candidate_pools, window_rankings, summary, compare_groups
+from eval.compare_fusion import POOL, candidate_pools, summary, compare_groups
 from eval.run_loopforge import score, write_report
 from repopilot.chunking import CHUNKER_VERSION
 from repopilot.embeddings import make_embedder
@@ -45,7 +45,7 @@ async def run(args):
         if not repos:
             raise ValueError('Repository is not part of this language subset')
     models = make_embedder(args.data_dir)
-    names = ['bm25'] if args.bm25 else ['unranked', 'rerank150', 'rerank50']
+    names = ['bm25'] if args.bm25 else ['unranked']
     rows = {key: [] for key in names}
     manifests = []
     for source in repos:
@@ -67,7 +67,7 @@ async def run(args):
                         lex = search(chunks, q.lexical, POOL)
                         dense = await engine._vector_candidates(repo, chunks, q.semantic, POOL, '')
                         weighted = candidate_pools(lex, dense)['weighted']
-                        rankings = window_rankings(q.semantic, weighted)
+                        rankings = {'unranked': weighted[:50]}
                     ref = reference(needle, source['content'][needle['path']])
                     case = dict(id=f'{rid}#{i}', evidence_groups=[dict(any_of=[ref])])
                     for key, ranking in rankings.items():
@@ -86,7 +86,7 @@ async def run(args):
                   protocol='source files in release; full target function span; retrieval only; original descriptions',
                   chunker=CHUNKER_VERSION, embedding=models.identity, perChannel=POOL, weights={'vector':2,'bm25':1},
                   cutoffs=[5,50], results=results)
-    suffix = '-bm25' if args.bm25 else ''
+    suffix = '-bm25' if args.bm25 else '-fusion-only'
     if args.repo:
         suffix += '-' + args.repo.replace('/', '-')
     if args.bm25:

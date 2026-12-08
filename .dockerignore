@@ -16,7 +16,6 @@
 !eval/replay-quality-sample.json
 !eval/wiki_pair.py
 !eval/chat_metrics.py
-!eval/definition_followup.py
 !eval/holdout_soft.py
 !eval/gap_funnel.py
 !eval/routed_serena.py
@@ -28,7 +27,6 @@
 !eval/loopforge_agentic.py
 !eval/agentic_search.py
 !eval/compare_fusion.py
-!eval/fixed_rerank.py
 !eval/serena_completion.py
 !eval/serena_vs_grep.py
 !eval/compare_serena.py

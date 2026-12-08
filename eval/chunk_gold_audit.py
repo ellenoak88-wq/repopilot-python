@@ -6,7 +6,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from eval.chat_metrics import covered_groups
-from eval.file_first import ROOT, SOURCE, fit
+from eval.evidence_packets import ROOT, SOURCE, fit
 from eval.graphify_pair import preview
 from eval.run_loopforge import read_dataset, validate, write_report
 from repopilot.chunking import CHUNKER_VERSION, chunk_file
