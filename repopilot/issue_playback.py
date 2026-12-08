@@ -65,10 +65,13 @@ async def run(action, repo, obj, files, spec, config, transport):
         read_ids = {i for t in trace if t["label"] == "阅读文件" for i in t.get("sourceIds",[])}
         inquiry.opened = {s["id"]:s for s in obj.get("sources",[]) if s["id"] in read_ids}
         rows = {t["fact"]: {"fact":t["fact"],"finding":t["detail"],"evidence":t.get("evidence",[])}
-                for t in trace if t["label"] in {"核对事实","证据不足"}}
+                for t in trace if t["label"] in {"核对事实","证据不足","等待独立核验"}}
         if set(rows) != set(range(1,len(facts)+1)):
             return {"verdict":"unknown","reason":"未保存完整的核验前事实。"}
         inquiry.findings = [rows[i] for i in sorted(rows)]
+        # Preserve unreviewed slots so replay takes the same recovery path as the original run.
+        inquiry.checked = {t["fact"]: rows[t["fact"]] for t in trace if t["label"] in {"核对事实", "证据不足"}
+                           and (t["label"] == "核对事实" or t["detail"] != "本轮没有确认这一点。")}
         await inquiry.audit_links(question, config, transport, lambda usage:None)
         if not transport.calls and not any(row.get("catalog") for row in inquiry.findings):
             return {"verdict":"unknown","reason":"此构建没有触发独立核验。"}

@@ -226,3 +226,50 @@ async def test_truncated_project_intro_audit_preserves_other_sections():
     assert "输出长度" in inquiry.findings[3]["audit_error"]
     assert not inquiry.findings[3]["evidence"]
     assert all(text not in answer for text in ("初审草稿", "ModelOutputLimit", "越界结论"))
+
+async def test_recover_intro_from_opened_files_when_all_initial_proofs_fail():
+    sources = iter(("S1", "S2"))
+    inv = Investigation([{"path": "SKILL.md", "content": "Keep decisions per stage."},
+                         {"path": "scripts/index.py", "content": "return paths"}],
+                        lambda source: {**source, "id": next(sources)}, lambda *args, **kwargs: None)
+    inv.facts = ["业务场景", "架构"]
+    for i, path in enumerate(inv.files, 1):
+        await inv.run("read_file", {"fact": i, "path": path, "start": 1})
+    bad = {"fact": 1, "finding": "未经验证", "evidence": [{"source": "S1", "quote": "absent"}]}
+    with pytest.raises(ValueError):
+        inv.review([bad, bad])
+    calls = []
+    def provider(req):
+        data = json.loads(json.loads(req.content)["messages"][1]["content"])
+        calls.append([f["fact"] for f in data["facts"]])
+        assert {s["id"] for s in data["read_file"]} == {"S1", "S2"}
+        reply = {"findings": [{"fact": 1, "finding": "按阶段保留决策。", "evidence": [{"source": "S1", "quote": "Keep decisions per stage."}]},
+                              {"fact": 2, "finding": "函数返回路径。", "evidence": [{"source": "S2", "quote": "return paths"}]}]}
+        return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(reply)}}]})
+    await inv.audit_links("介绍项目", {"model":"deepseek-flash", "key":"fixture", "base":"https://test.invalid"},
+                          httpx.MockTransport(provider), None)
+    assert calls == [[1, 2]]
+    assert "按阶段保留决策。" in inv.answer() and "[S2]" in inv.answer() and "本轮没有确认" not in inv.answer()
+
+
+async def test_duplicate_or_invalid_fact_does_not_discard_later_valid_sibling():
+    inv = Investigation([{"path":"README.md","content":"first\nsecond"}], lambda s:{**s,"id":"S1"}, lambda *a,**kw:None)
+    inv.facts = ["第一项", "第二项"]
+    await inv.run("read_file", {"fact":1,"path":"README.md","start":1})
+    first = {"fact":1,"finding":"第一项", "evidence":[{"source":"S1","quote":"first"}]}
+    second = {"fact":2,"finding":"第二项", "evidence":[{"source":"S1","quote":"second"}]}
+    inv.review([first, first, {"fact":0}, second])
+    assert [r["finding"] for r in inv.findings] == ["第一项","第二项"]
+
+async def test_single_file_recovery_checks_only_missing_fact(monkeypatch):
+    inv = Investigation([{"path":"README.md", "content":"start"}], lambda s:{**s, "id":"S1"}, lambda *a,**kw: None)
+    inv.facts = ["已有结论", "未提交结论"]
+    await inv.run("read_file", {"fact": 1, "path":"README.md", "start":1})
+    with pytest.raises(ValueError, match="其余事实编号"):
+        inv.review([{"fact": 1, "finding":"保留这一项", "evidence":[{"source":"S1","quote":"start"}]}])
+    async def verify(messages, *args, **kwargs):
+        assert [f["fact"] for f in json.loads(messages[1]["content"])["facts"]] == [2]
+        return {"findings":[{"fact":2,"finding":"未记载部署状态", "evidence":[]}]}
+    monkeypatch.setattr("repopilot.investigation.request_json", verify)
+    await inv.audit_links("介绍项目", {}, None, None)
+    assert "保留这一项" in inv.answer() and "未记载部署状态" in inv.answer()

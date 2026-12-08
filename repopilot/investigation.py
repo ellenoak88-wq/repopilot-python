@@ -302,11 +302,12 @@ class Investigation:
         rejected = []
         for row in rows:
             if not isinstance(row, dict):
-                raise ValueError("结论无效")
+                rejected.append("结论无效")
+                continue
             i = row.get("fact")
             if type(i) != int or not 1 <= i <= len(self.facts) or i in seen:
-                raise ValueError("事实编号未知或重复")
-            seen.add(i)
+                rejected.append("事实编号未知或重复")
+                continue
             if self.checked.get(i, {}).get("catalog"):
                 continue
             catalog = self.infer_catalog(i)
@@ -320,6 +321,7 @@ class Investigation:
                 if not isinstance(evidence, list) or len(evidence) > 8:
                     raise ValueError("证据列表无效")
                 self.checked[i] = ReviewedFact(fact=i, finding=finding, evidence=[self.resolve_proof(p, i) for p in evidence])
+                seen.add(i)
             except ValueError as exc:
                 self.record("初审未完成", str(exc), fact=i, findingLength=len(value) if isinstance(value,str) else None)
                 rejected.append(str(exc))
@@ -368,7 +370,7 @@ class Investigation:
         for row in self.findings:
             ids = list(dict.fromkeys(p["source"] for p in row["evidence"]))
             self.record(
-                "核对事实" if ids else "证据不足",
+                "核对事实" if ids else ("等待独立核验" if self.opened and row["fact"] not in self.checked else "证据不足"),
                 row["finding"],
                 fact=row["fact"],
                 sourceIds=ids,
@@ -377,7 +379,7 @@ class Investigation:
         return self.findings
 
     async def audit_links(self, question, config, transport, on_usage):
-        """Verify cross-file findings in pairs; split a length-limited pair without repeating successful facts."""
+        """Audit cross-file findings and recover unsubmitted facts from previously opened excerpts."""
         if not self.findings:
             self.finish_review()
         for pos,row in enumerate(self.findings):
@@ -385,7 +387,11 @@ class Investigation:
                 self.findings[pos] = catalog
         candidates = [r for r in self.findings if r["evidence"]]
         paths = {p["path"] for row in candidates for p in row["evidence"]}
-        if len(paths) < 2 or all(r.get("catalog") for r in self.findings):
+        # At the tool limit, opened excerpts can exist even when every review row was rejected.
+        unresolved = {r["fact"] for r in self.findings if r["fact"] not in self.checked and not r["evidence"]}
+        facts = [{"fact": i, "question": fact} for i, fact in enumerate(self.facts, 1)
+                 if not self.findings[i-1].get("catalog") and (len(paths) >= 2 or i in unresolved)]
+        if not self.opened or not facts:
             return
         # Include competing implementations the searcher opened, even when it did not cite them.
         ordered = list(
@@ -405,7 +411,7 @@ class Investigation:
             "使用用户的语言，默认中文。核对命令、路径、操作顺序和成功标志；用新手能理解的文字保留有依据的术语解释、例子和步骤。只纠正错误的部分。中文正文引用用中文双引号，命令和路径用行内代码，quote 保留原始标点。"
             "输出 JSON {findings:[{fact:integer,finding:string,evidence:[{source:'S2',quote:'逐字原文'}]}]}，直接给出结论并引用能证明它的表达式。"
         )
-        facts = [{"fact": i, "question": fact} for i, fact in enumerate(self.facts, 1) if not self.findings[i-1].get("catalog")]
+        requested = {item["fact"] for item in facts}
         audited: dict[int, ReviewedFact] = {}
         failures = {}
         lengths = {}
@@ -465,14 +471,14 @@ class Investigation:
             await verify(facts[start:start + 2])
         for row in self.findings:
             i = row["fact"]
-            if row.get("catalog"):
+            if i not in requested:
                 continue
             replacement = audited.get(i)
             if replacement is None:
                 reason = failures.get(i) or "核验响应缺少该项"
                 replacement = ReviewedFact(fact=i, finding="已读片段未通过本轮独立核验。", evidence=[], audit_error=reason)
                 self.record("核验未完成", reason, fact=i, findingLength=lengths.get(i), sourceIds=sorted(shown))
-                if not row["evidence"] and reason == "核验响应缺少该项":
+                if i not in unresolved and not row["evidence"] and reason == "核验响应缺少该项":
                     replacement = row
             self.findings[i - 1] = replacement
             self.record(
