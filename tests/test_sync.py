@@ -1,3 +1,4 @@
+from conftest import running_client, run_chat
 import asyncio
 import hashlib
 
@@ -67,11 +68,12 @@ async def test_old_context_not_used_after_sync():
     async def agent(**kwargs):
         assert kwargs['history'] == []
         return dict(answer='new',sources=[],trace=[],mode='agent')
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=create_app(store=store,agent=agent)),base_url='http://127.0.0.1:3211') as client:
-        response=await client.post('/api/chat',json={'repo':META['id'],'question':'安装'})
+    async with running_client(transport=httpx.ASGITransport(app=create_app(store=store,agent=agent)),base_url='http://127.0.0.1:3211') as client:
+        response=await run_chat(client, {'repo':META['id'],'question':'安装'})
         assert response.status_code == 200
         assert response.json()['repoSha'] == 'new'
     store.close()
+
 
 
 @pytest.mark.parametrize('fails', [False, True])
@@ -97,5 +99,3 @@ async def test_sync_job_atomic_preserves_case_identity(fails):
     assert repo is not None and repo['sha'] == ('first' if fails else 'new')
     if fails: assert store.get(META['id']) == first
     store.close()
-
-

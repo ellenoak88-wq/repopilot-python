@@ -73,7 +73,7 @@ async def blind_run(store, body, agent, documents):
             return await documents.search(live, query, limit, path_filter)
         kwargs.update(document_search=doc_search,document_types=ready)
     async with asyncio.timeout(300):
-        result = await agent(repo=repo, files=files, chunks=[], question=body["question"],
-                             config=config, investigate=True, **kwargs)
+        result = await agent(repo=repo, files=files, question=body["question"],
+                             config=config,  **kwargs)
     return {"hits":locations(result),"release":app_release(),"model":config["model"],
             "documentTypes":list(kwargs.get("document_types", []))}

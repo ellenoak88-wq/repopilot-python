@@ -25,8 +25,8 @@ from .release import app_release
 
 current: ContextVar[Optional["Signals"]] = ContextVar("repopilot_telemetry", default=None)
 propagator = TraceContextTextMapPropagator()
-ROUTES = frozenset(("/api/repos", "/api/repo", "/api/import", "/api/repo/sync", "/api/chat",
-    "/api/chat/stream", "/api/chat/runs", "/api/checklist/generate", "/api/feedback", "/admin/api/feedback"))
+ROUTES = frozenset(("/api/repos", "/api/repo", "/api/import", "/api/repo/sync",
+    "/api/chat/runs", "/api/checklist/generate", "/api/feedback", "/admin/api/feedback"))
 
 
 class Signals:

@@ -1,3 +1,4 @@
+from conftest import investigation_calls, provider_reply
 import json
 
 import httpx
@@ -5,12 +6,10 @@ import pytest
 
 from repopilot.agent import ask_agent
 from repopilot.models import MODEL_OPTIONS, select_model
-from repopilot.retrieval import chunk_file
 from repopilot.stream import consume_provider_stream, read_sse
 
 REPO = {"id": "test/repo", "demo": True, "sha": "test"}
 FILES = [{"path": "README.md", "content": "# Install\nRun python -m app"}]
-CHUNKS = chunk_file(FILES[0]["path"], FILES[0]["content"])
 
 
 def test_model_validation():
@@ -26,7 +25,7 @@ async def test_missing_key_reports_configuration_error():
     def blocked(_):
         raise AssertionError("Network called")
     with pytest.raises(ValueError, match="API Key"):
-        await ask_agent(repo=REPO, files=FILES, chunks=CHUNKS, question="安装",
+        await ask_agent(repo=REPO, files=FILES, question="安装",
                         config={"key": ""}, transport=httpx.MockTransport(blocked))
 
 
@@ -61,16 +60,14 @@ async def test_responses_tool_round_preserves_reasoning_and_citations(model):
         assert request.url.path == "/v1/responses"
         assert body["reasoning"] == {"effort": "high"}
         assert body["input"][0]["role"] == ("developer" if model.startswith("gpt-6.2") else "system")
-        if len(requests) == 1:
-            return sse_response([{"type": "response.completed", "response": {"status": "completed", "output": [reasoning,
-                {"type": "function_call", "call_id": "c1", "name": "read_file", "arguments": json.dumps({"path": "README.md", "start": 1})}]}}])
-        assert reasoning in body["input"]
-        assert body["input"][-1]["type"] == "function_call_output"
-        return sse_response([{"type": "response.output_text.delta", "delta": "安装 [S1] [S999]"},
-            {"type": "response.completed", "response": {"status": "completed", "output": [{"type": "message", "content": [{"type": "output_text", "text": "安装 [S1] [S999]"}]}]}}])
-    result = await ask_agent(repo=REPO, files=FILES, chunks=CHUNKS, question="如何安装", config={"key": "fake", "base": "https://provider.test/v1", "model": model, "effort": "high"}, on_event=events.append, transport=httpx.MockTransport(handler))
-    assert len(requests) == 2
-    assert result["answer"] == "安装 [S1] [引用无效]"
+        name, args = investigation_calls("README.md", "# Install", "安装说明")[len(requests)-1]
+        if len(requests) > 1:
+            assert reasoning in body["input"] and body["input"][-1]["type"] == "function_call_output"
+        return sse_response([{"type": "response.completed", "response": {"status": "completed", "output": [reasoning,
+            {"type": "function_call", "call_id": name, "name": name, "arguments": json.dumps(args)}]}}])
+    result = await ask_agent(repo=REPO, files=FILES, question="如何安装", config={"key": "fake", "base": "https://provider.test/v1", "model": model, "effort": "high"}, on_event=events.append, transport=httpx.MockTransport(handler))
+    assert len(requests) == 3
+    assert "安装说明" in result["answer"] and result["evidenceSnapshot"]["citedIds"] == ["S1"]
     assert any(e["type"] == "delta" for e in events)
 
 
@@ -84,11 +81,12 @@ async def test_chat_completions_tool_argument_fragments():
 
 
 async def test_chat_completions_json_fallback():
+    calls = iter(investigation_calls("README.md", "# Install", "启动说明"))
     def handler(request):
         assert request.url.path == "/v1/chat/completions"
-        return httpx.Response(200, json={"choices": [{"message": {"content": "启动 [S1]"}, "finish_reason": "stop"}]})
-    result = await ask_agent(repo=REPO, files=FILES, chunks=CHUNKS, question="安装", config={"key": "fake", "base": "https://provider.test/v1", "model": "gpt-4.1-mini"}, transport=httpx.MockTransport(handler))
-    assert result["answer"] == "启动 [S1]"
+        return provider_reply(next(calls))
+    result = await ask_agent(repo=REPO, files=FILES, question="安装", config={"key": "fake", "base": "https://provider.test/v1", "model": "gpt-4.1-mini"}, transport=httpx.MockTransport(handler))
+    assert "启动说明" in result["answer"]
 
 
 
@@ -110,22 +108,17 @@ async def test_deepseek_flash_stream_replays_reasoning_for_tool_round(dedicated)
         assert body["max_tokens"] == 16000
         assert "max_completion_tokens" not in body
         requests.append(body)
-        if len(requests) == 1:
-            return sse_response([
-                {"choices": [{"delta": {"reasoning_content": "internal ", "tool_calls": None}}]},
-                {"choices": [{"delta": {"reasoning_content": "reasoning"}}]},
-                {"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "c1",
-                  "function": {"name": "list_files", "arguments": "{}"}}]},
-                  "finish_reason": "tool_calls"}]},
-            ])
-        assert body["messages"][-2]["reasoning_content"] == "internal reasoning"
-        assert body["messages"][-1]["tool_call_id"] == "c1"
-        return sse_response([{"choices": [{"delta": {"content": "安装 [S1]"}, "finish_reason": "stop"}]}])
+        name, args = investigation_calls("README.md", "# Install", "安装说明")[len(requests)-1]
+        if len(requests) > 1:
+            assert body["messages"][-2]["reasoning_content"] == "internal reasoning"
+        return sse_response([{"choices": [{"delta": {"reasoning_content": "internal reasoning", "tool_calls": [
+            {"index": 0, "id": name, "function": {"name": name, "arguments": json.dumps(args)}}]},
+            "finish_reason": "tool_calls"}]}])
 
-    result = await ask_agent(repo=REPO, files=FILES, chunks=CHUNKS, question="安装",
+    result = await ask_agent(repo=REPO, files=FILES, question="安装",
                              config=config, on_event=events.append, transport=httpx.MockTransport(handler))
-    assert len(requests) == 2
-    assert result["answer"] == "安装 [S1]"
+    assert len(requests) == 3
+    assert "安装说明" in result["answer"]
     assert result["evidenceSnapshot"]["citedIds"] == ["S1"]
     assert any(row["path"] == "README.md" for row in result["evidenceSnapshot"]["retrieved"])
     assert "internal reasoning" not in json.dumps([result, events])

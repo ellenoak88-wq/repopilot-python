@@ -9,7 +9,7 @@ import uuid
 import httpx
 import pytest
 
-from conftest import DEMO
+from conftest import DEMO, investigation_calls, provider_reply
 from repopilot import model_resilience as policy
 from repopilot.agent import ask_agent
 from repopilot.chat_runs import ChatRuns
@@ -151,7 +151,9 @@ async def test_chat_cancel_during_backoff_prevents_second_call(monkeypatch, tmp_
 
 async def test_retry_completes_original_chat_once(monkeypatch, tmp_path):
     monkeypatch.setenv("OPENAI_API_KEY", "fixture")
-    replies = [httpx.Response(503), httpx.Response(200, json={"choices": [{"message": {"content": "已恢复"}}]})]
+    file = DEMO["files"][0]
+    replies = [httpx.Response(503), *(provider_reply(c) for c in investigation_calls(
+        file["path"], file["content"].splitlines()[0], "已恢复"))]
     def provider(request):
         return replies.pop(0)
     async def agent(**kwargs):
@@ -165,7 +167,7 @@ async def test_retry_completes_original_chat_once(monkeypatch, tmp_path):
         async with app.router.lifespan_context(app), httpx.AsyncClient(
                 transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1:3211") as client:
             started = await client.post("/api/chat/runs", json={"repo": repo, "sessionId": sid, "runId": run_id,
-                "question": "如何启动？", "model": CONFIG["model"], "retrieval": "bm25"})
+                "question": "如何启动？", "model": CONFIG["model"]})
             assert started.status_code == 202
             params = {"repo": repo, "session": sid, "run": run_id}
             response = await asyncio.wait_for(client.get("/api/chat/run/events", params=params), timeout=8)
@@ -177,7 +179,7 @@ async def test_retry_completes_original_chat_once(monkeypatch, tmp_path):
             assert len(history) == 1 and "已恢复" in history[0]["answer"]
 
 
-async def test_partial_sse_rate_limit_preserves_draft_without_replay(clock):
+async def test_partial_investigation_stream_stays_private_without_replay(clock):
     calls, events = [], []
     def provider(request):
         calls.append(request)
@@ -185,8 +187,8 @@ async def test_partial_sse_rate_limit_preserves_draft_without_replay(clock):
             'data: {"choices":[{"delta":{"content":"partial"}}]}\n\n'
             'data: {"error":{"code":"rate_limit_exceeded"}}\n\n'))
     with pytest.raises(policy.InterruptedStream):
-        await ask_agent(repo={"id": "demo", "sha": "test"}, files=[], chunks=[], question="问题", config=CONFIG,
+        await ask_agent(repo={"id": "demo", "sha": "test"}, files=[], question="问题", config=CONFIG,
                         transport=httpx.MockTransport(provider), on_event=events.append)
     assert len(calls) == 1
-    assert [e["delta"] for e in events if e["type"] == "delta"] == ["partial"]
+    assert [e["delta"] for e in events if e["type"] == "delta"] == []
     assert not any(e["type"] == "retry-wait" for e in events)

@@ -38,9 +38,8 @@ async def test_blind_list_goes_through_plan_read_review_and_independent_verifier
     from repopilot.agent import ask_agent
     config={"model":"fixture","key":"fixture","base":"https://fixture.invalid","effort":"default"}
     repo={"id":"fixture/public-catalog","sha":"1234","demo":True}
-    result=await ask_agent(repo=repo,files=files,chunks=[],question=original,investigate=True,
+    result=await ask_agent(repo=repo,files=files,question=original,
                            config=config,transport=httpx.MockTransport(provider))
     measured=score_catalog({"技能":set(skills),"命令":set(commands)},result["answer"])
     assert [(s["found"],len(s["extra"]),len(s["duplicates"])) for s in measured.values()] == [(85,0,0),(16,0,0)]
     assert len(calls)==5
-

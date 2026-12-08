@@ -87,13 +87,13 @@ async def test_combined_report_is_atomic_and_holdout_is_aggregate_only(corpus, m
     repo, store, folder = corpus
     queries = []
     def status(self,*args): return {"state":"ready"}
-    async def retrieve(self,selected,chunks,question,limit,mode):
+    async def retrieve(self,selected,chunks,question,limit):
         assert limit == 50
         assert selected["id"] == repo["id"] and question in ("value dev","value test")
         assert [c["path"] for c in chunks] == ["a.py"]
         assert self.store.db.execute("SELECT COUNT(*) FROM chats").fetchone()[0] == 0
-        queries.append((question,mode))
-        return {"actual":mode,"items":chunks}
+        queries.append((question,"hybrid"))
+        return {"actual":"hybrid","items":chunks}
     with store.db:
         store.db.execute("INSERT INTO chats(repo,payload) VALUES (?,?)",(repo["id"],'{"answer":"PRIVATE FACT"}'))
     monkeypatch.setattr(HybridRetrieval,"status",status)
@@ -116,7 +116,7 @@ async def test_combined_report_is_atomic_and_holdout_is_aggregate_only(corpus, m
         if split=="test":
             assert all(word not in path.read_text("utf-8") for word in ("value test","PRIVATE FACT","a.py","ranks"))
         assert len(report["datasetSha256"])==64
-    assert queries == [(f"value {s}",m) for s in ("dev","test") for m in ("bm25","hybrid")]
+    assert queries == [(f"value {s}","hybrid") for s in ("dev","test")]
     args = SimpleNamespace(db=folder/"live.db", split="test", mode="compare", output=None)
     path = folder/"evaluations"/"loopforge-test-compare.json"
     previous=path.read_bytes()

@@ -1,3 +1,4 @@
+from conftest import running_client, run_chat
 import json
 
 import httpx
@@ -21,16 +22,17 @@ async def test_repeated_regeneration_uses_original_question_in_current_session()
         seen.append(kwargs["question"])
         return {"answer":"核对完毕", "sources":[], "trace":[]}
     app = create_app(store=store, agent=agent)
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1:3211") as client:
+    async with running_client(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1:3211") as client:
         for _ in range(2):
-            result = await client.post("/api/chat", json={"repo":rid, "sessionId":session, "question":"重新生成"})
+            result = await run_chat(client, {"repo":rid, "sessionId":session, "question":"重新生成"})
             result.raise_for_status()
             assert result.json()["question"] == "重新生成" and result.json()["effectiveQuestion"] == original
         assert seen == [original, original]
         other = store.create_session(rid, "新会话")["id"]
-        result = await client.post("/api/chat", json={"repo":rid, "sessionId":other, "question":"重新生成"})
+        result = await run_chat(client, {"repo":rid, "sessionId":other, "question":"重新生成"})
         assert result.status_code == 400
     store.close()
+
 
 
 async def test_long_session_retrieves_old_topic_and_excludes_other_session_and_old_index():
@@ -57,10 +59,10 @@ async def test_long_session_retrieves_old_topic_and_excludes_other_session_and_o
         config = {"base": "https://model.test", "key": "test", "model": "gpt-4.1-mini"}
         return await ask_agent(**{**kwargs, "config": config}, transport=httpx.MockTransport(provider))
 
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=create_app(store=store, agent=agent)),
+    async with running_client(transport=httpx.ASGITransport(app=create_app(store=store, agent=agent)),
                                  base_url="http://127.0.0.1:3211") as client:
-        response = await client.post("/api/chat", json={"repo": repo_id, "sessionId": session["id"],
-                                     "question": "ttlcache oldindexword otherthreadword", "retrieval": "bm25"})
+        response = await run_chat(client, {"repo": repo_id, "sessionId": session["id"],
+                                     "question": "ttlcache oldindexword otherthreadword"})
         assert response.status_code == 200
         answer = response.json()
         summary = answer["sessionSummary"]
@@ -73,6 +75,7 @@ async def test_long_session_retrieves_old_topic_and_excludes_other_session_and_o
         assert sum(message["role"] == "assistant" for message in requests[0]) == 4
 
     store.close()
+
 
 
 async def test_retired_notes_stay_out_of_chat_context_and_old_answers_remain_readable():
@@ -89,9 +92,9 @@ async def test_retired_notes_stay_out_of_chat_context_and_old_answers_remain_rea
         seen.append(kwargs)
         return {"answer": "current", "sources": [], "trace": [], "mode": "agent"}
 
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=create_app(store=store, agent=agent)),
+    async with running_client(transport=httpx.ASGITransport(app=create_app(store=store, agent=agent)),
                                  base_url="http://127.0.0.1:3211") as client:
-        result = await client.post("/api/chat", json={"repo": repo_id, "sessionId": session, "question": "next"})
+        result = await run_chat(client, {"repo": repo_id, "sessionId": session, "question": "next"})
         assert result.status_code == 200
         assert "memoriesUsed" not in result.json() and "memories" not in seen[0]
         assert [turn["question"] for turn in seen[0]["history"]] == ["ordinary"]

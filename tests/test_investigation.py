@@ -1,3 +1,4 @@
+from conftest import running_client, run_chat
 import json
 
 import httpx
@@ -86,7 +87,7 @@ async def test_chat_follows_a_name_from_the_opened_caller(monkeypatch):
         return httpx.Response(200, json={"choices": [{"message": message}]})
 
     async def agent(**kwargs):
-        assert kwargs["investigate"] and not kwargs["chunks"]
+        assert "chunks" not in kwargs
         kwargs["config"] = {"key": "fixture", "model": "gpt-4.1-mini", "base": "https://model.test"}
         return await ask_agent(**kwargs, transport=httpx.MockTransport(provider))
 
@@ -96,11 +97,10 @@ async def test_chat_follows_a_name_from_the_opened_caller(monkeypatch):
     monkeypatch.setattr(store, "chunks", unexpected_chunks)
     try:
         app = create_app(store=store, agent=agent)
-        async with httpx.AsyncClient(
+        async with running_client(
             transport=httpx.ASGITransport(app=app), base_url="http://localhost:3211"
         ) as client:
-            response = await client.post(
-                "/api/chat", json={"repo": repo["id"], "question": "启动的上限和实际部署值是多少？"}
+            response = await run_chat(client, {"repo": repo["id"], "question": "启动的上限和实际部署值是多少？"}
             )
         assert response.status_code == 200
         result = response.json()
@@ -118,6 +118,7 @@ async def test_chat_follows_a_name_from_the_opened_caller(monkeypatch):
         assert store.history(repo["id"])[-1]["evidenceSnapshot"] == snapshot
     finally:
         store.close()
+
 
 
 async def test_read_ranges_only_cover_delivered_lines_and_snapshot_paths():

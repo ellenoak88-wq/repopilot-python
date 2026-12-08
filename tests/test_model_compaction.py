@@ -1,3 +1,4 @@
+from conftest import running_client, run_chat
 from contextlib import closing
 import json
 
@@ -44,19 +45,20 @@ async def test_generated_checkpoint_reaches_followup(monkeypatch, tmp_path):
         repo = store.save_repository(DEMO["meta"], DEMO["files"])
         app = create_app(store=store, agent=agent, compaction_transport=httpx.MockTransport(provider))
         args = {"repo": repo["id"], "model": "gpt-6.2-astra"}
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1:3211") as client:
-            first = (await client.post("/api/chat", json=dict(args, question=qs[0]))).raise_for_status().json()
+        async with running_client(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1:3211") as client:
+            first = (await run_chat(client, dict(args, question=qs[0]))).raise_for_status().json()
             assert first["continuationStateMethod"] == "model" and first["continuationState"]["progress"] == progress[0]
-            stream = (await client.post("/api/chat/stream", json=dict(args, question=qs[1]))).raise_for_status()
+            stream = (await run_chat(client, stream=True, payload=dict(args, question=qs[1]))).raise_for_status()
             events = [json.loads(line[6:]) for line in stream.text.splitlines() if line.startswith("data: ")]
             latest = events[-1]["result"]
             assert events[-1]["type"] == "done" and latest["answer"] == "模型原回答 [S1]"
             assert handoffs[-1] == first["continuationState"] == packets[1]["previous"]
-            await client.post("/api/chat", json=dict(args, question=qs[2]))
+            await run_chat(client, dict(args, question=qs[2]))
         assert [p["citedFiles"] for p in packets] == [{"S1": "lib.py"}]*3
         assert all("repository payload" not in str(p) for p in packets)
         assert packets[-1]["previous"] is None and handoffs[-1] is None
         assert store.history(repo["id"], first["sessionId"])[1]["continuationState"] == latest["continuationState"]
+
 
 
 @pytest.mark.parametrize("failure", ["timeout", "bad-json", "invented-source", "oversize", "http", "incomplete"])

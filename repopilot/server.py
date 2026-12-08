@@ -4,7 +4,7 @@ import json
 import logging
 import os
 import uuid
-from contextlib import asynccontextmanager, suppress
+from contextlib import asynccontextmanager
 from pathlib import Path
 from collections.abc import AsyncGenerator, Callable
 
@@ -143,7 +143,7 @@ def _workspace_app(*, importer, agent, port, discovery_transport, embedder, wiki
     checklist_errors = {}
     jobs, tasks = {}, set()
     runs = ChatRuns(store)
-    answers = ChatAnswers(store, hybrid, documents, data_dir, agent, compaction_transport)
+    answers = ChatAnswers(store, documents, agent, compaction_transport)
     broker = os.getenv("CELERY_BROKER_URL", "").strip() if store.postgres else ""
     chat_available = asyncio.Event()
     local_chat_tasks = set()
@@ -195,8 +195,6 @@ def _workspace_app(*, importer, agent, port, discovery_transport, embedder, wiki
     if os.getenv("REPOPILOT_ENABLE_EVALUATION") == "1" and (ROOT / "eval/web_evaluation.py").is_file():
         from eval.web_evaluation import Evaluation
         evaluation = Evaluation(store)
-    live_sessions: dict[str, str] = {}
-    indexing_repos: set[str] = set()
     importing_repo: str | None = None
 
     @asynccontextmanager
@@ -232,7 +230,7 @@ def _workspace_app(*, importer, agent, port, discovery_transport, embedder, wiki
     app = FastAPI(title="RepoPilot Python", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
     app.add_middleware(SiteAccessMiddleware, port=port)
     app.state.store = store
-    app.state.chat_load = lambda: len(live_sessions) + runs.admitted_count()
+    app.state.chat_load = runs.admitted_count
 
     def trim_jobs():
         if len(jobs) >= 30:
@@ -241,11 +239,9 @@ def _workspace_app(*, importer, agent, port, discovery_transport, embedder, wiki
                 del jobs[finished]
 
     def idle(repo_id):
-        """Protect operations on a repository while its import or legacy index build is active."""
+        """Protect operations on a repository while its import or sync is active."""
         if isinstance(repo_id, str) and importing_repo == repo_id.casefold():
             raise ApiError(409, "此项目正在导入或同步，请稍后重试。其他项目仍可使用。")
-        if isinstance(repo_id, str) and repo_id.casefold() in indexing_repos:
-            raise ApiError(409, "请等待此项目索引完成。")
 
     async def body_json(request):
         if not request.headers.get("content-type", "").startswith("application/json"):
@@ -310,19 +306,6 @@ def _workspace_app(*, importer, agent, port, discovery_transport, embedder, wiki
         finally:
             importing_repo = None
 
-    async def vector_job(repo, job, force, scope):
-        try:
-            def legacy_allowed():
-                if documents.managed(repo["id"]):
-                    raise ValueError("项目已改用按类型授权的向量索引。")
-            result = await hybrid.build(repo, lambda message, progress: job.update(message=message, progress=progress),
-                                        force=force, scope=scope, before_publish=legacy_allowed)
-            job.update(state="done", progress=100, message="向量索引已就绪", index=result)
-        except Exception as e:
-            job.update(state="error", error=str(e) if isinstance(e, ValueError) else "向量索引建立失败，请检查模型下载网络、磁盘空间或服务端日志。")
-        finally:
-            indexing_repos.discard(repo["id"].casefold())
-
     def get_chat_run(repo_id, session_id, run_id):
         run = runs.row(run_id) if isinstance(run_id, str) else None
         if not run or (run["repo"], run["session_id"]) != (repo_id, session_id):
@@ -335,14 +318,14 @@ def _workspace_app(*, importer, agent, port, discovery_transport, embedder, wiki
         repo = get_repo(row["repo"])
         if action == "resume":
             idle(repo["id"])
-        result = runs.control(row["id"], action, version=repo["indexVersion"], foreground=len(live_sessions) + other_load())
+        result = runs.control(row["id"], action, version=repo["indexVersion"], foreground=other_load())
         if result["state"] == "queued":
             chat_available.set()
         await updates.publish("run:" + row["id"])
         return result
 
-    async def chat(request, body, streaming, *, detached=False):
-        """Start a durable run or stream a foreground answer with session-local exclusion."""
+    async def chat(body):
+        """Submit a durable investigation, reusing the run ID for idempotent retries."""
         repo = get_repo(body.get("repo"))
         session = store.default_session(repo["id"]) if "sessionId" not in body else (
             store.get_session(repo["id"], body["sessionId"]) if isinstance(body["sessionId"], str) else None)
@@ -351,105 +334,27 @@ def _workspace_app(*, importer, agent, port, discovery_transport, embedder, wiki
         question = body.get("question")
         if not isinstance(question, str) or not question.strip() or len(question) > 2000:
             raise ApiError(400, "请输入 1–2000 字的问题。")
-        run_id = body.get("runId") if detached else None
-        if detached:
-            try:
-                if not isinstance(run_id, str) or str(uuid.UUID(run_id)) != run_id:
-                    raise ValueError
-            except ValueError as error:
-                raise ApiError(400, "问答任务编号无效。") from error
+        run_id = body.get("runId")
+        try:
+            if not isinstance(run_id, str) or str(uuid.UUID(run_id)) != run_id:
+                raise ValueError
+        except ValueError as error:
+            raise ApiError(400, "问答任务编号无效。") from error
         if body.get("mode", "agent") != "agent":
             raise ApiError(400, "当前仅支持模型问答，请更新客户端后重试。")
-        retrieval_mode = body.get("retrieval", "investigate")
-        if retrieval_mode not in ("investigate", "weighted", "hybrid", "bm25"):
-            raise ApiError(400, "检索方式无效。")
-        managed = documents.managed(repo["id"])
-        if managed and retrieval_mode == "weighted":
-            raise ApiError(400, "加权全库检索仅供独立评测使用。")
+        if body.get("retrieval", "investigate") != "investigate":
+            raise ApiError(400, "当前仅支持项目调查问答。")
         idle(repo["id"])
-        if session["id"] in live_sessions or (not detached and runs.active(repo["id"], session["id"])):
-            raise ApiError(409, "此会话已有问答任务，请继续或停止该任务。")
-        if not detached:
-            runs.require_capacity(len(live_sessions) + other_load())
         config = select_model(body.get("model"), body.get("effort"))
-        new_turn = not detached or runs.row(run_id) is None
+        new_turn = runs.row(run_id) is None
         if new_turn:
             ChatRetry(config, answers.circuits).check_submission()
-        frozen = answers.freeze(repo, session["id"], question, retrieval_mode, config, auto_wiki)
-        if run_id is not None:
-            state = runs.start(run_id, repo["id"], session["id"], frozen, foreground=len(live_sessions) + other_load())
-            if new_turn and body.get("model"):
-                auto_wiki.request(repo, model=config["model"])
-            chat_available.set()
-            return JSONResponse(state, status_code=202)
-
-        if body.get("model"):
+        frozen = answers.freeze(repo, session["id"], question, config, auto_wiki)
+        state = runs.start(run_id, repo["id"], session["id"], frozen, foreground=other_load())
+        if new_turn and body.get("model"):
             auto_wiki.request(repo, model=config["model"])
-        live_sessions[session["id"]] = repo["id"].casefold()
-
-        def release():
-            live_sessions.pop(session["id"], None)
-
-        async def answer_turn(on_event=None):
-            return await answers.answer(frozen, on_event=on_event)
-
-        @telemetry.measured("chat.persist")
-        async def save(result):
-            saved = store.add_chat(repo["id"], answers.payload(frozen, result), session["id"])
-            await updates.publish(session["id"])
-            await maintain_wiki(frozen, saved)
-            return saved
-
-        if not streaming:
-            task = asyncio.create_task(answer_turn())
-            watcher = asyncio.create_task(disconnected(request.receive))
-            try:
-                done, _ = await asyncio.wait({task, watcher}, return_when=asyncio.FIRST_COMPLETED)
-                if watcher in done:
-                    return Response(status_code=499)
-                return JSONResponse(await save(await task))
-            finally:
-                task.cancel()
-                watcher.cancel()
-                await asyncio.gather(task, watcher, return_exceptions=True)
-                release()
-
-        async def events():
-            queue = asyncio.Queue(maxsize=8192)
-
-            def emit(event):
-                try:
-                    queue.put_nowait(event)
-                except asyncio.QueueFull as e:
-                    raise ValueError("客户端接收过慢，请重试。") from e
-
-            async def produce():
-                try:
-                    result = await answer_turn(emit)
-                    await queue.put({"type": "complete", "result": result})
-                except Exception as e:
-                    await queue.put({"type": "error", "error": str(e) if isinstance(e, ValueError) else "模型响应处理失败，请重试。"})
-
-            task = asyncio.create_task(produce())
-            try:
-                while True:
-                    try:
-                        event = await asyncio.wait_for(queue.get(), 15)
-                    except TimeoutError:
-                        yield ": ping\n\n"
-                        continue
-                    if event["type"] == "complete":
-                        await asyncio.sleep(0)  # Let pending disconnect cancellation run before committing.
-                        event = {"type": "done", "result": await save(event["result"])}
-                    yield "data: " + json.dumps(event, ensure_ascii=False) + "\n\n"
-                    if event["type"] in ("done", "error"):
-                        break
-            finally:
-                task.cancel()
-                with suppress(asyncio.CancelledError):
-                    await task
-
-        return CancellableStream(events(), release)
+        chat_available.set()
+        return JSONResponse(state, status_code=202)
 
     async def handle_get(request: Request, path: str):
         q = request.query_params
@@ -496,18 +401,6 @@ def _workspace_app(*, importer, agent, port, discovery_transport, embedder, wiki
             return sections.list()
         if path == "/api/repos":
             return add_upstream_status(store, sections.repositories())
-        if path == "/api/retrieval/status":
-            repo = get_repo(q.get("repo"))
-            scope = q.get("scope", "routed")
-            if scope not in ("routed", "full"):
-                raise ApiError(400, "不支持的向量索引范围。")
-            chunks = store.chunks(repo["id"])
-            status = hybrid.status(repo, chunks, scope=scope)
-            status["usingFullFallback"] = (scope == "routed" and status["state"] != "ready"
-                                           and bool(status["chunkCount"]) and hybrid.status(repo, chunks, scope="full")["state"] == "ready")
-            if evaluation:
-                status["evaluation"] = evaluation.status(repo)
-            return status
         if evaluation and path in ("/api/evaluation/status", "/api/evaluation/report"):
             repo = get_repo(q.get("repo"))
             if not evaluation.supports(repo):
@@ -668,21 +561,14 @@ def _workspace_app(*, importer, agent, port, discovery_transport, embedder, wiki
                 raise ApiError(400, "模型 ID 格式无效。")
             auto_wiki.request(get_repo(body.get("repo")), model=body["model"])
             return {"ok": True}
-        if path == "/api/wiki/draft":
-            return wiki.draft(get_repo(body.get("repo")), body.get("chatId"))
         if path == "/api/wiki/delete":
             return wiki.delete(get_repo(body.get("repo"))["id"], body.get("pageId"), body.get("revision"))
-        if path in ("/api/wiki/create", "/api/wiki/merge"):
-            idle(body.get("repo"))
-            merge = path.endswith("/merge")
-            saved = wiki.save(get_repo(body.get("repo")), body, merge=merge)
-            return JSONResponse(saved, status_code=200 if merge else 201)
         if path in ("/api/repos/pin", "/api/repos/delete"):
             idle(body.get("repo"))
             repo = get_repo(body.get("repo"))
             if path.endswith("/pin"):
                 return sections.pin_repository(repo, body.get("pinned"))
-            if repo["id"].casefold() in live_sessions.values() or runs.active(repo["id"]):
+            if runs.active(repo["id"]):
                 raise ApiError(409, "请先停止此项目的问答任务。")
             result = sections.delete_repository(repo, body.get("indexVersion"))
             documents.stop_tasks(repo["id"])
@@ -717,7 +603,7 @@ def _workspace_app(*, importer, agent, port, discovery_transport, embedder, wiki
         elif action == "rename":
             store.rename_session(repo["id"], sid, title.strip())
         else:
-            if sid in live_sessions or runs.active(repo["id"], sid):
+            if runs.active(repo["id"], sid):
                 raise ApiError(409, "请先停止此会话的问答任务。")
             store.delete_session(repo["id"], sid)
         return {"sessions": store.sessions(repo["id"])}
@@ -770,26 +656,6 @@ def _workspace_app(*, importer, agent, port, discovery_transport, embedder, wiki
                     return JSONResponse(job, status_code=202)
                 if path.startswith(("/api/wiki/", "/api/repos/", "/api/sections/")):
                     return update_project_data(path, body)
-                if path == "/api/retrieval/build":
-                    idle(body.get("repo"))
-                    repo = get_repo(body.get("repo"))
-                    if documents.managed(repo["id"]):
-                        raise ApiError(409, "请在项目的文档索引中管理文件类型。")
-                    scope = body.get("scope", "routed")
-                    if scope not in ("routed", "full"):
-                        raise ApiError(400, "不支持的向量索引范围。")
-                    if "force" in body and type(body["force"]) is not bool:
-                        raise ApiError(400, "重建参数必须为布尔值。")
-                    if repo["id"].casefold() in live_sessions.values() or runs.active(repo["id"]):
-                        raise ApiError(409, "请先停止此项目的问答任务。")
-                    trim_jobs()
-                    job = {"id": str(uuid.uuid4()), "state": "running", "progress": 0, "message": "准备建立向量索引"}
-                    jobs[job["id"]] = job
-                    indexing_repos.add(repo["id"].casefold())
-                    task = asyncio.create_task(vector_job(repo, job, body.get("force", False), scope))
-                    tasks.add(task)
-                    task.add_done_callback(tasks.discard)
-                    return JSONResponse(job, status_code=202)
                 if path in ("/api/checklist/generate", "/api/checklist/update"):
                     repo = get_repo(body.get("repo"))
                     if path.endswith("/generate"):
@@ -820,7 +686,7 @@ def _workspace_app(*, importer, agent, port, discovery_transport, embedder, wiki
                         value = parse_repo(current["id"])
                     else:
                         value = parse_repo(body.get("url"))
-                    if value.casefold() in indexing_repos or value.casefold() in live_sessions.values() or runs.active(value, ignore_case=True):
+                    if runs.active(value, ignore_case=True):
                         raise ApiError(409, "当前项目正在处理任务，请稍后同步。")
                     if "reuseExisting" in body and type(body["reuseExisting"]) is not bool:
                         raise ApiError(400, "复用参数必须为布尔值。")
@@ -838,8 +704,8 @@ def _workspace_app(*, importer, agent, port, discovery_transport, embedder, wiki
                     return JSONResponse(job, status_code=202)
                 if path == "/api/chat/run/action":
                     return await control_chat(body)
-                if path in ("/api/chat", "/api/chat/stream", "/api/chat/runs"):
-                    return await chat(request, body, path.endswith("/stream"), detached=path.endswith("/runs"))
+                if path == "/api/chat/runs":
+                    return await chat(body)
             raise ApiError(404, "接口不存在。")
         except ApiError as e:
             return JSONResponse({"error": e.message}, status_code=e.status)

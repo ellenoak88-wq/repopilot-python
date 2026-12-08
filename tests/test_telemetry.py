@@ -11,7 +11,7 @@ from repopilot import telemetry
 def streaming_app():
     app = FastAPI()
 
-    @app.post("/api/chat/stream")
+    @app.post("/api/chat/runs")
     async def stream():
         async def events():
             with telemetry.operation("agent.search_lines"):
@@ -43,7 +43,7 @@ async def test_stream_preserves_parent_metrics_and_privacy(monkeypatch):
     async with app.router.lifespan_context(app), httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://fixture"
     ) as client:
-        response = await client.post("/api/chat/stream?secret=private", content="private question",
+        response = await client.post("/api/chat/runs?secret=private", content="private question",
             headers={"traceparent": f"00-{tid}-{'2' * 16}-01", "baggage": "secret=private"})
         assert response.headers["x-trace-id"] == tid
         assert response.text.startswith(f"00-{tid}-")
@@ -56,7 +56,7 @@ async def test_stream_preserves_parent_metrics_and_privacy(monkeypatch):
         assert getattr(metrics["repopilot.answer.citations"][0], "sum") == 1
         assert getattr(metrics["repopilot.retrieval.results"][0], "sum") == 2
     done = {s.name: s for s in spans.get_finished_spans()}
-    root = done["POST /api/chat/stream"]
+    root = done["POST /api/chat/runs"]
     search = done["agent.search_lines"]
     failed = done["llm.round"]
     assert root.parent and root.parent.span_id == int("2" * 16, 16)
@@ -72,5 +72,5 @@ async def test_disabled_telemetry(monkeypatch):
     async with app.router.lifespan_context(app), httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://fixture"
     ) as client:
-        response = await client.post("/api/chat/stream")
+        response = await client.post("/api/chat/runs")
         assert response.text == "off" and "x-trace-id" not in response.headers

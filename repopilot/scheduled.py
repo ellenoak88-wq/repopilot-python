@@ -146,7 +146,7 @@ def run_chat(run_id):
         with closing(Store(initialize_schema=False)) as store:
             data_dir = str(store.data_dir)
             hybrid = HybridRetrieval(store, _worker_embedder(os.getenv("DATA_DIR", data_dir)), serena_dir=data_dir)
-            answers = ChatAnswers(store, hybrid, DocumentIndexes(hybrid), data_dir, ask_agent)
+            answers = ChatAnswers(store, DocumentIndexes(hybrid), ask_agent)
             updates = SessionUpdates(os.getenv("SESSION_REDIS_URL", "").strip())
             wiki = AutoWiki(store)
             traces = os.getenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT")

@@ -18,7 +18,7 @@ def test_release_replay_and_blind_scoring(tmp_path, monkeypatch):
     try:
         repo = store.save_repository(DEMO["meta"], DEMO["files"])
         async def agent(**kwargs):
-            assert kwargs["investigate"] and kwargs["question"] == "从哪里开始？"
+            assert kwargs["question"] == "从哪里开始？"
             return {"answer": "先看说明 [S1]", "trace": [], "sources": [
                 {"id": "S1", "path": "README.md", "start": 1, "end": 1, "text": "第一行"}]}
         monkeypatch.setattr("repopilot.chat_answers.compact_turn", compact)

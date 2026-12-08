@@ -1,3 +1,4 @@
+from conftest import running_client, run_chat
 import asyncio
 import json
 import uuid
@@ -23,7 +24,7 @@ def store():
 
 
 async def test_api_reader_sessions_and_stream(store, offline_agent):
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=create_app(store=store, agent=offline_agent, port=3211)), base_url=BASE) as c:
+    async with running_client(transport=httpx.ASGITransport(app=create_app(store=store, agent=offline_agent, port=3211)), base_url=BASE) as c:
         assert (await c.get("/api/health")).json() == {"status": "ok"}
         assert (await c.get("/api/status")).json()["backend"] == "python"
         assert (await c.get("/app.js")).headers["content-type"].startswith("text/javascript")
@@ -33,7 +34,7 @@ async def test_api_reader_sessions_and_stream(store, offline_agent):
         assert (await c.get("/api/file", params={"repo": REPO, "path": "../../.env"})).status_code == 404
         session = (await c.post("/api/sessions/create", json={"repo": REPO, "title": "测试会话"})).json()
         payload = {"repo": REPO, "sessionId": session["id"], "question": "安装启动"}
-        stream = await c.post("/api/chat/stream", json=payload)
+        stream = await run_chat(c, stream=True, payload=payload)
         events = [json.loads(s[6:]) for s in stream.text.split("\n\n") if s.startswith("data: ")]
         assert events[-1]["type"] == "done"
         answer = events[-1]["result"]
@@ -46,6 +47,19 @@ async def test_api_reader_sessions_and_stream(store, offline_agent):
         assert (await c.get("/api/repo", params={"id": REPO, "session": session["id"]})).status_code == 404
 
 
+
+async def test_retired_routes_and_chat_modes(store):
+    """Retired clients fail explicitly before queuing a model request."""
+    app = create_app(store=store, port=3211)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=BASE) as client:
+        body = {"repo": REPO, "question": "安装", "runId": str(uuid.uuid4())}
+        for route in ("/api/chat", "/api/chat/stream", "/api/retrieval/build"):
+            assert (await client.post(route, json=body)).status_code == 404
+        assert (await client.get("/api/retrieval/status", params={"repo": REPO})).status_code == 404
+        for mode in ("bm25", "hybrid", "weighted"):
+            assert (await client.post("/api/chat/runs", json={**body, "retrieval": mode})).status_code == 400
+
+
 async def test_validation_and_security(store):
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=create_app(store=store, port=3211)), base_url=BASE) as c:
         assert (await c.get("/api/repos", headers={"Host": "evil.test"})).status_code == 403
@@ -55,7 +69,7 @@ async def test_validation_and_security(store):
         assert (await c.post("/api/import", content="{", headers={"content-type": "application/json"})).status_code == 400
         assert (await c.post("/api/import", json={"x": "a" * 20001})).status_code == 413
         for field in [{"question": ""}, {"sessionId": []}, {"model": []}, {"effort": {}}, {"mode": "extractive"}]:
-            result = await c.post("/api/chat", json={"repo": REPO, "question": "test", **field})
+            result = await c.post("/api/chat/runs", json={"runId":str(uuid.uuid4()), "repo": REPO, "question": "test", **field})
             assert result.status_code in (400, 404), result.text
 
 
@@ -87,8 +101,7 @@ async def test_import_job_and_busy_lock(store):
         assert local.json()["plan"]["method"] == "evidence"
 
 
-@pytest.mark.parametrize("stream", [False, True])
-async def test_chat_in_other_repo_during_import(tmp_path, monkeypatch, stream):
+async def test_chat_in_other_repo_during_import(tmp_path, monkeypatch):
     from threading import Event
 
     store = Store(tmp_path / "projects.db")
@@ -116,17 +129,17 @@ async def test_chat_in_other_repo_during_import(tmp_path, monkeypatch, stream):
 
     app = create_app(store=store, importer=importer, agent=agent, embedder=FakeEmbedder())
     try:
-        async with app.router.lifespan_context(app), httpx.AsyncClient(
+        async with running_client(
                 transport=httpx.ASGITransport(app=app), base_url=BASE) as c:
             job = (await c.post("/api/repo/sync", json={"repo":target})).raise_for_status().json()
             assert await asyncio.to_thread(writing.wait, 2)
-            assert (await c.post("/api/chat", json={"repo":target,"question":"同步中"})).status_code == 409
+            assert (await c.post("/api/chat/runs", json={"runId":str(uuid.uuid4()),"repo":target,"question":"同步中"})).status_code == 409
             assert (await c.post("/api/repos/delete", json={"repo":target})).status_code == 409
             session = (await c.post("/api/sessions/create",json={"repo":REPO,"title":"后台导入期间"})).raise_for_status().json()
             page = (await c.get("/api/repo", params={"id":REPO,"session":session["id"]})).raise_for_status().json()
             assert page["session"]["id"] == session["id"]
             body = {"repo":REPO, "sessionId":session["id"], "question":"代码入口？"}
-            reply = asyncio.create_task(c.post("/api/chat/stream" if stream else "/api/chat", json=body))
+            reply = asyncio.create_task(run_chat(c, body))
             await asyncio.wait_for(answering.wait(), 2)
             finish_write.set()
             status = job
@@ -138,7 +151,7 @@ async def test_chat_in_other_repo_during_import(tmp_path, monkeypatch, stream):
             assert status["state"] == "done" and status["repo"]["sha"] == "new"
             assert status["firstImport"] is False
             # Completing the import must not release the chat's foreground guard.
-            assert (await c.post("/api/chat",json=body)).status_code == 409
+            assert (await c.post("/api/chat/runs",json={**body,"runId":str(uuid.uuid4())})).status_code == 409
             finish_answer.set()
             assert (await asyncio.wait_for(reply,2)).status_code == 200
             assert store.history(REPO,session["id"])[-1]["answer"] == "另一个项目的回答"
@@ -147,6 +160,7 @@ async def test_chat_in_other_repo_during_import(tmp_path, monkeypatch, stream):
         finish_write.set()
         finish_answer.set()
         store.close()
+
 
 
 @pytest.mark.parametrize("valid", [True, False])
@@ -198,57 +212,12 @@ async def test_stream_error_is_not_saved_and_releases_lock(store):
         kwargs["on_event"]({"type": "delta", "delta": "partial"})
         raise ValueError("upstream failed")
     app = create_app(store=store, agent=agent, port=3211)
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=BASE) as c:
-        response = await c.post("/api/chat/stream", json={"repo": REPO, "question": "test"})
+    async with running_client(transport=httpx.ASGITransport(app=app), base_url=BASE) as c:
+        response = await run_chat(c, stream=True, payload={"repo": REPO, "question": "test"})
         events = [json.loads(s[6:]) for s in response.text.split("\n\n") if s.startswith("data: ")]
-        assert events[-1] == {"type": "error", "error": "upstream failed"}
+        assert events[-1]["type"] == "error" and "upstream failed" in events[-1]["error"]
         assert store.history(REPO) == []
         assert (await c.post("/api/repos/pin", json={"repo": REPO, "pinned": True})).status_code == 200
-
-
-@pytest.mark.parametrize("streaming", [True, False])
-@pytest.mark.parametrize("stage", ["answer", "compaction"])
-async def test_disconnect_cancels_agent_keeps_old_answer_and_unlocks(store, streaming, stage, monkeypatch):
-    started, cancelled = asyncio.Event(), asyncio.Event()
-    sid = store.default_session(REPO)["id"]
-    store.add_chat(REPO, {"question": "启动", "answer": "原回答"}, sid)
-    async def block():
-        started.set()
-        try:
-            await asyncio.sleep(30)
-        except asyncio.CancelledError:
-            cancelled.set()
-            raise
-
-    async def agent(**kwargs):
-        if stage == "answer":
-            if kwargs.get("on_event"):
-                kwargs["on_event"]({"type": "delta", "delta": "未完成"})
-            await block()
-        return {"answer": "新的回答", "sources": [], "trace": []}
-
-    async def compressor_request(request):
-        await block()
-        return httpx.Response(503)
-
-    monkeypatch.setenv("OPENAI_API_KEY", "test")
-    app = create_app(store=store, agent=agent, port=3211, compaction_transport=httpx.MockTransport(compressor_request))
-    incoming = asyncio.Queue()
-    raw = json.dumps({"repo": REPO, "sessionId": sid, "question": "下一个问题"}).encode()
-    incoming.put_nowait({"type": "http.request", "body": raw, "more_body": False})
-    scope = {"type": "http", "asgi": {"version": "3.0", "spec_version": "2.4"}, "method": "POST", "scheme": "http",
-             "path": "/api/chat/stream" if streaming else "/api/chat", "raw_path": b"/api/chat", "query_string": b"", "root_path": "",
-             "headers": [(b"host", b"127.0.0.1:3211"), (b"content-type", b"application/json")], "server": ("127.0.0.1", 3211), "client": ("127.0.0.1", 50000), "http_version": "1.1"}
-    async def send(_):
-        pass
-    task = asyncio.create_task(app(scope, incoming.get, send))
-    await asyncio.wait_for(started.wait(), 2)
-    incoming.put_nowait({"type": "http.disconnect"})
-    await asyncio.wait_for(task, 2)
-    assert cancelled.is_set()
-    assert store.history(REPO, sid)[0]["answer"] == "原回答"
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=BASE) as c:
-        assert (await c.post("/api/sessions/create", json={"repo": REPO, "title": "解锁"})).status_code == 201
 
 
 async def test_background_chat_replays_after_disconnect_and_resumes_same_run(store):

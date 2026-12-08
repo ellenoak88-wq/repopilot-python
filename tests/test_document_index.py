@@ -1,3 +1,4 @@
+from conftest import running_client, run_chat
 import asyncio
 import json
 
@@ -64,7 +65,7 @@ async def test_import_chat_cancel_revoke_and_semantic_citation():
 
     app = create_app(store=store, importer=importer, agent=agent, embedder=embedder)
     params = {"repo": META["id"]}
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://localhost:3211") as c:
+    async with running_client(transport=httpx.ASGITransport(app=app), base_url="http://localhost:3211") as c:
         job = (await c.post("/api/import", json={"url": META["id"]})).json()
         await asyncio.wait_for(embedder.written.wait(), 2)
         assert (await c.get("/api/jobs/"+job["id"])).json()["state"] == "done"
@@ -78,7 +79,7 @@ async def test_import_chat_cancel_revoke_and_semantic_citation():
             assert r.status_code == 200, r.text
             return kinds(r.json())
         async def chat():
-            r = await c.post("/api/chat", json={**params,"question":"如何启动？"})
+            r = await run_chat(c, {**params,"question":"如何启动？"})
             assert r.status_code == 200, r.text
             return r.json()
         await chat()
@@ -107,6 +108,7 @@ async def test_import_chat_cancel_revoke_and_semantic_citation():
         await chat()
         assert selected[-1] is False and store.files(META["id"])
     store.close()
+
 
 
 async def test_cancel_persists_across_restart_and_clear_survives_sync(tmp_path):

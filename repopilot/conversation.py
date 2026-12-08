@@ -146,13 +146,6 @@ async def compact_turn(question, answer, sources, previous, config, transport=No
     return next_state(question, answer, sources, previous), "extractive"
 
 
-def followup_search_hint(state):
-    # A follow-up may refer to a callee first named in the previous answer.
-    identifiers = re.findall(r"`([A-Za-z_$][A-Za-z0-9_.$:]{1,47})(?:\(\))?`", state.get("progress", ""))
-    parts = [state[k] for k in ("topic", "focus", "file") if state.get(k)]
-    return " ".join(dict.fromkeys([*parts, *identifiers[:2]]))
-
-
 def resolve_regeneration(turns, question):
     """Resolve a standalone retry to the last substantive question in this session's snapshot."""
     retry = re.compile(r"(?:请)?(?:重新生成(?:上(?:一条|次)(?:回答|回复))?|重新回答|再生成一次|regenerate(?: the (?:last|previous) (?:answer|response))?)[。.!！]?", re.I)

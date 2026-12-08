@@ -101,8 +101,8 @@ async def run(action, repo, obj, files, spec, config, transport):
         if not files or obj.get("kind") != "turn":
             return {"verdict":"unknown","reason":"此对象没有可用于对话盲测的固定仓库和原问题。"}
         # No report, gold, original sources, feedback description or previous answer in the blind input.
-        result = await ask_agent(repo=repo, files=files, chunks=[], question=question,
-                                 config=config, transport=transport, investigate=True)
+        result = await ask_agent(repo=repo, files=files, question=question,
+                                 config=config, transport=transport)
         answer = result["answer"]
         report = check(repo, {**result,"question":question}, files, spec)
         if report.get("expected") or report["stage"] == "回答引用":

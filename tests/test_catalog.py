@@ -84,8 +84,8 @@ async def test_markdown_catalog_tool_loop():
         msg={"role":"assistant","tool_calls":[{"type":"function","id":f"call{len(calls)}",
              "function":{"name":name,"arguments":json.dumps(args)}}]}
         return httpx.Response(200,json={"choices":[{"message":msg}]})
-    result=await ask_agent(repo={"id":"demo/sample","sha":"fixture","demo":True},files=files,chunks=[],
-        question="列出支持的文件格式",investigate=True,config={"key":"fixture","model":"fixture","base":"https://fixture.invalid"},
+    result=await ask_agent(repo={"id":"demo/sample","sha":"fixture","demo":True},files=files,
+        question="列出支持的文件格式",config={"key":"fixture","model":"fixture","base":"https://fixture.invalid"},
         transport=httpx.MockTransport(model))
     assert not calls and result["evidenceSnapshot"]["citedIds"] == ["S1"]
     assert all(s in result["answer"] for s in ("TXT","SVG","[S1]"))
@@ -145,4 +145,3 @@ async def test_scoped_directory_tool_cites_declarations_only_in_requested_direct
     assert result["verifiedNames"] == 1 and result["sourceIds"] == ["S1"]
     inv.review([])
     assert "`/second`" in inv.answer() and "/first" not in inv.answer()
-

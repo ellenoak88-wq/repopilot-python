@@ -23,8 +23,8 @@ async def test_blind_run_survives_deletion_and_excludes_gold(monkeypatch):
             store.db.execute("DELETE FROM files")
             store.db.execute("DELETE FROM repositories")
         async def agent(**kwargs):
-            assert kwargs["question"] == question and kwargs["investigate"]
-            assert set(kwargs) == {"repo","files","chunks","question","config","investigate"}
+            assert kwargs["question"] == question
+            assert set(kwargs) == {"repo","files","question","config"}
             assert {f["path"] for f in kwargs["files"]} == {"main.py","policy.py"}
             return {"evidenceSnapshot":{"retrieved":[{"path":"policy.py","start":1,"end":1}]}}
         observed = await blind_run(store,case["input"],agent,None)

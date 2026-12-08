@@ -1,3 +1,4 @@
+from conftest import running_client, run_chat
 import asyncio
 import json
 
@@ -37,7 +38,7 @@ async def test_auto_wiki_lifecycle_across_sessions_and_sync(monkeypatch):
     app = create_app(store=store, wiki_author=author, agent=agent, importer=importer, embedder=FakeEmbedder(), port=3211,
                      compaction_transport=httpx.MockTransport(lambda _: httpx.Response(503)))
     params = {"repo":repo["id"]}
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1:3211") as c:
+    async with running_client(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1:3211") as c:
         async def ready():
             for _ in range(50):
                 state = (await c.get("/api/wiki/auto", params=params)).json()
@@ -61,7 +62,7 @@ async def test_auto_wiki_lifecycle_across_sessions_and_sync(monkeypatch):
         second = first
         for _ in range(2):
             sid = (await c.post("/api/sessions/create", json={**params, "title":"学习"})).json()["id"]
-            answer = await c.post("/api/chat", json={**params, "sessionId":sid, "question":"架构？"})
+            answer = await run_chat(c, {**params, "sessionId":sid, "question":"架构？"})
             assert answer.status_code == 200
             second = await ready()
         assert len(calls) == 2 and set(calls[1]) == {"implementation"}
@@ -82,11 +83,12 @@ async def test_auto_wiki_lifecycle_across_sessions_and_sync(monkeypatch):
         changed = await ready()
         assert {page["engine"] for page in changed["pages"].values()} == {"deepseek-flash"}
         assert models.count("deepseek-flash") == 1
-        (await c.post("/api/chat", json={**params, "question":"入口？", "model":"gpt-5.4-mini"})).raise_for_status()
+        (await run_chat(c, {**params, "question":"入口？", "model":"gpt-5.4-mini"})).raise_for_status()
         assert (await ready())["pages"]["overview"]["engine"] == "gpt-5.4-mini"
         await c.post("/api/repos/delete", json={**params, "indexVersion":updated["version"]})
         assert not store.db.execute("SELECT repo FROM wiki_editions").fetchone()
     store.close()
+
 
 
 async def test_retry_offline_and_retention():
@@ -181,4 +183,3 @@ async def test_wiki_provider_and_invalid_refs(model):
     page["facts"][0]["sources"] = ["S99"]
     with pytest.raises(ValueError):
         normalize_article(page, sources, {"overview"}, "overview")
-

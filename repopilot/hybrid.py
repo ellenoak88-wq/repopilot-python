@@ -264,34 +264,10 @@ class HybridRetrieval:
         scoped = [doc for doc in cached[2] if doc["path"] in source_paths]
         return scoped, {doc["path"] for doc in scoped}
 
-    async def retrieve(self, repo, chunks, query, limit=6, mode="hybrid", path_filter="", previous_question="", intent_query="", document_search=None) -> RetrievalResult:
-        if mode not in ("weighted", "hybrid", "bm25"):
-            raise ValueError("不支持的检索方式。")
+    async def retrieve(self, repo, chunks, query, limit=6, *, path_filter="", previous_question="", intent_query="", document_search=None) -> RetrievalResult:
+        """Rank explorer results using the query's document, config and source channels."""
         scoped = [c for c in chunks if path_filter.lower() in c["path"].lower()]
-        if mode == "bm25":
-            lookup = rewrite_query(query, previous_question).semantic if previous_question else query
-            items = [{**c, "channels": ["bm25"]} for c in search(scoped, lookup, limit)]
-            return RetrievalResult(items=items, requested=mode, actual=mode, warning="")
-
         rewrite = rewrite_query(query, previous_question)
-        if mode == "weighted":
-            # Same two 150-deep lists and 2:1 vector weighting as the initial Agentic baseline.
-            lexical = search(scoped, rewrite.lexical, 150)
-            dense, warning = [], ""
-            channels = ["bm25"]
-            if scoped and self.status(repo, chunks, scope="full")["state"] == "ready":
-                try:
-                    dense = await self._vector_candidates(repo, chunks, rewrite.semantic, 150, path_filter)
-                except Exception:
-                    warning = "向量检索暂不可用，本次使用 BM25。"
-                else:
-                    channels.append("vector")
-            elif scoped:
-                warning = "全库向量索引未就绪，加权模式本次仅使用 BM25。"
-            items = fuse(lexical, dense, limit, priority="vector", priority_weight=2)
-            return RetrievalResult(items=items, requested=mode, actual="weighted" if "vector" in channels else "bm25",
-                        activeChannels=channels, priority="vector", warning=warning,
-                        rewrite=dict(terms=list(rewrite.terms), contextual=rewrite.contextual))
         pool_size = max(30, limit * 3)
         kinds = {c["path"]: file_kind(c["path"]) for c in scoped}
         route = plan_route(rewrite.semantic, rewrite.terms)
@@ -347,7 +323,7 @@ class HybridRetrieval:
 
         candidates = fuse(lexical, semantic, pool_size, grep=exact, serena=symbols, priority=priority,
                           definitions_first=bool(names and symbols))
-        return RetrievalResult(items=candidates[:limit], requested=mode, actual=actual,
+        return RetrievalResult(items=candidates[:limit], requested="hybrid", actual=actual,
                     warning=warning, candidateCount=len(candidates), activeChannels=active,
                     priority=priority, rewrite=dict(terms=list(rewrite.terms), contextual=rewrite.contextual))
 

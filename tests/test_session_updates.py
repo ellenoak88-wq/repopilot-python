@@ -1,3 +1,4 @@
+from conftest import running_client, run_chat
 import asyncio
 import os
 
@@ -18,16 +19,16 @@ async def test_committed_changes_include_citations_and_page_new_messages(tmp_pat
         sid = store.default_session(repo)["id"]
         other = store.create_session(repo, "other")["id"]
         app = create_app(store=store, agent=offline_agent)
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://localhost:3211") as client:
+        async with running_client(transport=httpx.ASGITransport(app=app), base_url="http://localhost:3211") as client:
             uri = "/api/sessions/updates"
             params = dict(repo=repo, session=sid, revision=0, after=0)
             waiting = asyncio.create_task(client.get(uri, params=params))
             await asyncio.sleep(0.05)
-            payload = dict(repo=repo, sessionId=sid, question="安装启动", retrieval="bm25")
-            msg = (await client.post("/api/chat", json=payload)).json()
+            payload = dict(repo=repo, sessionId=sid, question="安装启动")
+            msg = (await run_chat(client, payload)).json()
             batch = (await asyncio.wait_for(waiting, 5)).json()
             assert batch["revision"] == 1 and batch["history"] == [msg] and msg["sources"]
-            await client.post("/api/chat/stream", json={**payload, "question":"另一个问题"})
+            await run_chat(client, stream=True, payload={**payload, "question":"另一个问题"})
             store.add_chat(repo, {"question": "private-other"}, other)
             for i in range(25):
                 store.add_chat(repo, {"question": str(i)}, sid)
@@ -43,6 +44,7 @@ async def test_committed_changes_include_citations_and_page_new_messages(tmp_pat
             assert (await client.get(uri, params={**params,"after":-1})).status_code == 400
     finally:
         store.close()
+
 
 
 async def test_redis_session_notification_wakes_other_instance():

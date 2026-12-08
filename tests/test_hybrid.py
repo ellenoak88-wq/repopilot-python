@@ -1,12 +1,9 @@
 import asyncio
 import json
 
-import httpx
 import pytest
 
-from repopilot.agent import ask_agent
 from repopilot.hybrid import HybridRetrieval, fuse, normalize
-from repopilot.server import create_app
 from repopilot.store import Store
 
 FILES = [{'path': 'README.md', 'content': 'Launch the web server using python app.py'},
@@ -63,7 +60,7 @@ def test_invalid_embeddings(vector):
         normalize(vector)
 
 
-async def test_semantic_recall_persistence_and_bm25_opt_out(state):
+async def test_semantic_recall_and_persistence(state):
     store, repo, embedder, service = state
     chunks = store.chunks(repo['id'])
     absent = await service.retrieve(repo, chunks, '怎样让服务可用')
@@ -75,9 +72,6 @@ async def test_semantic_recall_persistence_and_bm25_opt_out(state):
     assert result['items'][0]['text'] == FILES[0]['content']
     await service.build(repo)
     assert embedder.document_calls == 1
-    count = embedder.query_calls
-    bm25 = await service.retrieve(repo, chunks, 'subtotal', mode='bm25')
-    assert bm25['items'][0]['path'] == 'src/calc.py' and embedder.query_calls == count
     other = Store(store.db.execute('PRAGMA database_list').fetchone()[2])
     assert HybridRetrieval(other, FakeEmbedder()).status(repo)['state'] == 'ready'
     other.close()
@@ -172,44 +166,6 @@ async def test_changed_repository_during_build_is_rejected(state):
     assert service.status(store.get(repo['id']))['state'] == 'missing'
 
 
-async def test_hybrid_routes_job_search_and_chat_citations(state, offline_agent):
-    store, repo, embedder, _ = state
-    app = create_app(store=store, embedder=embedder, agent=offline_agent)
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),base_url='http://127.0.0.1:3211') as client:
-        assert (await client.get('/api/retrieval/status',params={'repo':repo['id']})).json()['state'] == 'missing'
-        job = (await client.post('/api/retrieval/build',json={'repo':repo['id']})).json()
-        await asyncio.sleep(0)
-        assert (await client.get('/api/jobs/'+job['id'])).json()['state'] == 'done'
-        response = await client.get('/api/search',params={'repo':repo['id'],'q':'怎样让服务可用','mode':'hybrid'})
-        result = response.json()
-        assert result['retrieval']['actual'] == 'hybrid' and result['results'][0]['preview'][0]['number'] == 1
-        assert result['retrieval']['candidateCount'] >= len(result['results'])
-        answer = (await client.post('/api/chat',json={'repo':repo['id'],'question':'怎样让服务可用','retrieval':'hybrid'})).json()
-        assert answer['sources'][0]['path'] == 'README.md' and 'RRF' in answer['trace'][0]['detail']
-        assert '融合后有' in answer['trace'][0]['detail']
-        for removed in ('locate', 'routed_precise'):
-            rejected = await client.post('/api/chat', json={'repo':repo['id'],'question':'x','retrieval':removed})
-            assert rejected.status_code == 400
-        for params in ({'q':''},{'q':'test','mode':'bad'},{'q':'test','limit':'0'}):
-            assert (await client.get('/api/search',params={'repo':repo['id'],**params})).status_code == 400
-        assert (await client.post('/api/chat',json={'repo':repo['id'],'question':'x','retrieval':[]})).status_code == 400
-        assert (await client.post('/api/retrieval/build',json={'repo':repo['id'],'force':'yes'})).status_code == 400
-
-
-async def test_agent_uses_same_retriever_in_initial_and_tool_search():
-    queries = []
-    async def retrieve(query, limit):
-        queries.append(query)
-        return dict(items=[dict(path='README.md',start=1,end=1,text='evidence')],actual='hybrid',warning='')
-    calls = []
-    def provider(request):
-        calls.append(request)
-        msg = {'tool_calls':[{'id':'t1','function':{'name':'search_code','arguments':json.dumps({'query':'followup'})}}]} if len(calls)==1 else {'content':'Answer [S1]'}
-        return httpx.Response(200,json={'choices':[{'message':msg}]})
-    result = await ask_agent(repo=META,files=FILES,chunks=[],question='first',retriever=retrieve,
-        config={'key':'test','base':'https://provider.test/v1','model':'gpt-4.1-mini'},transport=httpx.MockTransport(provider))
-    assert queries == ['first','followup'] and len(result['sources']) == 1
-
 async def test_preflight_limit_and_atomic_replacement(state):
     store, repo, embedder, service = state
     await service.build(repo)
@@ -244,21 +200,6 @@ async def test_legacy_json_index_query_and_upgrade(state):
     assert (await service.retrieve(repo,chunks,"怎样让服务可用"))["actual"] == "hybrid"
     assert (await service.build(repo,force=True,scope="full"))["vectorCount"] == 2
     assert "generation" in json.loads(store.db.execute("SELECT payload FROM vector_indexes").fetchone()[0])
-
-async def test_weighted_mode_uses_both_channels_across_file_types(state):
-    store, repo, _, service = state
-    chunks = store.chunks(repo["id"])
-    fallback = await service.retrieve(repo, chunks, "subtotal", mode="weighted")
-    assert fallback["warning"] and fallback["actual"] == "bm25"
-    await service.build(repo)
-    fallback = await service.retrieve(repo, chunks, "subtotal", mode="weighted")
-    assert fallback["actual"] == "bm25" and "全库" in fallback["warning"]
-    await service.build(repo, scope="full")
-    result = await service.retrieve(repo, chunks, "subtotal", mode="weighted")
-    by_path = {item["path"]: item["channels"] for item in result["items"]}
-    assert result["actual"] == "weighted"
-    assert by_path["README.md"] == ["vector"]
-    assert by_path["src/calc.py"] == ["bm25"]
 
 async def test_default_index_encodes_only_non_source_and_preserves_citation_coordinates(state, monkeypatch):
     store, _, embedder, service = state

@@ -55,7 +55,7 @@ async def test_blind_input_and_retry_budget(fixture,monkeypatch):
     calls=[]
     async def agent(**kwargs):
         calls.append(kwargs)
-        assert set(kwargs)=={"repo","files","chunks","question","config","transport","investigate"}
+        assert set(kwargs)=={"repo","files","question","config","transport"}
         assert kwargs["question"]=="默认上限？"
         return {"answer":"8","evidenceSnapshot":{"retrieved":[{"path":"src/config.py"}]}}
     monkeypatch.setattr(issue_playback,"ask_agent",agent)
@@ -101,4 +101,3 @@ def test_checklist_and_quote_measurements():
     assert check({},obj,files,{})["stage"]=="清单来源"
     assert check({},{"sources":[source],"answer":"\x60world\x60 [S1]"},files,{"sentence":"world"})["historical"]=="confirmed"
     assert check({},{"sources":[source],"answer":"\x60hello\x60 [S1]"},files,{"sentence":"hello"})["historical"]=="not_confirmed"
-

@@ -1,6 +1,6 @@
 # 请求追踪与运行指标
 
-打开 [Jaeger](http://localhost:16687)，在 Service 选择 `repopilot`，在 Operation 选择 `POST /api/chat/stream`，点击 **Find Traces**。点开一次提问，横轴显示各阶段的起止时间。展开 `chat.answer` 可以看到每轮模型请求、工具调用和上下文压缩。定位慢请求时，先看耗时最长的子节点；父节点耗时已包含子节点。流式请求的根节点持续到响应结束。
+打开 [Jaeger](http://localhost:16687)，在 Service 选择 `repopilot`，在 Operation 选择 `chat.answer`，点击 **Find Traces**。点开一次提问，横轴显示各阶段的起止时间。展开 `chat.answer` 可以看到每轮模型请求、工具调用和上下文压缩。定位慢请求时，先看耗时最长的子节点；父节点耗时已包含子节点。提交任务的 POST /api/chat/runs 单独记录入队耗时。
 
 | 想调查的问题 | 在 Jaeger 查看 |
 | --- | --- |
@@ -30,7 +30,7 @@
 
 | 指标 | PromQL |
 | --- | --- |
-| 流式问答 P95，单位秒 | `histogram_quantile(0.95, sum by (le) (rate(repopilot_operation_duration_seconds_bucket{operation="POST /api/chat/stream"}[15m])))` |
+| 回答生成 P95，单位秒 | `histogram_quantile(0.95, sum by (le) (rate(repopilot_operation_duration_seconds_bucket{operation="chat.answer"}[15m])))` |
 | 各阶段每秒完成次数 | `sum by (operation, outcome) (rate(repopilot_operations_total[5m]))` |
 | 问答执行错误占比 | `(sum(rate(repopilot_operations_total{operation="chat.answer",outcome="error"}[15m])) or vector(0)) / sum(rate(repopilot_operations_total{operation="chat.answer"}[15m]))` |
 | 各方向累计模型用量 | `sum by (direction) (repopilot_llm_tokens_total)` |
