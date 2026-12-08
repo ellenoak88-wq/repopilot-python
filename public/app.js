@@ -315,7 +315,10 @@ function applyChatUpdates(items) {
 async function openRepo(id, sessionId) {
   if (busy) return;
   const opening=++repoOpenVersion;
-  const result = await api(`/api/repo?id=${encodeURIComponent(id)}${sessionId ? `&session=${encodeURIComponent(sessionId)}` : ''}`);
+  const params = new URLSearchParams({id});
+  if (sessionId) params.set('session', sessionId);
+  if (validModelId.test(selectedModel())) params.set('model', selectedModel());
+  const result = await api('/api/repo?' + params);
   if(opening!==repoOpenVersion)return;
   if (result.evaluation && !retrieval) {
     const {createRetrieval} = await import('./retrieval.js');
@@ -694,7 +697,7 @@ function watchChat(run) {
 async function submitQuestion(question) {
   if (!active || busy || chatView || !question.trim()) return;
   if (!modelConfigured) { toast('请先配置模型 API Key，再发送问题。'); return; }
-  if (!/^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,127}$/.test(selectedModel())) { toast('请选择模型或输入有效的模型 ID。'); return; }
+  if (!validModelId.test(selectedModel())) { toast('请选择模型或输入有效的模型 ID。'); return; }
   ++repoOpenVersion;
   const repo = active.id;
   const sessionId = currentSession.id;
@@ -739,6 +742,7 @@ $('send-button').onclick = () => { if (chatView) controlRun('stop'); };
 
 $('chat-form').onsubmit = e => { e.preventDefault(); submitQuestion($('question').value); };
 $('question').onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); submitQuestion($('question').value); } };
+const validModelId = /^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,127}$/;
 function selectedModel() {
   return $('model-choice').value === '__custom__' ? $('custom-model').value.trim() : $('model-choice').value;
 }
@@ -776,7 +780,18 @@ function updateEfforts(reset = true) {
   $('model-status').textContent = modelConfigured ? '● 当前模型 · ' + name : '请配置模型 API Key';
   try { if (model) localStorage.setItem('repopilot-model', model); localStorage.setItem('repopilot-effort', $('effort-choice').value); } catch {}
 }
-$('model-choice').onchange = () => updateEfforts();
+let wikiModelWrite = Promise.resolve();
+/** Publish completed model selections in order, including changes made before the next chat. */
+function syncWikiModel() {
+  const repo = active?.id, model = selectedModel();
+  if (!repo || !validModelId.test(model)) return;
+  wikiModelWrite = wikiModelWrite.then(() => api('/api/wiki/model', {repo, model}))
+    .catch(error => { if (active?.id === repo) toast(error.message); });
+}
+$('model-choice').onchange = () => {
+  updateEfforts();
+  if ($('model-choice').value !== '__custom__') syncWikiModel();
+};
 $('model-list-toggle').onclick = () => setModelList($('model-choice').classList.contains('hidden'), true);
 function setModelList(open, focus = false) {
   const list = $('model-choice');
@@ -808,8 +823,9 @@ $('model-choice').onkeydown = event => {
   }
 };
 $('custom-model').oninput = () => updateEfforts();
+$('custom-model').onchange = syncWikiModel;
 $('custom-model').onkeydown = event => {
-  if (event.key === 'Enter' && !event.isComposing) event.preventDefault();
+  if (event.key === 'Enter' && !event.isComposing) { event.preventDefault(); event.target.blur(); }
 };
 let fetchingModels = false, loadedModels = false;
 /** Discover provider models on demand without blocking project navigation or chat. */

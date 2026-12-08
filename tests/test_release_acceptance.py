@@ -12,7 +12,7 @@ from test_hybrid import FakeEmbedder
 
 def test_release_replay_and_blind_scoring(tmp_path, monkeypatch):
     monkeypatch.setenv("OPENAI_API_KEY", "fixture")
-    monkeypatch.setattr("repopilot.server.AutoWiki.request", lambda *a: None)
+    monkeypatch.setattr("repopilot.server.AutoWiki.request", lambda *args, **kwargs: None)
     monkeypatch.setattr("repopilot.checklist.request_json", checklist_reply)
     store = Store(tmp_path / "test.db")
     try:

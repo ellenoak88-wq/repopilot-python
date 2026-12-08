@@ -35,7 +35,7 @@ from .sections import SectionConflict, SectionService
 from .document_index import DocumentIndexes
 from .explorer import search_files, validate_search
 from .github import import_github, import_limits, parse_repo
-from .models import MODEL_OPTIONS, discover_models, model_config, select_model
+from .models import MODEL_OPTIONS, discover_models, model_config, select_model, valid_model
 from .store import Store
 from .wiki import Wiki, WikiConflict
 from .auto_wiki import AutoWiki
@@ -270,8 +270,8 @@ def _workspace_app(*, importer, agent, port, discovery_transport, embedder, wiki
             raise ApiError(404, "请先导入或选择仓库。")
         return sections.annotate(repo)
 
-    async def import_job(value, job, checklist_model=None):
-        """Index a repository and use the importing client's model for its first checklist."""
+    async def import_job(value, job, model=None):
+        """Index a repository and use the importing client's model for its Wiki and first checklist."""
         nonlocal importing_repo
         try:
             existing = next((r for r in store.list() if r["id"].lower() == value.lower()), None)
@@ -283,13 +283,13 @@ def _workspace_app(*, importer, agent, port, discovery_transport, embedder, wiki
             job.update(message="正在保存项目快照", progress=70)
             with telemetry.operation("import.persist"):
                 repo = await store.save_import_repository(result["meta"], result["files"])
-            auto_wiki.request(repo)
+            auto_wiki.request(repo, model=model)
             warnings = []
             plan = checklists.view(repo)["plan"]
             choice = False
             if not plan:
                 try:
-                    config = select_model(checklist_model)
+                    config = select_model(model)
                     choice = not bool(config["key"])
                     if existing and existing.get("indexVersion") != repo["indexVersion"]:
                         if pending := checklist_jobs.pop(repo["id"], None):
@@ -372,14 +372,19 @@ def _workspace_app(*, importer, agent, port, discovery_transport, embedder, wiki
         if not detached:
             runs.require_capacity(len(live_sessions) + other_load())
         config = select_model(body.get("model"), body.get("effort"))
-        if not detached or runs.row(run_id) is None:
+        new_turn = not detached or runs.row(run_id) is None
+        if new_turn:
             ChatRetry(config, answers.circuits).check_submission()
         frozen = answers.freeze(repo, session["id"], question, retrieval_mode, config, auto_wiki)
         if run_id is not None:
             state = runs.start(run_id, repo["id"], session["id"], frozen, foreground=len(live_sessions) + other_load())
+            if new_turn and body.get("model"):
+                auto_wiki.request(repo, model=config["model"])
             chat_available.set()
             return JSONResponse(state, status_code=202)
 
+        if body.get("model"):
+            auto_wiki.request(repo, model=config["model"])
         live_sessions[session["id"]] = repo["id"].casefold()
 
         def release():
@@ -605,7 +610,9 @@ def _workspace_app(*, importer, agent, port, discovery_transport, embedder, wiki
             session = store.get_session(repo["id"], q["session"]) if "session" in q else store.default_session(repo["id"])
             if not session:
                 raise ApiError(404, "会话不存在或不属于当前仓库。")
-            auto_wiki.request(repo)
+            if "model" in q and not valid_model(q["model"]):
+                raise ApiError(400, "模型 ID 格式无效。")
+            auto_wiki.request(repo, model=q.get("model"))
             return {"repo": repo, "session": session, "sessions": store.sessions(repo["id"]),
                     "files": [{"path": f["path"], "lines": len(f["content"].split("\n"))} for f in store.files(repo["id"])],
                     **({"evaluation": evaluation.status(repo)} if evaluation else {}), "updateNote": session_note(store, repo, session["id"]),
@@ -656,6 +663,11 @@ def _workspace_app(*, importer, agent, port, discovery_transport, embedder, wiki
         raise ApiError(404, "接口不存在。")
 
     def update_project_data(path, body):
+        if path == "/api/wiki/model":
+            if not valid_model(body.get("model")):
+                raise ApiError(400, "模型 ID 格式无效。")
+            auto_wiki.request(get_repo(body.get("repo")), model=body["model"])
+            return {"ok": True}
         if path == "/api/wiki/draft":
             return wiki.draft(get_repo(body.get("repo")), body.get("chatId"))
         if path == "/api/wiki/delete":
@@ -797,6 +809,8 @@ def _workspace_app(*, importer, agent, port, discovery_transport, embedder, wiki
                 if path in ("/api/sessions/create", "/api/sessions/rename", "/api/sessions/delete", "/api/sessions/pin"):
                     return update_session(path, body)
                 if path in ("/api/import", "/api/repo/sync"):
+                    if body.get("model") is not None and not valid_model(body["model"]):
+                        raise ApiError(400, "模型 ID 格式无效。")
                     if importing_repo is not None:
                         raise ApiError(409, "已有项目正在导入或同步，请等待完成。")
                     if path.endswith("/sync"):

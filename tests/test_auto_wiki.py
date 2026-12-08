@@ -16,8 +16,10 @@ from repopilot.wiki_author import normalize_article, write_articles
 async def test_auto_wiki_lifecycle_across_sessions_and_sync(monkeypatch):
     monkeypatch.setenv("OPENAI_API_KEY", "test")
     calls = []
+    models = []
     async def author(packets, topics, config):
         calls.append(packets)
+        models.append(config["model"])
         return {k: {"title": topics[k], "facts": [{"text": "综合说明 " + s["path"], "sources": [s["id"]]} for s in sources],
                     "links": [{"to": "implementation", "reason": "入口负责派发请求", "sources": ["S1"]}] if k == "overview" else []}
                 for k, sources in packets.items()}
@@ -44,7 +46,7 @@ async def test_auto_wiki_lifecycle_across_sessions_and_sync(monkeypatch):
                 await asyncio.sleep(.005)
             raise AssertionError("Wiki did not finish")
 
-        await c.get("/api/repo", params={"id":repo["id"]})
+        await c.get("/api/repo", params={"id":repo["id"], "model":"gpt-5.4-mini"})
         first = await ready()
         catalog = (await c.get("/api/wiki/auto", params={**params, "summary":"1"})).json()
         assert catalog["saved"] == [] and set(catalog["pages"]) == set(first["pages"])
@@ -55,6 +57,7 @@ async def test_auto_wiki_lifecycle_across_sessions_and_sync(monkeypatch):
         assert first["pages"]["overview"]["related"][0]["key"] == "implementation"
         assert any(l["key"] == "overview" for l in first["pages"]["implementation"]["related"])
         assert len(calls) == 1
+        assert models == ["gpt-5.4-mini"]
         second = first
         for _ in range(2):
             sid = (await c.post("/api/sessions/create", json={**params, "title":"学习"})).json()["id"]
@@ -73,6 +76,14 @@ async def test_auto_wiki_lifecycle_across_sessions_and_sync(monkeypatch):
         updated = await ready()
         assert updated["version"] != first["version"]
         assert "src/big.py" not in json.dumps(updated["pages"])
+        assert set(models) == {"gpt-5.4-mini"}
+        assert (await c.post("/api/wiki/model", json={**params, "model":"bad id"})).status_code == 400
+        (await c.post("/api/wiki/model", json={**params, "model":"deepseek-flash"})).raise_for_status()
+        changed = await ready()
+        assert {page["engine"] for page in changed["pages"].values()} == {"deepseek-flash"}
+        assert models.count("deepseek-flash") == 1
+        (await c.post("/api/chat", json={**params, "question":"入口？", "model":"gpt-5.4-mini"})).raise_for_status()
+        assert (await ready())["pages"]["overview"]["engine"] == "gpt-5.4-mini"
         await c.post("/api/repos/delete", json={**params, "indexVersion":updated["version"]})
         assert not store.db.execute("SELECT repo FROM wiki_editions").fetchone()
     store.close()
@@ -85,7 +96,7 @@ async def test_retry_offline_and_retention():
     config = {"key":"", "model":"test"}
     async def author(*args):
         raise RuntimeError("unavailable")
-    wiki = AutoWiki(store, author, lambda:config)
+    wiki = AutoWiki(store, author, lambda model:config)
     async def finish(sources=()):
         wiki.request(meta, sources)
         await asyncio.gather(*wiki.workers.values())
@@ -103,6 +114,44 @@ async def test_retry_offline_and_retention():
     meta = store.save_repository({**DEMO["meta"],"sha":"next"}, files[:6])
     updated = await finish()
     assert "src/7.py" not in json.dumps(updated)
+    store.close()
+
+
+async def test_pending_wiki_switch_and_worker_restart(monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "gateway-test")
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "deepseek-test")
+    store = Store(":memory:")
+    repo = store.save_repository(DEMO["meta"], DEMO["files"])
+    store.db.execute("""CREATE TABLE wiki_editions (repo TEXT PRIMARY KEY, version TEXT, engine TEXT,
+        generation INTEGER, dirty INTEGER, pages TEXT, published_version TEXT, error TEXT, retry_at DOUBLE PRECISION)""")
+    store.db.execute("INSERT INTO wiki_editions VALUES (?,?,'',1,1,'{}','','',0)", (repo["id"], repo["indexVersion"]))
+    entered, release = asyncio.Event(), asyncio.Event()
+    calls = []
+
+    async def author(packets, topics, config):
+        calls.append((config["model"], config["key"]))
+        if len(calls) == 1:
+            entered.set()
+            await release.wait()
+        return {key: {"title": topics[key], "facts": [{"text": "项目说明", "sources": ["S1"]}], "links": []}
+                for key in packets}
+
+    wiki = AutoWiki(store, author)
+    wiki.request(repo, model="gpt-5.4-mini")
+    await asyncio.wait_for(entered.wait(), 2)
+    wiki.request(repo, model="deepseek-flash")
+    release.set()
+    await asyncio.gather(*wiki.workers.values())
+    assert calls == [("gpt-5.4-mini", "gateway-test"), ("deepseek-flash", "deepseek-test")]
+    assert {p["engine"] for p in wiki.view(repo)["pages"].values()} == {"deepseek-flash"}
+    resumed = AutoWiki(store, author)
+    resumed.request(repo)
+    assert not resumed.workers
+    repo = store.save_repository({**DEMO["meta"], "sha":"next"},
+                                 [*DEMO["files"], {"path":"docs/setup.md", "content":"新文档"}])
+    resumed.request(repo)
+    await asyncio.gather(*resumed.workers.values())
+    assert len(calls) == 3 and calls[-1] == ("deepseek-flash", "deepseek-test")
     store.close()
 
 

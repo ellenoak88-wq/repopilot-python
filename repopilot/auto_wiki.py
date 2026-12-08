@@ -46,9 +46,10 @@ def outline(key, sources):
     return {"title": TOPICS[key], "facts": facts, "links": []}
 
 
-def wiki_config():
+def wiki_config(model=None):
+    """Resolve the selected chat model and its provider for Wiki maintenance."""
     try:
-        return select_model()
+        return select_model(model)
     except ValueError:
         # A broken chat model preference must not prevent indexing or browsing repositories.
         return {"model": "", "key": ""}
@@ -62,22 +63,36 @@ class AutoWiki:
         self.store.db.executescript(f"""
             CREATE TABLE IF NOT EXISTS wiki_editions (
                 repo TEXT PRIMARY KEY, version TEXT, engine TEXT, generation INTEGER, dirty INTEGER,
-                pages TEXT, published_version TEXT, error TEXT, retry_at DOUBLE PRECISION
+                pages TEXT, published_version TEXT, error TEXT, retry_at DOUBLE PRECISION,
+                selected_model TEXT NOT NULL DEFAULT ''
             );
             CREATE TABLE IF NOT EXISTS wiki_focus (
                 repo TEXT, path TEXT, start INTEGER{store.order_column}, PRIMARY KEY(repo,path,start)
             );
         """)
 
-    def request(self, repo, sources=()):
+        if store.postgres:
+            exists = store.db.execute("""SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema()
+                AND table_name='wiki_editions' AND column_name='selected_model'""").fetchone()
+            if not exists:
+                store.db.execute("ALTER TABLE wiki_editions ADD COLUMN IF NOT EXISTS selected_model TEXT NOT NULL DEFAULT ''")
+        elif "selected_model" not in [r[1] for r in store.db.execute("PRAGMA table_info(wiki_editions)")]:
+            store.db.execute("ALTER TABLE wiki_editions ADD COLUMN selected_model TEXT NOT NULL DEFAULT ''")
+
+    def request(self, repo, sources=(), *, model=None):
+        """Schedule a project Wiki revision. Background callers inherit the last explicit chat model."""
         db = self.store.db
         rid, version = repo["id"], repo["indexVersion"]
-        config = self.config()
-        engine = config["model"] if config.get("key") else ""
         with db:
-            row = self.store._one("SELECT version,engine,dirty,retry_at FROM wiki_editions WHERE repo=?", (rid,))
-            if row is None:
-                db.execute("INSERT INTO wiki_editions VALUES (?,?,?,0,1,'{}','','',0)", (rid, version, engine))
+            created = db.execute("""INSERT INTO wiki_editions
+                (repo,version,engine,generation,dirty,pages,published_version,error,retry_at)
+                VALUES (?,?,'',0,1,'{}','','',0) ON CONFLICT DO NOTHING""", (rid, version)).rowcount
+            lock = " FOR UPDATE" if self.store.postgres else ""
+            row = self.store._one("SELECT version,engine,dirty,retry_at,selected_model FROM wiki_editions WHERE repo=?" + lock, (rid,))
+            selected = model or row["selected_model"]
+            config = self.config(selected or None)
+            engine = config["model"] if config.get("key") else ""
+            if created:
                 # Upgrade existing projects using only source locations from recent saved turns.
                 old = db.execute(f"""SELECT {self.store.field('payload','sources')} FROM chats
                                     WHERE repo=? ORDER BY id DESC LIMIT 30""", (rid,))
@@ -93,11 +108,13 @@ class AutoWiki:
                 end = min(end, start + 99) if type(end) is int and end >= start else start
                 points.extend((rid, source["path"], line) for line in reversed(range(start, end + 1, 28)))
             inserted = db.executemany("INSERT INTO wiki_focus(repo,path,start) VALUES (?,?,?) ON CONFLICT DO NOTHING", points).rowcount if points else 0
-            changed = inserted > 0 or not row or (version, engine) != (row["version"], row["engine"])
+            changed = inserted > 0 or created or (version, engine) != (row["version"], row["engine"])
+            if selected != row["selected_model"]:
+                db.execute("UPDATE wiki_editions SET selected_model=? WHERE repo=?", (selected, rid))
             if changed:
                 db.execute("UPDATE wiki_editions SET dirty=1,generation=generation+1,version=?,engine=?,retry_at=0 WHERE repo=?",
                            (version, engine, rid))
-            elif row is not None and (not row["dirty"] or row["retry_at"] > time.time()):
+            elif not row["dirty"] or row["retry_at"] > time.time():
                 return
         if rid not in self.workers:
             self.workers[rid] = asyncio.create_task(self._worker(rid))
@@ -240,7 +257,8 @@ class AutoWiki:
                     repo = self.store.get(rid)
                     if not row or not repo or not row["dirty"]:
                         return
-                    pages, error = await self.build(repo, json.loads(row["pages"]), self.config())
+                    config = self.config(row["selected_model"] or None)
+                    pages, error = await self.build(repo, json.loads(row["pages"]), config)
                     with self.store.db:
                         updated = self.store.db.execute("""UPDATE wiki_editions SET pages=?,published_version=?,dirty=?,
                             error=?,retry_at=? WHERE repo=? AND generation=?""",
