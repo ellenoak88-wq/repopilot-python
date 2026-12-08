@@ -79,14 +79,16 @@ async def test_model_checklist_repairs_one_invalid_reply(state, bad_reply):
 
     config = {"model": "deepseek-flash", "base": "https://model.test", "key": "fixture"}
     result = await service.generate_model(repo, None, 0, config, transport=httpx.MockTransport(provider))
-    assert calls == [[f"T{i+1}" for i in range(len(calls[0]))]] * 2
+    assert calls[:2] == [["T1", "T2", "T3"]] * 2
+    assert all(len(group) <= 3 for group in calls)
+    assert [key for group in calls[1:] for key in group] == [f"T{i}" for i in range(1, len(result["plan"]["tasks"]) + 1)]
     original, _ = build_tasks(DEMO["files"])
     assert [task["id"] for task in result["plan"]["tasks"]] == [task["id"] for task in original]
     assert all(task["description"] == "按引用位置检查实现。" for task in result["plan"]["tasks"])
 
 
 @pytest.mark.parametrize(("reason", "message", "calls"), [
-    ("length", "长度上限", 1), ("content_filter", "过滤", 1), ("stop", "自动重试后.*introduction", 2),
+    ("length", "T1.*长度上限", 2), ("content_filter", "过滤", 1), ("stop", "自动重试后.*introduction", 2),
 ])
 async def test_model_checklist_failure_preserves_previous_plan(state, reason, message, calls):
     _, repo, service = state
@@ -190,3 +192,88 @@ def test_setup_evidence_includes_late_verification_within_same_section():
     source = next(t["source"] for t in tasks if t["stage"] == "setup")
     assert source["text"].endswith("检查输出 READY")
     assert source["end"] == lines.index("检查输出 READY") + 1
+
+def test_first_use_and_cli_references_beat_filename_guess():
+    files = {"README.md": "# TinyNotes\n## Installation\npython -m pip install -e .\n## First note\ntinynotes add hello\n## Expected output\nSaved\n## Tests\npytest",
+             "pyproject.toml": '[project.scripts]\ntinynotes = "tinynotes.cli:run"',
+             "src/tinynotes/cli.py": "# implementation\ndef run():\n    pass", "scripts/server.py": "pass"}
+    tasks, _ = build_tasks([{"path": p, "content": c} for p, c in files.items()])
+    refs = next(t for t in tasks if t["stage"] == "setup")["sources"]
+    step = next(t["description"] for t in tasks if t["stage"] == "setup")
+    assert "`tinynotes add hello`" in step and "`Saved`" in step
+    assert [s["start"] for s in refs] == [2, 4, 6]
+    assert [s["text"].splitlines()[-1] for s in refs] == ["python -m pip install -e .", "tinynotes add hello", "Saved"]
+    code = [t for t in tasks if t["stage"] == "code"]
+    assert len(code) == 1
+    assert [(s["path"], s["start"]) for s in code[0]["sources"]] == [("pyproject.toml", 2), ("src/tinynotes/cli.py", 2)]
+
+
+@pytest.mark.parametrize("manifest", ['{"bin":{"tool":"./bin/launch.js"}}', '{"scripts":{"start":"node bin/launch.js"}}'])
+def test_node_entry_beats_server_filename(manifest):
+    tasks, _ = build_tasks([{"path":"package.json", "content":manifest},
+                            {"path":"bin/launch.js", "content":"start()"}, {"path":"server.js", "content":"other()"}])
+    assert [t["source"]["path"] for t in tasks if t["stage"] == "code"] == ["bin/launch.js"]
+
+
+def test_documented_launch_when_declared_symbol_is_missing():
+    files = {"pyproject.toml": '[project.scripts]\ncli = "core:missing"', "core.py":"def unrelated(): pass",
+             "README.md": "# Example\n## Getting started\nRun `python serve.py` to start.",
+             "serve.py":"print('hello')", "scripts/server.py":"pass"}
+    tasks, _ = build_tasks([{"path": p, "content": c} for p, c in files.items()])
+    assert [t["source"]["path"] for t in tasks if t["stage"] == "code"] == ["serve.py"]
+
+
+async def test_later_truncated_batch_splits_without_replaying_first_batch(state, monkeypatch):
+    from repopilot.stream import ModelOutputLimit
+    _, repo, service = state
+    calls = []
+
+    async def model(messages, config, *, max_tokens):
+        packet = json.loads(messages[1]["content"])
+        ids = [t["id"] for t in packet["tasks"]]
+        calls.append((ids, packet["includeIntroduction"]))
+        assert max_tokens == 6000
+        if ids[0] == "T4" and len(ids) > 1:
+            raise ModelOutputLimit("模型输出达到长度上限。")
+        result = {"descriptions": {key: {"summary":"阅读源码。", "detail":"按引用定位。"} for key in ids}}
+        if packet["includeIntroduction"]:
+            result["introduction"] = "从仓库说明开始。"
+        return result
+
+    monkeypatch.setattr("repopilot.checklist.request_json", model)
+    plan = (await service.generate_model(repo, None, 0, {"model":"fixture"}))["plan"]
+    assert calls[0] == (["T1", "T2", "T3"], True)
+    assert all(not flag and "T1" not in ids for ids, flag in calls[1:])
+    assert calls[1][0][:2] == ["T4", "T5"] and calls[2][0] == ["T4"]
+    assert len(plan["tasks"]) == len(build_tasks(DEMO["files"])[0])
+
+
+@pytest.mark.parametrize("bad", ["输入 `npm run launch`。", "成功时显示 `READY`。", "打开 `private/entry.py`。", "运行 npm start。"])
+def test_task_cannot_borrow_another_tasks_facts(bad):
+    from repopilot.checklist import ChecklistFormatError, _checklist_copy
+    tasks = [{"id": "T1", "sources": [{"id":"T1.S1", "path":"README.md", "text":"tinynotes add hello\n成功时显示 Saved"}]},
+             {"id": "T2", "sources": [{"id":"T2.S1", "path":"private/entry.py", "text":"npm run launch\nREADY"}]}]
+    result = {"descriptions":{"T1":{"summary":"试用项目。", "detail":bad}, "T2":{"summary":"看源码。", "detail":"定位文件。"}}}
+    with pytest.raises(ChecklistFormatError, match="T1"):
+        _checklist_copy(result, tasks, False)
+    result["descriptions"]["T1"]["detail"] = "输入 `tinynotes add hello`。成功时显示 `Saved`。"
+    result["descriptions"]["T1"]["facts"] = [{"kind": k, "value": v, "source":"T1.S1", "quote": v if k == "command" else "成功时显示 Saved"}
+                                          for k, v in (("command", "tinynotes add hello"), ("success", "Saved"))]
+    assert _checklist_copy(result, tasks, False)[1][0][1] == result["descriptions"]["T1"]["detail"]
+
+def test_source_bound_facts_and_snapshot_paths_leave_an_item_gap():
+    from repopilot.checklist import _checklist_copy, ChecklistEvidenceError
+    refs = [{"id":"T1.S1", "path":"README.md", "text":"open old.py\npython app.py"},
+            {"id":"T1.S2", "path":"app.py", "text":"print('READY')"}]
+    task = {"id":"T1", "title":"开始使用", "sources":refs}
+    item = {"summary":"了解如何运行。", "detail":"打开 `old.py`。",
+            "facts":[{"kind":"path", "value":"old.py", "quote":"open old.py", "source":"T1.S1"}]}
+    result = {"descriptions":{"T1":item}}
+    with pytest.raises(ChecklistEvidenceError):
+        _checklist_copy(result, [task], False, {"app.py", "README.md"})
+    assert "待确认" in _checklist_copy(result, [task], False, {"app.py"}, keep_gaps=True)[1][0][1]
+    item.update(detail="预期输出为 `READY`。", facts=[{"kind":"success", "value":"READY", "quote":"print('READY')", "source":"T1.S1"}])
+    with pytest.raises(ChecklistEvidenceError):
+        _checklist_copy(result, [task], False)
+    item["facts"][0]["source"] = "T1.S2"
+    assert _checklist_copy(result, [task], False)[1][0][1] == item["detail"]

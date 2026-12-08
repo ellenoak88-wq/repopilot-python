@@ -12,10 +12,14 @@ class IncompleteModelOutput(ValueError):
     """The provider explicitly stopped generation before delivering a complete result."""
 
 
+class ModelOutputLimit(IncompleteModelOutput):
+    """The provider explicitly exhausted the output budget."""
+
+
 def check_finish_reason(reason):
     """Reject truncated or filtered completions before consumers parse partial output."""
-    if reason == "length":
-        raise IncompleteModelOutput("模型输出达到长度上限。")
+    if reason in ("length", "max_output_tokens"):
+        raise ModelOutputLimit("模型输出达到长度上限。")
     if reason == "content_filter":
         raise IncompleteModelOutput("模型服务过滤了本次输出。")
 
@@ -58,6 +62,7 @@ async def consume_provider_stream(response, responses_api, on_delta, *, capture_
             if data.get("type") in ("response.output_text.delta", "response.refusal.delta"):
                 on_delta(data.get("delta", ""))
             if data.get("type") == "response.incomplete":
+                check_finish_reason(((data.get("response") or {}).get("incomplete_details") or {}).get("reason"))
                 raise IncompleteModelOutput("模型输出未完成，请降低思考强度或缩小问题。")
             if data.get("type") == "response.completed":
                 final_response, completed = data.get("response"), True

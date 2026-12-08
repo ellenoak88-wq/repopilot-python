@@ -55,6 +55,7 @@ def score_catalog(gold, text):
 
 
 def check(repo, obj, files, spec):
+    """Compare captured evidence, including each checklist excerpt, with its repository snapshot."""
     question = obj.get("question", "")
     trace = obj.get("trace", [])
     sources = obj.get("sources", [])
@@ -85,19 +86,19 @@ def check(repo, obj, files, spec):
             report["evidence"].append("原清单对应的仓库版本不可用。")
             return report
         for task in obj.get("tasks", []):
-            src = task.get("source") or {}
-            lines = docs.get(src.get("path"), "").splitlines()
-            if src.get("text") and isinstance(src.get("start"), int) and isinstance(src.get("end"), int):
-                actual = "\n".join(lines[src["start"]-1:src["end"]])
-                expected = actual[:2400] if src.get("truncated") else actual
-                if src["text"].strip() != expected.strip():
-                    report.update(historical="confirmed", stage="清单来源")
-                    report["evidence"].append(f"{task['title']} · {src.get('path')} L{src['start']}–{src['end']} 的原文与清单摘录不同。")
+            for src in task.get("sources") or [task.get("source") or {}]:
+                lines = docs.get(src.get("path"), "").splitlines()
+                if src.get("text") and isinstance(src.get("start"), int) and isinstance(src.get("end"), int):
+                    actual = "\n".join(lines[src["start"]-1:src["end"]])
+                    expected = actual[:len(src["text"])] if src.get("truncated") else actual
+                    if src["text"].strip() != expected.strip():
+                        report.update(historical="confirmed", stage="清单来源")
+                        report["evidence"].append(f"{task['title']} · {src.get('path')} L{src['start']}–{src['end']} 的原文与清单摘录不同。")
         if not report["evidence"]:
             report["evidence"].append("已核对清单引用的原文。判断语义错误或遗漏还需要具体预期。")
         if target.get("unique") and any(word in clue for word in ("遗漏","漏掉","未提及","缺少","缺失")):
             path = target["candidates"][0]
-            hit = any(t.get("source",{}).get("path") == path or path in t.get("description","") for t in obj.get("tasks",[]))
+            hit = any(any(s.get("path") == path for s in (t.get("sources") or [t.get("source", {})])) or path in t.get("description","") for t in obj.get("tasks",[]))
             report.update(historical="not_confirmed" if hit else "confirmed",stage="清单文件覆盖",expected=path,
                           evidence=[f"用户指出应覆盖 {path}，固定版本存在该文件，选定清单中{'已' if hit else '未'}出现。"])
         return report

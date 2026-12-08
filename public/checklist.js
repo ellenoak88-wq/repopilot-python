@@ -2,6 +2,7 @@ import { renderAnswer, renderExcerpt } from './render.js';
 
 const escapeMarkdown = value => String(value).replace(/[\\`*_[\]<>]/g, '\\$&').replace(/[\r\n]+/g, ' ');
 
+/** Export all cited excerpts, including the primary excerpt on previously saved checklists. */
 export function checklistMarkdown(data) {
   const plan = data.plan;
   const lines = [`# ${escapeMarkdown(plan.repo)} · 项目上手清单`, '', `Commit: ${escapeMarkdown(plan.sha)}`, '',
@@ -11,11 +12,13 @@ export function checklistMarkdown(data) {
   for (const stage of data.stages) {
     lines.push(`## ${stage.title}`, '');
     for (const task of plan.tasks.filter(t => t.stage === stage.id)) {
-      lines.push(`- [${task.completed ? 'x' : ' '}] ${escapeMarkdown(task.title)}`, '', task.description, '',
-        `依据：${escapeMarkdown(task.source.path)} · L${task.source.start}–${task.source.end}`, '');
-      const fence = '`'.repeat(Math.max(3, ...[...task.source.text.matchAll(/`+/g)].map(m => m[0].length + 1)));
-      lines.push(fence + 'text', task.source.text, fence, '');
-      if (task.source.truncated) lines.push('（以上为截取的证据片段，完整内容请打开源码。）', '');
+      lines.push(`- [${task.completed ? 'x' : ' '}] ${escapeMarkdown(task.title)}`, '', task.description, '');
+      for (const ref of task.sources ?? [task.source]) {
+        lines.push(`${ref.role || '依据'}：${escapeMarkdown(ref.path)} · L${ref.start}–${ref.end}`, '');
+        const fence = '`'.repeat(Math.max(3, ...[...ref.text.matchAll(/`+/g)].map(m => m[0].length + 1)));
+        lines.push(fence + 'text', ref.text, fence, '');
+        if (ref.truncated) lines.push('（以上为截取的证据片段，完整内容请打开源码。）', '');
+      }
       if (task.note) lines.push('备注：', ...task.note.split('\n').map(line => '> ' + escapeMarkdown(line)), '');
     }
   }
@@ -174,14 +177,18 @@ export function createChecklist(openFile, revealTool, selectedModel) {
         check.disabled = working || data.stale;
         check.onchange = () => mutate('/api/checklist/update', { taskId: task.id, completed: check.checked }, check.id);
         label.append(check, make('span', '', task.title));
-        const source = make('button', 'checklist-source', `${task.source.path}:L${task.source.start}–${task.source.end}`); source.type = 'button';
-        source.disabled = data.stale; source.onclick = () => openFile(repo.id, task.source.path, task.source.start, task.source.end, repo.indexVersion, {excerpt:true});
-        const evidence = make('details', 'checklist-evidence'); const excerpt = make('div', 'checklist-excerpt');
-        evidence.append(make('summary', '', '查看依据原文'), excerpt);
-        evidence.addEventListener('toggle', () => {
-          if (evidence.open && !excerpt.hasChildNodes()) renderExcerpt(excerpt, task.source.path, task.source.text);
-        });
-        if (task.source.truncated) evidence.append(make('small', '', '此处为截取片段，可打开源码查看完整内容。'));
+        const sources = document.createDocumentFragment();
+        for (const ref of task.sources ?? [task.source]) {
+          const source = make('button', 'checklist-source', `${ref.role ? ref.role + " · " : ""}${ref.path}:L${ref.start}–${ref.end}`); source.type = 'button';
+          source.disabled = data.stale; source.onclick = () => openFile(repo.id, ref.path, ref.start, ref.end, repo.indexVersion, {excerpt:true});
+          const evidence = make('details', 'checklist-evidence'); const excerpt = make('div', 'checklist-excerpt');
+          evidence.append(make('summary', '', '查看依据原文'), excerpt);
+          evidence.addEventListener('toggle', () => {
+            if (evidence.open && !excerpt.hasChildNodes()) renderExcerpt(excerpt, ref.path, ref.text);
+          });
+          if (ref.truncated) evidence.append(make('small', '', '此处为截取片段，可打开源码查看完整内容。'));
+          sources.append(source, evidence);
+        }
         const notes = make('details', 'checklist-notes'); notes.open = notesOpen.has(task.id);
         const summary = make('summary', '', drafts.has(task.id) ? '备注 · 未保存' : task.note ? '备注 · 已保存' : '添加备注');
         notes.addEventListener('toggle', () => { if (notes.isConnected) { if (notes.open) notesOpen.add(task.id); else notesOpen.delete(task.id); } });
@@ -203,7 +210,7 @@ export function createChecklist(openFile, revealTool, selectedModel) {
           renderAnswer(brief, task.summary);
           card.append(brief);
         }
-        card.append(detail, source, evidence, notes);
+        card.append(detail, sources, notes);
         rows.append(card);
       }
     }

@@ -48,6 +48,7 @@ async def request_json(messages, config, transport=None, *, max_tokens, timeout=
         on_usage(data.get("usage") or {})
     if responses:
         if data.get("status") in ("failed", "incomplete"):
+            check_finish_reason((data.get("incomplete_details") or {}).get("reason"))
             raise IncompleteModelOutput("模型输出未完成。")
         raw = "".join(part.get("text", "") for item in data.get("output", []) if item.get("type") == "message"
                       for part in item.get("content", []) if part.get("type") == "output_text")
