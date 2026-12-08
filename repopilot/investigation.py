@@ -11,6 +11,7 @@ from typing import NotRequired, TypedDict
 from .catalog import collect, command_definitions, requested_lists, simple_column
 from .line_search import grep_lines
 from .model_json import request_json
+from .stream import IncompleteModelOutput, ModelOutputLimit
 
 
 MAX_FINDING_CHARS = 1800
@@ -376,7 +377,7 @@ class Investigation:
         return self.findings
 
     async def audit_links(self, question, config, transport, on_usage):
-        """Independently verify cross-file findings with the same per-fact limit as initial review."""
+        """Verify cross-file findings in pairs; split a length-limited pair without repeating successful facts."""
         if not self.findings:
             self.finish_review()
         for pos,row in enumerate(self.findings):
@@ -408,29 +409,39 @@ class Investigation:
         audited: dict[int, ReviewedFact] = {}
         failures = {}
         lengths = {}
-        request_error = ""
         self.record("复核调用关系", f"用 {len(evidence)} 段已读原文独立核对调用方和执行对象", sourceIds=sorted(shown))
-        try:
-            result = await request_json(
-                [
-                    {"role": "system", "content": instruction},
-                    {
-                        "role": "user",
-                        "content": json.dumps(
-                            {"question": question, "facts": facts, "read_file": evidence}, ensure_ascii=False
-                        ),
-                    },
-                ],
-                config,
-                transport,
-                max_tokens=6500,
-                on_usage=on_usage,
-            )
-            for row in result["findings"]:
+        async def verify(batch):
+            """Record results only for the requested IDs; retry a truncated pair as two single facts."""
+            ids = {item["fact"] for item in batch}
+            packet = {"question": question, "facts": batch, "read_file": evidence}
+            try:
+                result = await request_json(
+                    [{"role": "system", "content": instruction},
+                     {"role": "user", "content": json.dumps(packet, ensure_ascii=False)}],
+                    config, transport, max_tokens=6500, on_usage=on_usage,
+                )
+                rows = result["findings"]
+                if not isinstance(rows, list):
+                    raise ValueError("invalid findings")
+            except ModelOutputLimit:
+                if len(batch) > 1:
+                    self.record("拆分核验", "该批达到输出长度上限，改为逐项核验", factIds=sorted(ids))
+                    for item in batch:
+                        await verify([item])
+                else:
+                    failures[batch[0]["fact"]] = "模型单独核验这一项时仍达到输出长度上限"
+                return
+            except IncompleteModelOutput:
+                failures.update(dict.fromkeys(ids, "模型未返回完整的核验结果"))
+                return
+            except (httpx.HTTPError, TimeoutError, ValueError, KeyError, IndexError, TypeError):
+                failures.update(dict.fromkeys(ids, "核验服务请求失败或响应格式异常"))
+                return
+            for row in rows:
                 if not isinstance(row, dict):
                     continue
                 i = row.get("fact")
-                if type(i) is not int or i in audited or not 1 <= i <= len(self.facts):
+                if type(i) is not int or i in audited or i not in ids:
                     continue
                 finding = row.get("finding")
                 lengths[i] = len(finding) if isinstance(finding, str) else None
@@ -449,15 +460,16 @@ class Investigation:
                         failures[i] = "引用来源未送入核验器"
                 except (TypeError, ValueError, KeyError):
                     failures[i] = "逐字引文与来源无法对齐"
-        except (httpx.HTTPError, TimeoutError, ValueError, KeyError, IndexError, TypeError) as exc:
-            request_error = "核验请求或响应异常：" + type(exc).__name__
+
+        for start in range(0, len(facts), 2):
+            await verify(facts[start:start + 2])
         for row in self.findings:
             i = row["fact"]
             if row.get("catalog"):
                 continue
             replacement = audited.get(i)
             if replacement is None:
-                reason = failures.get(i) or request_error or "核验响应缺少该项"
+                reason = failures.get(i) or "核验响应缺少该项"
                 replacement = ReviewedFact(fact=i, finding="已读片段未通过本轮独立核验。", evidence=[], audit_error=reason)
                 self.record("核验未完成", reason, fact=i, findingLength=lengths.get(i), sourceIds=sorted(shown))
                 if not row["evidence"] and reason == "核验响应缺少该项":
@@ -473,10 +485,15 @@ class Investigation:
             )
 
     def answer(self):
+        """Render verified findings with their excerpts, summarizing a shared audit failure once."""
         if not self.facts:
             return "本轮未能形成可核验的源码结论。"
         if not self.findings:
             self.finish_review()
+        shared_error = self.findings[0].get("audit_error") if self.findings else None
+        if shared_error and len(self.findings) > 1 and all(row.get("audit_error") == shared_error for row in self.findings):
+            topics = "\n".join("- " + self.facts[row["fact"] - 1] for row in self.findings)
+            return f"本次回答的独立核验未完成。{shared_error}。\n\n**待核验的小节**\n\n{topics}"
         sections = []
         for row in self.findings:
             fact = self.facts[row["fact"] - 1]

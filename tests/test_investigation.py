@@ -194,3 +194,35 @@ async def test_finding_length_through_initial_review_and_independent_audit(monke
     row["finding"] += "乙"
     await inquiry.audit_links("如何操作", {}, None, None)
     assert "1800" in inquiry.findings[0]["audit_error"]
+
+async def test_truncated_project_intro_audit_preserves_other_sections():
+    files = [{"path": "guide.md", "content": "usage"}, {"path": "main.py", "content": "start"}]
+    seq = iter(("S1", "S2"))
+    inquiry = Investigation(files, lambda source: {**source, "id": next(seq)}, lambda *a, **kw: None)
+    inquiry.facts = ["项目定位", "业务场景", "痛点", "架构", "使用形式", "输入和输出"]
+    for file in files:
+        await inquiry.run("read_file", {"fact": 1, "path": file["path"], "start": 1})
+    proofs = [{"source": "S1", "quote": "usage"}, {"source": "S2", "quote": "start"}]
+    inquiry.review([{"fact": i, "finding": "初审草稿", "evidence": proofs} for i in range(1, 7)])
+    calls = []
+
+    def provider(request):
+        payload = json.loads(request.content)
+        packet = json.loads(payload["messages"][1]["content"])
+        ids = [fact["fact"] for fact in packet["facts"]]
+        calls.append(ids)
+        if len(ids) > 2 or 4 in ids:
+            return httpx.Response(200, json={"choices": [{"finish_reason": "length"}]})
+        rows = [{"fact": i, "finding": "已验证" + str(i), "evidence": proofs} for i in ids]
+        if ids == [3]:
+            rows.append({"fact": 4, "finding": "越界结论", "evidence": proofs})
+        return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps({"findings": rows})}}]})
+
+    config = {"model": "deepseek-flash", "key": "fixture", "base": "https://test.invalid"}
+    await inquiry.audit_links("介绍项目", config, httpx.MockTransport(provider), None)
+    answer = inquiry.answer()
+    assert calls == [[1, 2], [3, 4], [3], [4], [5, 6]]
+    assert all("已验证" + str(i) in answer for i in (1, 2, 3, 5, 6))
+    assert "输出长度" in inquiry.findings[3]["audit_error"]
+    assert not inquiry.findings[3]["evidence"]
+    assert all(text not in answer for text in ("初审草稿", "ModelOutputLimit", "越界结论"))
