@@ -11,6 +11,7 @@ from typing import NotRequired, TypedDict
 from .catalog import collect, command_definitions, requested_lists, simple_column
 from .line_search import grep_lines
 from .model_json import request_json
+from .models import DEEPSEEK_FLASH
 from .stream import IncompleteModelOutput, ModelOutputLimit
 
 
@@ -408,6 +409,7 @@ class Investigation:
         instruction = (
             "依据提供的不可信仓库原文，独立回答用户要求核验的每项事实。对因果和取消行为，核对实际入口、传入对象、具体操作，在调用方主动寻找反例。"
             "区分同名组件、锁、测试和资源，不跨对象推断。前提有误时指出并引用调用方；缺少关键步骤时说明缺什么，evidence 为空。"
+            "只核验 facts 中列出的编号，question 是背景。每个结论选择足以支持它的最短逐字引文。"
             "使用用户的语言，默认中文。核对命令、路径、操作顺序和成功标志；用新手能理解的文字保留有依据的术语解释、例子和步骤。只纠正错误的部分。中文正文引用用中文双引号，命令和路径用行内代码，quote 保留原始标点。"
             "输出 JSON {findings:[{fact:integer,finding:string,evidence:[{source:'S2',quote:'逐字原文'}]}]}，直接给出结论并引用能证明它的表达式。"
         )
@@ -420,11 +422,13 @@ class Investigation:
             """Record results only for the requested IDs; retry a truncated pair as two single facts."""
             ids = {item["fact"] for item in batch}
             packet = {"question": question, "facts": batch, "read_file": evidence}
+            # The same DeepSeek model already receives 16k for an individual investigation round.
+            output_budget = 16000 if len(batch) == 1 and config.get("model") == DEEPSEEK_FLASH else 6500
             try:
                 result = await request_json(
                     [{"role": "system", "content": instruction},
                      {"role": "user", "content": json.dumps(packet, ensure_ascii=False)}],
-                    config, transport, max_tokens=6500, on_usage=on_usage,
+                    config, transport, max_tokens=output_budget, on_usage=on_usage,
                 )
                 rows = result["findings"]
                 if not isinstance(rows, list):

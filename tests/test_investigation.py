@@ -211,6 +211,7 @@ async def test_truncated_project_intro_audit_preserves_other_sections():
         packet = json.loads(payload["messages"][1]["content"])
         ids = [fact["fact"] for fact in packet["facts"]]
         calls.append(ids)
+        assert payload["max_tokens"] == (16000 if len(ids) == 1 else 6500)
         if len(ids) > 2 or 4 in ids:
             return httpx.Response(200, json={"choices": [{"finish_reason": "length"}]})
         rows = [{"fact": i, "finding": "已验证" + str(i), "evidence": proofs} for i in ids]
