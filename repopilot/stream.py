@@ -48,6 +48,7 @@ async def read_sse(chunks):
 
 
 async def consume_provider_stream(response, responses_api, on_delta, *, capture_reasoning=False) -> dict[str, Any]:
+    """Assemble completed provider messages, omitting tool_calls on a text-only chat response."""
     text, calls, completed, final_response = "", {}, False, None
     usage = {}
     reasoning = []
@@ -92,7 +93,9 @@ async def consume_provider_stream(response, responses_api, on_delta, *, capture_
         if not isinstance(final_response, dict) or not final_response:
             raise InterruptedStream("模型连接提前中断，部分回答未保存，请重试。")
         return final_response
-    message = {"content": text, "tool_calls": list(calls.values())}
+    message: dict[str, Any] = {"content": text}
+    if calls:
+        message["tool_calls"] = list(calls.values())
     if reasoning:
         message["reasoning_content"] = "".join(reasoning)
     return {"choices": [{"message": message}], **({"usage": usage} if usage else {})}

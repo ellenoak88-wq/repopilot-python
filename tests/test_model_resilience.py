@@ -21,6 +21,19 @@ from test_postgres import pg
 CONFIG = {"base": "https://model.test", "key": "fixture", "model": "gpt-4.1-mini"}
 
 
+@pytest.mark.parametrize("status", [400, 422])
+async def test_request_error_exposes_identifiers_without_echoing_upstream_text(status):
+    data = {"code": "empty_array", "param": "messages[11].tool_calls", "message": "private text about tool_choice"}
+    with pytest.raises(policy.ProviderRequestError) as error:
+        await policy.check_response(httpx.Response(status, json={"error": data}))
+    assert f"HTTP {status}" in str(error.value) and "empty_array" in str(error.value)
+    assert "messages[11].tool_calls" in str(error.value) and "private" not in str(error.value)
+    assert not error.value.tool_choice_error
+    with pytest.raises(policy.ProviderRequestError) as hidden:
+        await policy.check_response(httpx.Response(status, json={"error": {"code": "secret", "param": "messages.secret"}}))
+    assert "secret" not in str(hidden.value)
+
+
 @pytest.fixture
 def clock(monkeypatch):
     now = [1000.0]

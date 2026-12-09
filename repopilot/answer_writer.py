@@ -7,6 +7,7 @@ import httpx
 
 from . import telemetry
 from .model_json import request_text, text_packet
+from .model_resilience import ProviderRequestError
 
 INSTRUCTIONS = (
     "请根据提供的调查材料，直接回答用户的原问题。按用户关心的顺序来讲，可以合并相关发现，"
@@ -38,6 +39,8 @@ async def compose_answer(endpoint, packet, config, transport, retry, allowed):
         unknown = [sid for sid in ids if sid not in allowed]
         if unknown:
             reason = "回答引用了未提供的来源：" + "、".join(unknown)
+    except ProviderRequestError as exc:
+        reason = str(exc)
     except (TimeoutError, httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError, IndexError) as exc:
         reason = f"未取得完整的撰写结果（{type(exc).__name__}）"
     return {"draft": draft, "reason": reason, "usage": usage, "elapsedMs": round((perf_counter() - started) * 1000)}

@@ -15,7 +15,7 @@ from .chat_history import TOOLS as HISTORY_TOOLS
 from .context_budget import handoff, packed, page, policy, prepare_round, request_size
 from .investigation import INSTRUCTIONS, CitationRangeError, Investigation
 from .models import DEEPSEEK_FLASH, select_model, uses_responses
-from .model_resilience import ChatRetry, ModelCircuits, TransientFailure, check_response, classify_provider_error
+from .model_resilience import ChatRetry, ModelCircuits, ProviderRequestError, TransientFailure, check_response, classify_provider_error
 from .trajectory import message_parts, part, structured_observer
 from .stream import consume_provider_stream
 
@@ -328,11 +328,13 @@ async def ask_agent(*, repo, files, question, history=None, config=None, on_even
                     try:
                         async with asyncio.timeout(120):
                             async with client.stream("POST", f"{config['base']}/{endpoint}", json=body, headers={"Authorization": f"Bearer {config['key']}"}) as response:
-                                if submit_only and force_supported and response.status_code in (400, 422):
-                                    await response.aread()
-                                    if re.search(r"tool[_ ]choice|forced tool|named tool", response.text, re.I):
-                                        return [{"unsupportedToolChoice": True}, False, round((perf_counter() - started) * 1000)]
-                                await check_response(response)
+                                try:
+                                    await check_response(response)
+                                except ProviderRequestError as exc:
+                                    if submit_only and force_supported and exc.tool_choice_error:
+                                        return [{"unsupportedToolChoice": True, "diagnostic": str(exc)}, False,
+                                                round((perf_counter() - started) * 1000)]
+                                    raise
                                 streaming = on_event and "text/event-stream" in response.headers.get("content-type", "")
                                 if streaming:
                                     result = await consume_provider_stream(
@@ -387,6 +389,8 @@ async def ask_agent(*, repo, files, question, history=None, config=None, on_even
             if result.get("unsupportedToolChoice"):
                 force_supported = False
                 reason = "服务商拒绝指定工具。仅提供 review_facts 并重试提交。"
+                if result.get("diagnostic"):
+                    reason += " " + result["diagnostic"]
                 observe(model_id, "model", model_label, "failed", [part("output", "提交反馈", reason)], reason=reason)
                 record("提交反馈", reason)
                 continue
@@ -435,7 +439,10 @@ async def ask_agent(*, repo, files, question, history=None, config=None, on_even
                 observe(f"feedback:{round_no}", "review", "提交反馈", "done", [part("output", "反馈给模型", hint)], parent=model_id)
                 feedback = {"role": "user", "content": hint}
                 call_steps[(id(feedback), None)] = f"feedback:{round_no}"
-                messages.extend([{**message, "role": "assistant"}, feedback])
+                # Non-streaming gateways and older checkpoints may still supply null or [].
+                text_message = {**message, "role": "assistant"}
+                text_message.pop("tool_calls", None)
+                messages.extend([text_message, feedback])
                 response_input.append(feedback)
                 continue
             if len(calls) > 8:

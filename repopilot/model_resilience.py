@@ -8,6 +8,7 @@ import json
 import logging
 import math
 import random
+import re
 import time
 
 import httpx
@@ -40,6 +41,35 @@ class InterruptedStream(TransientFailure):
     """Count an incomplete provider stream without replaying already visible content."""
 
     stream_started = True
+
+
+class ProviderRequestError(ValueError):
+    """Describe a rejected request with safe protocol metadata, never upstream prose or request values."""
+
+    def __init__(self, status, detail, message):
+        # These fields enter durable, user-visible run events. Only emit known protocol identifiers.
+        codes = {"invalid_request_error", "invalid_request", "invalid_parameter", "invalid_value",
+                 "invalid_type", "unsupported_value", "unsupported_parameter", "missing_required_parameter",
+                 "invalid_tool_calls", "context_length_exceeded", "empty_array", "array_above_max_length",
+                 "array_below_min_length", "invalid_request_body", "invalid_format", "unprocessable_entity"}
+        fields = {"messages", "input", "tools", "tool_choice", "tool_calls", "tool_call_id", "role", "content",
+                  "function", "arguments", "name", "parameters", "type", "id", "reasoning", "reasoning_content",
+                  "reasoning_effort", "model", "stream", "stream_options", "include_usage", "max_tokens",
+                  "max_completion_tokens", "max_output_tokens", "temperature", "response_format", "strict"}
+        code = next((str(v) for v in (detail.get("code"), detail.get("type"))
+                     if type(v) in (str, int) and (str(v) in codes or re.fullmatch(r"[0-9]{1,6}", str(v)))), None)
+        param = detail.get("param")
+        safe_path = isinstance(param, str) and len(param) <= 120 and re.fullmatch(
+            r"[a-z_]+(?:(?:\.\d{1,5}|\[\d{1,5}\])|\.[a-z_]+)*", param
+        ) and all(word in fields for word in re.findall(r"[a-z_]+", param))
+        self.tool_choice_error = (param == "tool_choice" or
+                                  (not param and bool(re.search(r"tool[_ ]choice|forced tool|named tool", message, re.I))))
+        parts = [f"HTTP {status}"]
+        if code:
+            parts.append(f"错误码 {code}")
+        if safe_path:
+            parts.append(f"参数 {param}")
+        super().__init__("模型服务拒绝了请求（" + "，".join(parts) + "）。")
 
 
 def classify_provider_error(detail, *, streamed=False, delay=0):
@@ -75,16 +105,22 @@ async def check_response(response):
     if status == 402:
         raise ValueError("模型服务额度不足，请检查服务商账户。")
     delay = retry_after(response.headers.get("Retry-After"))
-    if status == 429:
+    if status in (400, 422, 429):
         body = bytearray()
         async for part in response.aiter_bytes(chunk_size=4096):
             body.extend(part)
             if len(body) > 16384:
                 break
         try:
-            error = json.loads(body).get("error", {})
+            error = json.loads(body).get("error", {}) if len(body) <= 16384 else {}
+            message = error.get("message", "") if isinstance(error, dict) else ""
         except (ValueError, AttributeError, RecursionError):
-            error = None
+            error = {}
+            message = body[:16384].decode(errors="replace")
+        if not isinstance(error, dict):
+            error = {}
+        if status in (400, 422):
+            raise ProviderRequestError(status, error, message if isinstance(message, str) else "")
         classify_provider_error(error, delay=delay)
     if status in (408, 429, 500, 502, 503, 504):
         raise TransientFailure("模型服务暂时限流。" if status == 429 else f"模型服务暂时不可用 ({status})。",

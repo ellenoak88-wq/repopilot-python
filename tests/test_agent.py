@@ -42,6 +42,36 @@ def sse_response(events):
     return httpx.Response(200, headers={"content-type": "text/event-stream"}, content="".join("data: " + json.dumps(e) + "\n\n" for e in events).encode())
 
 
+@pytest.mark.parametrize("text_reply", ["stream", "empty-array", "null"])
+@pytest.mark.parametrize("after_read", [False, True])
+async def test_text_only_reply_can_continue_search_or_submit(text_reply, after_read):
+    """Replay ordinary text before planning or after reading through the actual next provider request."""
+    plan, read, review = investigation_calls("README.md", "# Install", "安装说明")
+    sequence = iter([plan, read, None, review] if after_read else [None, plan, read, review])
+    checked = False
+
+    def handler(request):
+        nonlocal checked
+        body = json.loads(request.content)
+        previous = [m for m in body["messages"] if m.get("role") == "assistant" and m.get("content") == "已阅读"]
+        if previous and not checked:
+            assert "tool_calls" not in previous[-1]
+            assert body["tool_choice"] == ({"type": "function", "function": {"name": "review_facts"}} if after_read else "auto")
+            checked = True
+        call = next(sequence)
+        if call:
+            return provider_reply(call)
+        if text_reply == "stream":
+            return sse_response([{"choices": [{"delta": {"content": "已阅读"}, "finish_reason": "stop"}]}])
+        return httpx.Response(200, json={"choices": [{"message": {"content": "已阅读",
+                                             "tool_calls": [] if text_reply == "empty-array" else None}}]})
+
+    result = await ask_agent(repo=REPO, files=FILES, question="如何安装", on_event=lambda _: None,
+                             config={"key": "test", "model": "deepseek-flash", "base": "https://fixture.invalid"},
+                             transport=investigation_transport(handler))
+    assert checked and "安装说明" in result["answer"]
+
+
 @pytest.mark.parametrize("model", ["deepseek-flash", "gpt-6.2-sol"])
 @pytest.mark.parametrize("draft", ["### 先做什么\n\n运行程序。[S2]", "只写一段正文。", "编造的来源 [S1]"])
 async def test_writer_uses_checked_excerpts_and_only_checks_referenced_ids(model, draft):
