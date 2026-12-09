@@ -12,7 +12,7 @@ from .execution_view import usage_snapshot, tool_preview, line_ranges
 from . import telemetry
 from .answer_writer import compose_answer, writing_packet
 from .chat_history import TOOLS as HISTORY_TOOLS
-from .context_budget import handoff, packed, page, policy, prepare_round, request_size
+from .context_budget import RECOVERY_EXCERPT, handoff, packed, page, policy, prepare_round, request_size
 from .investigation import INSTRUCTIONS, CitationRangeError, Investigation
 from .models import DEEPSEEK_FLASH, select_model, uses_responses
 from .model_resilience import ChatRetry, ModelCircuits, ProviderRequestError, TransientFailure, check_response, classify_provider_error
@@ -200,6 +200,20 @@ async def ask_agent(*, repo, files, question, history=None, config=None, on_even
     submit_attempts = 0
     force_supported = True
     exchange_start = len(messages)
+    next_reads: dict[int, dict] = {}
+    recovery_pending = False
+    recovery_attempted = False
+    recovery_message = None
+    recovery_source = None
+
+    def remember_candidate(fact, hits):
+        """Keep one snapshot location per planned fact as a starting point if the model stalls."""
+        lines = hits.get("lines") or []
+        paths = hits.get("matchingPaths") or []
+        if lines or paths:
+            line = lines[0]["line"] if lines else 1
+            next_reads[fact] = dict(fact=fact, path=lines[0]["path"] if lines else paths[0],
+                                    start=max(1, line - 3), end=line + 8)
 
     def correction(reason, next_round, require_lookup=True):
         """Count one rejected submission and reserve a bounded tool window for its replacement."""
@@ -230,6 +244,36 @@ async def ask_agent(*, repo, files, question, history=None, config=None, on_even
             if history_view and history_view.params[2]:
                 available = [*available, *HISTORY_TOOLS]
             model_label = "模型请求"
+            if recovery_pending and not recovery_attempted and not inquiry.opened and next_reads:
+                recovery_attempted = True
+                args = next(iter(next_reads.values()))
+                recovery_id = f"recovery-read:{round_no}"
+                observe(recovery_id, "tool", "自动读取检索命中", "running", [part("input", "调用参数", args)],
+                        parent=f"model:{round_no-1}", related=candidate_steps.get(args["path"]))
+
+                async def recover_source():
+                    try:
+                        with telemetry.operation("agent.read_file"):
+                            value = await inquiry.run("read_file", args)
+                    except ValueError as exc:
+                        return {"error": str(exc)}
+                    remember("读取原文", [value])
+                    return value
+
+                source = await step(recovery_id, recover_source, capture=True)
+                tool_calls += 1
+                observe(recovery_id, "tool", "自动读取检索命中", "failed" if "error" in source else "done",
+                        [part("output", "工具返回", source)], preview=source.get("error", args["path"]), readSource=source.get("id"))
+                record("自动读取检索命中", args["path"], tool="read_file", failed="error" in source, readSource=source.get("id"))
+                if "id" in source:
+                    recovery_source = source
+                    read_steps[source["id"]] = recovery_id
+                    numbered = "\n".join(f"{n}: {line}" for n, line in enumerate(source["text"].split("\n"), source["start"]))
+                    recovery_message = {"role": "user", "content": RECOVERY_EXCERPT
+                                        + packed({"id": source["id"], "fact": args["fact"], "path": source["path"], "text": numbered})}
+                    (response_input if responses_api else messages).append(recovery_message)
+                    call_steps[(id(recovery_message), None)] = recovery_id
+            recovery_pending = False
             if submit_only:
                 available = [t for t in available if t["function"]["name"] == "review_facts"]
                 model_label = "提交结论" if not submit_attempts else "重试提交结论"
@@ -296,6 +340,8 @@ async def ask_agent(*, repo, files, question, history=None, config=None, on_even
                 context_stats.append({k: v for k, v in decision.items() if k not in ("items", "summary", "shown")})
             key = "input" if responses_api else "messages"
             sent_items = body[key] if context_policy and decision["compacted"] else body[key][exchange_start:]
+            if recovery_source and recovery_message in sent_items:
+                inquiry.note_visible(recovery_source["id"], range(recovery_source["start"], recovery_source["end"] + 1))
             for item in sent_items:
                 if item.get("role") == "tool" or item.get("type") == "function_call_output":
                     payload = json.loads(item.get("output", item.get("content")))
@@ -434,8 +480,15 @@ async def ask_agent(*, repo, files, question, history=None, config=None, on_even
             if not calls:
                 hint = "调查尚未完成。先用 plan_search 拆解问题，再读取原文并调用 review_facts 提交结论与引文。"
                 if inquiry.facts:
-                    hint = "尚未收到 review_facts 提交，请用该工具提交已确认的结论和缺口。"
-                    deadline = min(deadline, round_no)
+                    unread = [i for i in range(1, len(inquiry.facts) + 1)
+                              if i not in inquiry.read_ids and i not in inquiry.checked and i not in inquiry.closed_gaps]
+                    if not submit_only and (unread or submissions):
+                        hint = ("调查尚可继续。请用 read_file 读取未确认事项的原文，"
+                                "或用 search_lines 查找新位置。建议读取参数：" + packed([next_reads[i] for i in unread if i in next_reads]))
+                        recovery_pending = True
+                    else:
+                        hint = "尚未收到 review_facts 提交，请用该工具提交已确认的结论和缺口。"
+                        deadline = min(deadline, round_no)
                 observe(f"feedback:{round_no}", "review", "提交反馈", "done", [part("output", "反馈给模型", hint)], parent=model_id)
                 feedback = {"role": "user", "content": hint}
                 call_steps[(id(feedback), None)] = f"feedback:{round_no}"
@@ -483,6 +536,11 @@ async def ask_agent(*, repo, files, question, history=None, config=None, on_even
                         if name == "review_facts":
                             if submitted:
                                 raise ValueError("每次生成只接受一次提交")
+                        if name == "plan_search" and inquiry.facts and not submit_only:
+                            return {"toolResult": {"message": "已有调查计划，请沿命中位置用 read_file 读取原文。",
+                                    "facts": [{"fact": i, "question": q, "suggestedRead": next_reads.get(i)}
+                                              for i, q in enumerate(inquiry.facts, 1)]},
+                                    "durationMs": round((perf_counter() - started) * 1000)}
                         if name not in {t["function"]["name"] for t in available}:
                             if submit_only:
                                 raise ValueError("当前是结论提交步骤，请调用 review_facts 提交已确认事项和缺口")
@@ -522,6 +580,13 @@ async def ask_agent(*, repo, files, question, history=None, config=None, on_even
                 wrapped = await step(f"tool:{round_index}:{call['id']}", execute_tool, capture=True)
                 timed = isinstance(wrapped, dict) and "toolResult" in wrapped
                 output = wrapped["toolResult"] if timed else wrapped
+                if name == "plan_search" and isinstance(output, list):
+                    for group in output:
+                        remember_candidate(group["fact"], group["hits"])
+                elif name == "search_lines" and isinstance(output, dict) and "lines" in output:
+                    remember_candidate(args_view["fact"], output)
+                elif name in {"plan_search", "review_facts"} and inquiry.facts and not inquiry.opened:
+                    recovery_pending = True
 
                 def report_call(value):
                     if observer:

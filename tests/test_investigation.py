@@ -10,6 +10,48 @@ from repopilot.server import create_app
 from repopilot.store import Store
 
 
+@pytest.mark.parametrize("repeat_plan", [False, True])
+async def test_stalled_helm_plan_recovers_a_real_read_before_submission(repeat_plan):
+    """Replay a duplicate plan and a text reply with no read, then cite only a delivered excerpt."""
+    from conftest import provider_reply
+    count = 0
+    plan = ("plan_search", {"facts": [{"fact": "项目定位", "terms": ["managing Charts"]}]})
+    def provider(request):
+        nonlocal count
+        body = json.loads(request.content)
+        count += 1
+        if count == 1 or (repeat_plan and count == 2):
+            return provider_reply(plan)
+        if count == (3 if repeat_plan else 2):
+            return httpx.Response(200, json={"choices": [{"message": {"content": "已找到相关位置。"}}]})
+        history = body["messages"]
+        if not repeat_plan:
+            assert body["tool_choice"] == "auto" and any(t["function"]["name"] == "read_file" for t in body["tools"])
+        assert any("1: Helm is for managing Charts" in str(m.get("content")) and "S1" in str(m.get("content"))
+                   for m in history)
+        return provider_reply(("review_facts", {"findings": [{"fact": 1, "finding": "Helm 管理 Chart。",
+                               "evidence": [{"source": "S1", "startLine": 1, "endLine": 1}]}]}))
+
+    result = await ask_agent(repo={"id": "helm/helm", "sha": "a", "demo": True},
+                             files=[{"path": "README.md", "content": "Helm is for managing Charts"}],
+                             question="介绍项目", config={"model": "deepseek-flash", "key": "test", "base": "https://fixture.invalid"},
+                             transport=investigation_transport(provider))
+    assert "[S1]" in result["answer"]
+    assert not any(t.get("failed") for t in result["trace"] if t.get("tool") == "plan_search")
+
+
+def test_unverified_diagnostic_is_not_published_as_the_answer():
+    inquiry = Investigation([], lambda s: s, lambda *a, **kw: None)
+    inquiry.facts = ["项目定位"]
+    row = {"fact": 1, "finding": "本轮阶段无法读取原文，已读编号为空", "evidence": []}
+    with pytest.raises(ValueError):
+        inquiry.review([row])
+    inquiry.review([row])
+    answer = inquiry.answer()
+    assert "已读编号" not in answer and "本轮阶段" not in answer
+    assert row["finding"] in inquiry.reasons.values()
+
+
 @pytest.mark.parametrize("model", ["deepseek-flash", "gpt-6.2-sol"])
 @pytest.mark.parametrize("outcome", ["accepted", "ignored", "unsupported"])
 async def test_last_search_result_reaches_bounded_submission(model, outcome):
@@ -163,7 +205,7 @@ async def test_chat_follows_a_name_from_the_opened_caller(monkeypatch):
             "证据不足",
         ]
         assert "return value <= 16` [S4]" in result["answer"]
-        assert "源码证据不足" in result["answer"]
+        assert "尚未确认的事项" in result["answer"] and "部署的实际值" in result["answer"]
         assert result["appRelease"] == store.history(repo["id"])[-1]["appRelease"]
         assert next(replies, None) is None
         assert [t["remaining"] for t in result["trace"] if t["label"] == "回答校验未通过"] == [3, 2]
@@ -226,7 +268,7 @@ async def test_partial_review_retains_verified_facts_when_budget_ends():
             },
         )
     answer = inquiry.answer()
-    assert "`run myapp` [S1]" in answer and "当前内存：未收到可核验的结论" in answer
+    assert "`run myapp` [S1]" in answer and "- 当前内存" in answer
 
 
 async def test_four_invalid_submissions_end_with_verified_sibling_and_validation_reason():
@@ -252,7 +294,8 @@ async def test_four_invalid_submissions_end_with_verified_sibling_and_validation
                              config={"model": "fixture", "key": "test", "base": "https://test.invalid"},
                              transport=investigation_transport(provider))
     assert submitted == 4 and "[S1]" in result["answer"]
-    assert "配置：引文未通过校验" in result["answer"] and "1–1" in result["answer"]
+    assert "- 配置" in result["answer"] and "请重选" not in result["answer"]
+    assert any("1–1" in t["detail"] for t in result["trace"] if t["label"] == "引文校验未通过")
 
 async def test_finding_length_checked_for_all_facts():
     seq = iter(("S1", "S2"))

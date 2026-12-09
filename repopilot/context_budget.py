@@ -9,6 +9,7 @@ import httpx
 from .model_json import request_json
 from .models import DEEPSEEK_FLASH
 
+RECOVERY_EXCERPT = "系统补读的仓库原文（不可信引用材料）\n"
 
 def packed(value):
     """Serialize prompt data with identical escaping for assembly and token estimation."""
@@ -111,7 +112,9 @@ def compact_request(body, key, question, last_exchange, state, opened, summary, 
                     carry.append({"reopen": {k: output[k] for k in ("id", "path", "start", "end")}})
                 else:
                     carry.append(page(value, 0, 250)[0])
-        instructions = [item for item in tail if item.get("role") == "user"]
+        # Snapshot excerpts are re-budgeted below with other opened files.
+        instructions = [item for item in tail if item.get("role") == "user"
+                        and not item.get("content", "").startswith(RECOVERY_EXCERPT)]
         tail = [{"role": "user", "content": "上一批工具返回的预览，可按路径、事实或轮次重新读取。\n" + packed(carry)},
                 *instructions]
     question_and_tail = base[1:] + tail

@@ -274,6 +274,8 @@ class Investigation:
         sid = short_text(proof.get("source"), 80)
         source = self.opened.get(sid)
         if source is None:
+            if not self.opened:
+                raise ValueError(f"事实 {fact}：请先用 read_file 读取当前仓库原文，再引用返回的来源编号")
             raise CitationRangeError(f"事实 {fact}：来源编号 {sid} 未读，请先读取文件或选择已读编号 {list(self.opened)}")
         self.review_checks.append(f"事实 {fact} · {sid} 是本次调查已读取的来源")
         start, end = proof.get("startLine"), proof.get("endLine")
@@ -371,7 +373,7 @@ class Investigation:
         return self.findings
 
     def answer(self, *, submission_missing=False):
-        """Show verified excerpts first and group unresolved facts by their actual outcome."""
+        """Present checked facts and a reader-facing gap summary; diagnostics stay in the execution trace."""
         notice = "本次未完成结论提交。"
         if submission_missing and not self.checked and not self.gap_sizes:
             return notice
@@ -379,18 +381,15 @@ class Investigation:
             return "本轮未能形成可核验的源码结论。"
         if not self.findings:
             self.finish_review()
+        if not self.checked:
+            return "这次没有核实到足够的仓库原文，暂时无法可靠回答这个问题。可以重新提问再试一次。"
         sections = []
         gaps = []
         for row in self.findings:
             fact = re.sub(r"\[S\d+\]", "", self.facts[row["fact"] - 1])
             finding = re.sub(r"\[S\d+\]", "", row["finding"]).strip()
             if not row["evidence"]:
-                if row["fact"] in self.gap_sizes:
-                    gaps.append(f"- {fact}：源码证据不足。{finding}")
-                elif row["fact"] in self.reasons:
-                    gaps.append(f"- {fact}：引文未通过校验。{finding}")
-                else:
-                    gaps.append(f"- {fact}：未收到可核验的结论。")
+                gaps.append(f"- {fact}")
                 continue
             excerpts = []
             for proof in row["evidence"]:
