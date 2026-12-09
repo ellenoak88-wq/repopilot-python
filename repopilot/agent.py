@@ -26,7 +26,7 @@ REVISION_TOOL_ROUNDS = 6
 async def ask_agent(*, repo, files, question, history=None, config=None, on_event=None, transport=None, summary=None, wiki_hints=None, continuation=None, document_search=None, document_types=(), checkpoint=None, progress=None, retry=None,
                     context_policy=None, history_view=None, history_archive=None, previous_summary="",
                     last_investigation=None, compaction_transport=None):
-    """Validate cited text in Python and return failures to the same investigation for up to three revisions."""
+    """Give each investigation its full search window, then collect a submission and up to three revisions."""
     config = config or select_model()
     if not config["key"]:
         raise ValueError("请先为所选模型配置 API Key，再发送问题。")
@@ -103,7 +103,9 @@ async def ask_agent(*, repo, files, question, history=None, config=None, on_even
         async def with_state():
             result = await operation()
             investigation = dict(facts=inquiry.facts, opened=list(inquiry.opened),
-                                 checked=list(inquiry.checked.values()), findings=inquiry.findings, reasons=inquiry.reasons.copy())
+                                 checked=list(inquiry.checked.values()), findings=inquiry.findings, reasons=inquiry.reasons.copy(),
+                                 readIds={k: sorted(v) for k, v in inquiry.read_ids.items()},
+                                 gapSizes=inquiry.gap_sizes.copy(), closedGaps=sorted(inquiry.closed_gaps))
             return dict(result=result, sources=sources[a:], trace=trace[b:], evidence=evidence_log[c:],
                         investigation=investigation, usage=usage_totals.copy())
 
@@ -119,6 +121,9 @@ async def ask_agent(*, repo, files, question, history=None, config=None, on_even
             inquiry.checked = {item["fact"]: item for item in state["checked"]}
             inquiry.findings = state["findings"]
             inquiry.reasons = {int(k): v for k, v in state.get("reasons", {}).items()}
+            inquiry.read_ids = {int(k): set(v) for k, v in state.get("readIds", {}).items()}
+            inquiry.gap_sizes = {int(k): v for k, v in state.get("gapSizes", {}).items()}
+            inquiry.closed_gaps = set(state.get("closedGaps", []))
         return value["result"]
 
     messages: list[dict[str, Any]] = [{"role": "system", "content":
@@ -191,28 +196,31 @@ async def ask_agent(*, repo, files, question, history=None, config=None, on_even
                  *message_parts(response_input if responses_api else messages, tab="output")], parent="question")
     submissions = 0
     deadline = INITIAL_TOOL_ROUNDS
-    needs_lookup = False
+    submit_attempts = 0
+    force_supported = True
     exchange_start = len(messages)
 
     def correction(reason, next_round, require_lookup=True):
         """Count one rejected submission and reserve a bounded tool window for its replacement."""
-        nonlocal submissions, deadline, needs_lookup
+        nonlocal submissions, deadline, submit_attempts
         submissions += 1
         remaining = MAX_REGENERATIONS + 1 - submissions
         record("回答校验未通过", reason, submission=submissions, remaining=remaining)
         deadline = next_round + (REVISION_TOOL_ROUNDS if remaining else 0)
-        needs_lookup = require_lookup
+        submit_attempts = 0
         if remaining:
-            action = "先补搜或重新读取原文" if needs_lookup else "可直接在已读范围内重选行号"
+            action = "先针对未确认的事项补搜或重新读取原文" if require_lookup else "可直接在已读范围内修正编号或行号"
             return f"{reason} 还可重新生成 {remaining} 次。{action}，再调用 review_facts 修正提交。"
         return reason
 
     async with httpx.AsyncClient(timeout=120, follow_redirects=False, transport=transport) as client:
-        for round_index in range(INITIAL_TOOL_ROUNDS + MAX_REGENERATIONS * REVISION_TOOL_ROUNDS):
+        while submissions <= MAX_REGENERATIONS and not inquiry.findings and not history_answer:
+            round_index = round_no
+            submit_only = round_index >= deadline
+            if submit_only and (not inquiry.facts or submit_attempts >= 2):
+                break
             if checkpoint:
                 await checkpoint()
-            if round_index >= deadline or inquiry.findings or history_answer:
-                break
             round_no = round_index + 1
             model_id = f"model:{round_no}"
             compact_id = f"compact:{round_no}"
@@ -220,10 +228,18 @@ async def ask_agent(*, repo, files, question, history=None, config=None, on_even
             available = inquiry.tools
             if history_view and history_view.params[2]:
                 available = [*available, *HISTORY_TOOLS]
-            if inquiry.facts and round_index == deadline - 1:
+            model_label = "模型请求"
+            if submit_only:
                 available = [t for t in available if t["function"]["name"] == "review_facts"]
+                model_label = "提交结论" if not submit_attempts else "重试提交结论"
+                instruction = ("资料收集已结束。请现在调用 review_facts，逐项提交结论。能确认的引用已读来源，"
+                               "材料不足的说明具体缺口并提交空 evidence。允许部分回答。")
+                if submit_attempts:
+                    instruction = "上次未收到有效提交。" + instruction
+                (response_input if responses_api else messages).append({"role": "user", "content": instruction})
+                submit_attempts += 1
             emit({"type": "answer-reset"})
-            record("模型分析", f"第 {round_index + 1} 轮")
+            record(model_label if submit_only else "模型分析", f"第 {round_index + 1} 轮")
             reasoning_enabled = effort not in ("default", "none") or (deepseek and effort == "default")
             budget = context_policy["output"] if context_policy else (16000 if reasoning_enabled else 4000)
             body: dict[str, Any]
@@ -242,6 +258,9 @@ async def ask_agent(*, repo, files, question, history=None, config=None, on_even
                         body["reasoning_effort"] = effort
                 else:
                     body["max_completion_tokens"] = budget
+            if submit_only and force_supported:
+                target = {"name": "review_facts"}
+                body["tool_choice"] = {"type": "function", **(target if responses_api else {"function": target})}
             if on_event:
                 body["stream"] = True
                 if not responses_api:
@@ -285,7 +304,7 @@ async def ask_agent(*, repo, files, question, history=None, config=None, on_even
                 replaced = bool(context_policy and decision["compacted"])
                 inputs = message_parts(body[key], 0 if replaced or round_no == 1 else exchange_start, call_steps)
                 options = {k: v for k, v in body.items() if k not in (key, "tools", "include")}
-                observe(model_id, "model", "模型请求", "running",
+                observe(model_id, "model", model_label, "running",
                         [*inputs, *[part("schema", t.get("function", t)["name"], t) for t in body["tools"]],
                          part("settings", "请求参数", options)], model=config["model"],
                         consumed=list(dict.fromkeys(p["link"] for p in inputs if p["new"] and p["link"])),
@@ -308,6 +327,10 @@ async def ask_agent(*, repo, files, question, history=None, config=None, on_even
                     try:
                         async with asyncio.timeout(120):
                             async with client.stream("POST", f"{config['base']}/{endpoint}", json=body, headers={"Authorization": f"Bearer {config['key']}"}) as response:
+                                if submit_only and force_supported and response.status_code in (400, 422):
+                                    await response.aread()
+                                    if re.search(r"tool[_ ]choice|forced tool|named tool", response.text, re.I):
+                                        return [{"unsupportedToolChoice": True}, False, round((perf_counter() - started) * 1000)]
                                 await check_response(response)
                                 streaming = on_event and "text/event-stream" in response.headers.get("content-type", "")
                                 if streaming:
@@ -357,9 +380,15 @@ async def ask_agent(*, repo, files, question, history=None, config=None, on_even
                 parts = [part("output", "调用失败", str(exc))]
                 if partial_text:
                     parts.append(part("output", "中断前收到的公开文本（最多 131072 字符）", "".join(partial_text)))
-                observe(model_id, "model", "模型请求", "failed", parts, reason=str(exc)[:200])
+                observe(model_id, "model", model_label, "failed", parts, reason=str(exc)[:200])
                 raise
             result = response_step[0]
+            if result.get("unsupportedToolChoice"):
+                force_supported = False
+                reason = "服务商拒绝指定工具。仅提供 review_facts 并重试提交。"
+                observe(model_id, "model", model_label, "failed", [part("output", "提交反馈", reason)], reason=reason)
+                record("提交反馈", reason)
+                continue
             reported = result.get("usage") or {}
             tally_usage(reported)
             if context_policy:
@@ -381,7 +410,7 @@ async def ask_agent(*, repo, files, question, history=None, config=None, on_even
             else:
                 choice = (result.get("choices") or [{}])[0]
                 if choice.get("finish_reason") in ("length", "content_filter"):
-                    observe(model_id, "model", "模型请求", "failed",
+                    observe(model_id, "model", model_label, "failed",
                             [part("output", "中断前返回的消息", choice.get("message")),
                              part("metrics", "服务商用量", reported)], reason=choice["finish_reason"])
                     raise ValueError("模型输出未完成，请缩小问题。")
@@ -391,7 +420,7 @@ async def ask_agent(*, repo, files, question, history=None, config=None, on_even
             calls = message.get("tool_calls") or []
             if observer:
                 finish = result.get("status") if responses_api else (result.get("choices") or [{}])[0].get("finish_reason")
-                observe(model_id, "model", "模型请求", "done",
+                observe(model_id, "model", model_label, "done",
                         [*([part("output", "助手文本", message["content"])] if message.get("content") else []),
                          *[part("output", c["function"]["name"], c["function"], link=f"tool:{round_no}:{c['id']}") for c in calls],
                          part("metrics", "服务商用量与结束原因", {"usage": reported, "finish": finish})],
@@ -400,7 +429,8 @@ async def ask_agent(*, repo, files, question, history=None, config=None, on_even
             if not calls:
                 hint = "调查尚未完成。先用 plan_search 拆解问题，再读取原文并调用 review_facts 提交结论与引文。"
                 if inquiry.facts:
-                    hint = correction("回答未通过工具提交，无法核对引文。", round_index + 1)
+                    hint = "尚未收到 review_facts 提交，请用该工具提交已确认的结论和缺口。"
+                    deadline = min(deadline, round_no)
                 observe(f"feedback:{round_no}", "review", "提交反馈", "done", [part("output", "反馈给模型", hint)], parent=model_id)
                 feedback = {"role": "user", "content": hint}
                 call_steps[(id(feedback), None)] = f"feedback:{round_no}"
@@ -445,10 +475,14 @@ async def ask_agent(*, repo, files, question, history=None, config=None, on_even
                         if name == "review_facts":
                             if submitted:
                                 raise ValueError("每次生成只接受一次提交")
-                            if needs_lookup:
-                                raise ValueError("上次校验后还没有补查原文，请先检索或读取相关文件")
                         if name not in {t["function"]["name"] for t in available}:
+                            if submit_only:
+                                raise ValueError("当前是结论提交步骤，请调用 review_facts 提交已确认事项和缺口")
                             raise ValueError("Tool unavailable at this investigation stage")
+                        if submissions and name in {"search_lines", "search_docs_semantic", "read_file", "list_files"}:
+                            fact = args.get("fact")
+                            if type(fact) is int and (fact in inquiry.checked or fact in inquiry.closed_gaps):
+                                raise ValueError(f"第 {fact} 项已处理，请仅补查仍需修正的事实编号")
                         with telemetry.operation("agent." + name):
                             if name in ("search_history", "read_history") and history_view:
                                 output = history_view.read(args) if name == "read_history" else history_view.search(args)
@@ -490,6 +524,7 @@ async def ask_agent(*, repo, files, question, history=None, config=None, on_even
                         if name == "review_facts":
                             parts.append(part("checks", "逐项校验记录", {"本次已通过的检查": wrapped.get("checks", []) if timed else [],
                                                                        "截至本次已通过的事实与引文": list(inquiry.checked.values()),
+                                                                       "停止补搜的事实编号": sorted(inquiry.closed_gaps),
                                                                        "未通过原因": inquiry.reasons}))
                         if name == "read_file" and isinstance(value, dict) and value.get("id"):
                             read_steps[value["id"]] = tool_id
@@ -513,14 +548,10 @@ async def ask_agent(*, repo, files, question, history=None, config=None, on_even
                     final_parent = tool_id
                     history_answer = f"对话 · 第 {output['turn']} 条记录\n\n{quote_text}"
                     break
-                if name == "review_facts" and not submitted:
+                if name == "review_facts" and inquiry.facts and not submitted:
                     submitted = True
                     if isinstance(output, dict) and "error" in output:
                         output = {"error": correction(output["error"], round_index + 1, output.get("requireLookup", True))}
-                elif not submitted and name in {"read_file", "search_lines", "search_docs_semantic"} and not (
-                    isinstance(output, dict) and "error" in output
-                ):
-                    needs_lookup = False
                 if name == "read_file" and isinstance(output, dict) and "text" in output:
                     numbered = "\n".join(f"{n}: {line}" for n, line in
                                          enumerate(output["text"].split("\n"), output["start"]))
@@ -534,7 +565,13 @@ async def ask_agent(*, repo, files, question, history=None, config=None, on_even
                 if responses_api:
                     response_input.append({"type": "function_call_output", "call_id": call["id"], "output": encoded})
                     call_steps[(id(response_input[-1]), call["id"])] = tool_id
-    answer = history_answer or inquiry.answer()
+    submission_missing = not history_answer and not inquiry.findings and submissions <= MAX_REGENERATIONS
+    if submission_missing:
+        record("未完成提交", "未收到本轮结论提交，调查已结束。")
+        observe("submission-missing", "review", "未完成提交", "failed",
+                [part("output", "结束原因", trace[-1]["detail"])], parent=final_parent)
+        final_parent = "submission-missing"
+    answer = history_answer or inquiry.answer(submission_missing=submission_missing)
     cited = list(dict.fromkeys(p["source"] for row in inquiry.findings for p in row["evidence"]))
     if cited and not re.search(r"\[S\d+\]", answer):
         answer += "\n\n提示：本次回答缺少可核验的仓库引用。"

@@ -110,6 +110,9 @@ class Investigation:
         self.cite = cite
         self.record = record
         self.reasons: dict[int, str] = {}
+        self.read_ids: dict[int, set[str]] = {}
+        self.gap_sizes: dict[int, int] = {}
+        self.closed_gaps: set[int] = set()
         self.review_checks: list[str] = []
         self.facts = []
         self.opened = {}
@@ -122,6 +125,16 @@ class Investigation:
         """Remember lines delivered in model input. Tool calls in the same batch cannot cite an unseen read."""
         if self.visible_lines is not None and sid in self.opened:
             self.visible_lines.setdefault(sid, set()).update(lines)
+
+    def read_line_count(self, fact):
+        """Count distinct source lines delivered for a fact, including overlapping or repeated reads only once."""
+        locations = set()
+        for sid in self.read_ids.get(fact, ()):
+            source = self.opened[sid]
+            lines = (self.visible_lines.get(sid, ()) if self.visible_lines is not None
+                     else range(source["start"], source["end"] + 1))
+            locations.update((source["path"], line) for line in lines)
+        return len(locations)
 
     def export_record(self, repo, trace):
         """Link findings and open questions to the exact opened ranges in this turn's snapshot."""
@@ -248,6 +261,7 @@ class Investigation:
             raise ValueError("首行超过可读片段长度，请换一个范围")
         source = self.cite(dict(path=path, start=start, end=start + len(parts) - 1, text="\n".join(parts)))
         self.opened[source["id"]] = source
+        self.read_ids.setdefault(fact, set()).add(source["id"])
         self.record(
             "阅读文件", f"事实 {fact} · {path}:{start}–{source['end']}", fact=fact, sourceIds=[source["id"]]
         )
@@ -260,7 +274,7 @@ class Investigation:
         sid = short_text(proof.get("source"), 80)
         source = self.opened.get(sid)
         if source is None:
-            raise ValueError(f"事实 {fact}：来源编号 {sid} 未读，请先读取文件或选择已读编号 {list(self.opened)}")
+            raise CitationRangeError(f"事实 {fact}：来源编号 {sid} 未读，请先读取文件或选择已读编号 {list(self.opened)}")
         self.review_checks.append(f"事实 {fact} · {sid} 是本次调查已读取的来源")
         start, end = proof.get("startLine"), proof.get("endLine")
         if (type(start) is not int or type(end) is not int or
@@ -281,9 +295,8 @@ class Investigation:
         return LineProof(source=sid, readSource=sid, path=source["path"], startLine=start, endLine=end, quote=quote)
 
     def review(self, rows):
-        """Validate submitted facts and retain the checks reached during this submission for inspection."""
+        """Keep verified siblings and close a repeated explicit gap after no new source lines were seen."""
         self.review_checks.clear()
-        """Keep validated siblings and raise ValueError with actionable errors for the current submission."""
         if not isinstance(rows, list):
             raise ValueError("请提供 findings 数组")
         seen = set()
@@ -298,6 +311,15 @@ class Investigation:
             try:
                 finding = short_text(row.get("finding"), MAX_FINDING_CHARS)
                 evidence = row.get("evidence")
+                if evidence == [] and i not in self.checked:
+                    count = self.read_line_count(i)
+                    self.reasons[i] = finding
+                    if self.gap_sizes.get(i) == count:
+                        self.closed_gaps.add(i)
+                    else:
+                        self.gap_sizes[i] = count
+                        errors.append(f"第 {i} 项缺少证据：{finding}。请补查该项，再提交已读原文的行号")
+                    continue
                 if not isinstance(evidence, list) or not 1 <= len(evidence) <= 8:
                     raise ValueError("需要 1 至 8 条来自已读原文的引文")
                 proofs = [self.resolve_proof(proof, i) for proof in evidence]
@@ -309,16 +331,21 @@ class Investigation:
                                               end=proof["endLine"], text=proof["quote"]))
                     proof["source"] = selected["id"]
                 self.checked[i] = ReviewedFact(fact=i, finding=finding, evidence=proofs)
+                self.closed_gaps.discard(i)
+                self.gap_sizes.pop(i, None)
                 self.reasons.pop(i, None)
             except ValueError as exc:
+                self.gap_sizes.pop(i, None)
+                self.closed_gaps.discard(i)
                 if isinstance(exc, CitationRangeError):
                     range_errors.add(i)
                 self.reasons[i] = str(exc)
                 errors.append(f"第 {i} 项：{exc}")
                 self.record("引文校验未通过", str(exc), fact=i)
-        missing = [f"{i}: {fact}" for i, fact in enumerate(self.facts, 1) if i not in self.checked]
+        missing = [f"{i}: {fact}" for i, fact in enumerate(self.facts, 1)
+                   if i not in self.checked and i not in self.closed_gaps]
         only_ranges = bool(errors) and len(errors) == len(range_errors) and all(
-            i in self.checked or i in range_errors for i in range(1, len(self.facts) + 1))
+            i in self.checked or i in self.closed_gaps or i in range_errors for i in range(1, len(self.facts) + 1))
         if missing:
             errors.append("请修正并提交其余事实编号：" + "；".join(missing))
         if errors:
@@ -335,7 +362,7 @@ class Investigation:
         for row in self.findings:
             ids = list(dict.fromkeys(p["source"] for p in row["evidence"]))
             self.record(
-                "核对事实" if ids else "证据不足",
+                "核对事实" if ids else ("证据不足" if row["fact"] in self.gap_sizes else "未通过核验"),
                 row["finding"],
                 fact=row["fact"],
                 sourceIds=ids,
@@ -343,18 +370,27 @@ class Investigation:
             )
         return self.findings
 
-    def answer(self):
-        """Present the accepted findings beside their exact source excerpts."""
+    def answer(self, *, submission_missing=False):
+        """Show verified excerpts first and group unresolved facts by their actual outcome."""
+        notice = "本次未完成结论提交。"
+        if submission_missing and not self.checked and not self.gap_sizes:
+            return notice
         if not self.facts:
             return "本轮未能形成可核验的源码结论。"
         if not self.findings:
             self.finish_review()
         sections = []
+        gaps = []
         for row in self.findings:
             fact = re.sub(r"\[S\d+\]", "", self.facts[row["fact"] - 1])
             finding = re.sub(r"\[S\d+\]", "", row["finding"]).strip()
             if not row["evidence"]:
-                sections.append(f"**{fact}**\n\n源码证据不足。{finding}")
+                if row["fact"] in self.gap_sizes:
+                    gaps.append(f"- {fact}：源码证据不足。{finding}")
+                elif row["fact"] in self.reasons:
+                    gaps.append(f"- {fact}：引文未通过校验。{finding}")
+                else:
+                    gaps.append(f"- {fact}：未收到可核验的结论。")
                 continue
             excerpts = []
             for proof in row["evidence"]:
@@ -367,4 +403,8 @@ class Investigation:
                     mark = "`" * max(1, longest + 1)
                     excerpts.append(f"{mark}{quote}{mark} [{proof['source']}]")
             sections.append(f"**{fact}**\n\n{finding}\n\n" + "\n\n".join(excerpts))
+        if gaps:
+            sections.append("**尚未确认的事项**\n\n" + "\n".join(gaps))
+        if submission_missing:
+            sections.append(notice)
         return "\n\n".join(sections)

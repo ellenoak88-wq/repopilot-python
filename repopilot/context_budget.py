@@ -111,7 +111,9 @@ def compact_request(body, key, question, last_exchange, state, opened, summary, 
                     carry.append({"reopen": {k: output[k] for k in ("id", "path", "start", "end")}})
                 else:
                     carry.append(page(value, 0, 250)[0])
-        tail = [{"role": "user", "content": "上一批工具返回的预览，可按路径、事实或轮次重新读取。\n" + packed(carry)}]
+        instructions = [item for item in tail if item.get("role") == "user"]
+        tail = [{"role": "user", "content": "上一批工具返回的预览，可按路径、事实或轮次重新读取。\n" + packed(carry)},
+                *instructions]
     question_and_tail = base[1:] + tail
     # Allocate notes only after the most recent tool output. Count escaped JSON as sent,
     # particularly when an extract contains backslashes from a previous local fallback.

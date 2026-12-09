@@ -10,6 +10,67 @@ from repopilot.server import create_app
 from repopilot.store import Store
 
 
+@pytest.mark.parametrize("model", ["deepseek-flash", "gpt-6.2-sol"])
+@pytest.mark.parametrize("outcome", ["accepted", "ignored", "unsupported"])
+async def test_last_search_result_reaches_bounded_submission(model, outcome):
+    """Reproduce the Helm round-12 read against both wire protocols without contacting a provider."""
+    responses = model == "gpt-6.2-sol"
+    requests = []
+    path = "cmd/helm/helm.go"
+    marker = "runHelmFromLastRead()"
+
+    def provider(request):
+        body = json.loads(request.content)
+        requests.append(body)
+        n = len(requests)
+        tools = [t.get("function", t)["name"] for t in body["tools"]]
+        if n == 1:
+            name, args = "plan_search", {"facts": [{"fact": "入口", "terms": ["runHelm"]}]}
+        elif n < 12:
+            name, args = "search_lines", {"fact": 1, "terms": ["runHelm"]}
+        elif n == 12:
+            assert "read_file" in tools
+            name, args = "read_file", {"fact": 1, "path": path, "start": 25, "end": 60}
+        else:
+            assert n <= 14
+            assert tools == ["review_facts"]
+            choice = body["tool_choice"]
+            if n == 14 and outcome == "unsupported":
+                assert choice == "auto"
+            else:
+                assert choice.get("function", choice)["name"] == "review_facts"
+            history = body["input" if responses else "messages"]
+            assert "review_facts" in history[-1]["content"]
+            results = [json.loads(m.get("output", m.get("content"))) for m in history
+                       if m.get("role") == "tool" or m.get("type") == "function_call_output"]
+            assert any(marker in r.get("text", "") and r.get("id") == "S1" for r in results if isinstance(r, dict))
+            if outcome == "unsupported" and n == 13:
+                return httpx.Response(400, json={"error": {"message": "tool_choice not supported"}})
+            if outcome == "ignored":
+                if n == 14:
+                    return httpx.Response(200, json={"output": [{"type": "message", "content": [{"text": "跳过提交"}]}]}
+                                          if responses else {"choices": [{"message": {"content": "跳过提交"}}]})
+                name, args = "read_file", {"fact": 1, "path": path, "start": 25}
+            else:
+                name, args = "review_facts", {"findings": [{"fact": 1, "finding": "找到了入口。",
+                    "evidence": [{"source": "S1", "startLine": 25, "endLine": 25}]}]}
+        call = {"name": name, "arguments": json.dumps(args)}
+        if responses:
+            return httpx.Response(200, json={"output": [{"type": "function_call", "call_id": str(n), **call}]})
+        from conftest import provider_reply
+        return provider_reply((name, args))
+
+    result = await ask_agent(repo={"id": "helm/helm", "sha": "test", "demo": True},
+                             files=[{"path": path, "content": "\n" * 24 + marker}], question="入口在哪？",
+                             config={"model": model, "key": "test", "base": "https://test.invalid"},
+                             transport=httpx.MockTransport(provider))
+    assert len(requests) == (13 if outcome == "accepted" else 14)
+    if outcome == "ignored":
+        assert result["answer"] == "本次未完成结论提交。"
+    else:
+        assert marker in result["answer"] and "[S1]" in result["answer"]
+
+
 async def test_chat_follows_a_name_from_the_opened_caller(monkeypatch):
     store = Store(":memory:")
     files = [
@@ -59,7 +120,7 @@ async def test_chat_follows_a_name_from_the_opened_caller(monkeypatch):
     retry_read = ("read_file", {"fact": 2, "path": "policy.py", "start": 1})
     missing = ("review_facts", {"findings": [{"fact": 2, "finding": "缺少部署数据", "evidence": []}]})
     calls.insert(-1, retry_read)
-    calls.extend([retry_read, missing, retry_read, missing])
+    calls.extend([retry_read, missing])
     replies = iter(calls)
 
     def provider(request):
@@ -73,7 +134,7 @@ async def test_chat_follows_a_name_from_the_opened_caller(monkeypatch):
             assert "return check_limit(value)" in messages[-1]["content"]
         elif name == "read_file" and args["fact"] == 2:
             assert "还可重新生成" in messages[-1]["content"]
-            assert "需要 1 至 8 条" in messages[-1]["content"]
+            assert "第 2 项缺少证据" in messages[-1]["content"]
         message = {"tool_calls": [{"id": str(len(messages)), "type": "function",
                    "function": {"name": name, "arguments": json.dumps(args)}}]}
         return httpx.Response(200, json={"choices": [{"message": message}]})
@@ -105,7 +166,7 @@ async def test_chat_follows_a_name_from_the_opened_caller(monkeypatch):
         assert "源码证据不足" in result["answer"]
         assert result["appRelease"] == store.history(repo["id"])[-1]["appRelease"]
         assert next(replies, None) is None
-        assert [t["remaining"] for t in result["trace"] if t["label"] == "回答校验未通过"] == [3, 2, 1, 0]
+        assert [t["remaining"] for t in result["trace"] if t["label"] == "回答校验未通过"] == [3, 2]
         snapshot = result["evidenceSnapshot"]
         assert snapshot["citedIds"] == ["S3", "S4"]
         assert any(r["tool"] == "grep" and r["path"] == "service.py" for r in snapshot["retrieved"])
@@ -165,7 +226,33 @@ async def test_partial_review_retains_verified_facts_when_budget_ends():
             },
         )
     answer = inquiry.answer()
-    assert "`run myapp` [S1]" in answer and "当前内存" in answer and "源码证据不足" in answer
+    assert "`run myapp` [S1]" in answer and "当前内存：未收到可核验的结论" in answer
+
+
+async def test_four_invalid_submissions_end_with_verified_sibling_and_validation_reason():
+    from conftest import provider_reply
+    submitted = 0
+    def provider(request):
+        nonlocal submitted
+        messages = json.loads(request.content)["messages"]
+        if messages[-1]["role"] == "user":
+            return provider_reply(("plan_search", {"facts": [{"fact": label, "terms": ["marker"]}
+                                                              for label in ("入口", "配置")]}))
+        if messages[-1]["tool_call_id"] == "plan_search":
+            return provider_reply(("read_file", {"fact": 1, "path": "main", "start": 1}))
+        submitted += 1
+        assert submitted <= 4
+        rows = [{"fact": 2, "finding": "配置", "evidence": [{"source": "S1", "startLine": 9, "endLine": 9}]}]
+        if submitted == 1:
+            rows.append({"fact": 1, "finding": "启动入口", "evidence": [{"source": "S1", "startLine": 1, "endLine": 1}]})
+        return provider_reply(("review_facts", {"findings": rows}))
+
+    result = await ask_agent(repo={"id": "demo", "sha": "a", "demo": True},
+                             files=[{"path": "main", "content": "marker"}], question="入口与配置",
+                             config={"model": "fixture", "key": "test", "base": "https://test.invalid"},
+                             transport=httpx.MockTransport(provider))
+    assert submitted == 4 and "[S1]" in result["answer"]
+    assert "配置：引文未通过校验" in result["answer"] and "1–1" in result["answer"]
 
 async def test_finding_length_checked_for_all_facts():
     seq = iter(("S1", "S2"))
