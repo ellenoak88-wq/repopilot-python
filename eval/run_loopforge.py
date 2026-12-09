@@ -225,7 +225,7 @@ async def run(args):
                 raise ValueError("找不到评测仓库。")
             managed = documents.managed(repo["id"])
             ready_types = documents.ready(repo) if managed else []
-            async def search_documents(query, limit, prefix):
+            async def search_documents(query, limit=6, prefix=""):
                 return await documents.search(repo, query, limit, prefix)
             doc_search = search_documents if managed else None
             if "hybrid" in modes and (not ready_types if managed else retriever.routed_read_scope(repo, store.chunks(repo["id"]))[1] != "ready"):

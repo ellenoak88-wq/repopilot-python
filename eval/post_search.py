@@ -75,5 +75,5 @@ async def evaluate(store, snapshot, cases, split, src, document_search=None, doc
                          for metric, denominator in (("union", group_count), ("singleChunk", group_count),
                                                      ("hitQuestions", len(rows)), ("completeQuestions", len(rows)))}
     return dict(questions=len(rows), model=config["model"], effort=config["effort"], retries=retries,
-                wikiNavigationSha256=wiki_hash, protocol="investigate-v1: opened sources and final citations",
+                wikiNavigationSha256=wiki_hash, protocol="conversation-v2: opened sources and final citations",
                 **scores)
