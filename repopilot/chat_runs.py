@@ -2,6 +2,7 @@
 import json
 import os
 import time
+from datetime import datetime
 
 from .execution_view import USAGE_KEYS
 from .model_resilience import ModelCircuits
@@ -159,32 +160,44 @@ class ChatRuns:
         return json.loads(row[0]) if row else None
 
     def session_usage(self, repo, session, exclude=""):
-        """Sum durable snapshots including stopped runs and legacy answers with reported usage."""
-        rows = self.db.execute("""SELECT u.payload FROM chat_run_usage u JOIN chat_runs r ON r.id=u.run_id
+        """Return cumulative reported usage and the latest turn outside the optionally excluded live run."""
+        rows = self.db.execute("""SELECT u.payload,r.updated_at FROM chat_run_usage u JOIN chat_runs r ON r.id=u.run_id
             WHERE r.repo=? AND r.session_id=? AND r.id<>? ORDER BY r.updated_at,r.id""",
             (repo, session, exclude)).fetchall()
         latest = None
+        snapshot_time = None
         totals = dict.fromkeys(USAGE_KEYS, 0)
         missing = 0
         def add(usage):
             for key in USAGE_KEYS:
                 totals[key] += usage.get(key, 0)
-        for (payload,) in rows:
+        for payload, snapshot_time in rows:
             event = json.loads(payload)
             add(event["usage"])
-            latest = event.get("contextUsage")
+            latest = {"usage": event["usage"], "contextUsage": event.get("contextUsage")}
         run = self.store.field("c.payload", "runId")
-        old = self.db.execute(f"""SELECT {self.store.field("c.payload", "usage")} FROM chats c
+        old = self.db.execute(f"""SELECT {self.store.field("c.payload", "usage")},
+            {self.store.field("c.payload", "contextUsage")}, {self.store.field("c.payload", "createdAt")} FROM chats c
             WHERE c.repo=? AND c.session_id=? AND COALESCE({run},'')<>?
-            AND NOT EXISTS (SELECT 1 FROM chat_run_usage u WHERE u.run_id={run})""",
+            AND NOT EXISTS (SELECT 1 FROM chat_run_usage u WHERE u.run_id={run}) ORDER BY c.id""",
             (repo, session, exclude or "!")).fetchall()
-        for (raw,) in old:
+        for raw, _, _ in old:
             usage = json.loads(raw) if raw else {}
             if usage.get("reportedRounds"):
                 add(usage)
             else:
                 missing += 1
-        return dict(usage=totals, contextUsage=latest, missingTurns=missing, legacyTurns=len(old))
+        if old:
+            raw, context, created = old[-1]
+            try:
+                saved_at = datetime.fromisoformat(created).timestamp() if created else 0
+            except (ValueError, TypeError, OverflowError):
+                saved_at = 0
+            if snapshot_time is None or saved_at > snapshot_time:
+                latest = {"usage": json.loads(raw) if raw else None,
+                          "contextUsage": json.loads(context) if context else None}
+        return dict(usage=totals, lastTurn=latest, contextUsage=latest["contextUsage"] if latest else None,
+                    missingTurns=missing, legacyTurns=len(old))
 
     def _transition(self, row, state, *, lease=0):
         self.db.execute("UPDATE chat_runs SET state=?,lease_until=?,dispatch_after=?,updated_at=? WHERE id=?",

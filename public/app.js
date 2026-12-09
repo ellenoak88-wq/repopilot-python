@@ -108,11 +108,11 @@ const sidebarUI = createSidebar({
   loadSessions:repo=>api('/api/sessions?' + new URLSearchParams({repo})),
 });
 const el = (tag, className, text) => { const node = document.createElement(tag); if (className) node.className = className; if (text !== undefined) node.textContent = text; return node; };
-const meter = usageMeter($('usage-menu'), el);
+const meter = usageMeter($('token-menu'), $('context-menu'));
 function refreshUsage(exclude = '') {
   if (!active || !currentSession) return;
   const params = new URLSearchParams({repo: active.id, session: currentSession.id, exclude});
-  meter.refresh(() => api('/api/chat/usage?' + params));
+  meter.refresh(() => api('/api/chat/usage?' + params), Boolean(exclude));
 }
 async function api(path, body, signal) {
   const response = await fetch(path, body === undefined ? {signal} : { signal, method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });

@@ -44,8 +44,14 @@ def test_detail_survives_event_prune_and_totals_count_all_turns_once():
         runs.fail("run", epoch, "interrupted")
         runs.prune(-1)
         assert runs.tool_detail("run", 1, "a") == preview
+        assert runs.session_usage(repo, session)["lastTurn"] == {"usage": usage, "contextUsage": {"used": 5}}
+        assert runs.session_usage(repo, session, "run")["lastTurn"] is None
         for _ in range(22):
             store.add_chat(repo, {"question": "q", "answer": "a", "usage": usage}, session)
         assert runs.session_usage(repo, session)["usage"]["input"] == 23 * 5
         assert runs.session_usage(repo, session, "run")["usage"]["input"] == 22 * 5
         assert runs.session_usage(repo, "other")["usage"]["input"] == 0
+        later = usage_snapshot({"prompt_tokens": 20, "completion_tokens": 1})
+        store.add_chat(repo, {"question": "q", "answer": "a", "usage": later,
+                              "createdAt": "2099-01-01T00:00:00+00:00"}, session)
+        assert runs.session_usage(repo, session)["lastTurn"] == {"usage": later, "contextUsage": None}

@@ -56,9 +56,13 @@
       <section class="conversation" aria-label="对话">
         <div id="messages" class="messages" aria-live="polite"></div><details class="chat-sources"><summary>引用与证据 <span id="source-count">0</span></summary><div id="sources" class="sources"><p class="empty-note">提问后，在这里查看回答所依据的源码片段。</p></div></details><form id="chat-form" class="composer"><label for="question" class="sr-only">关于仓库的问题</label><textarea id="question" rows="2" maxlength="2000" placeholder="例如：一个请求从入口到数据层，经过哪些文件？" required></textarea>
           <div class="composer-toolbar">
-            <details id="usage-menu" class="usage-menu">
-              <summary aria-label="查看本会话 token 用量与上下文占用"><svg width="15" height="16" viewBox="0 0 18 20" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><ellipse cx="9" cy="4" rx="6.5" ry="2.6"/><path d="M2.5 4v10.5c0 3.6 13 3.6 13 0V4M2.5 9c0 3.6 13 3.6 13 0"/></svg><span data-total>— tok</span><span data-cache>缓存命中 —</span><i aria-hidden="true"></i><span data-context>—</span></summary>
-              <section class="usage-pop"><strong>会话用量</strong><dl></dl><p></p></section>
+            <details id="token-menu" class="usage-menu" name="composer-usage">
+              <summary aria-label="查看 token 用量"><svg width="15" height="16" viewBox="0 0 18 20" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><ellipse cx="9" cy="4" rx="6.5" ry="2.6"/><path d="M2.5 4v10.5c0 3.6 13 3.6 13 0V4M2.5 9c0 3.6 13 3.6 13 0"/></svg><span data-total>— tok</span></summary>
+              <dl class="usage-pop"><dt>本次 token 用量</dt><dd data-turn>—</dd><dt>累计 token 用量</dt><dd data-session>—</dd></dl>
+            </details>
+            <details id="context-menu" class="usage-menu" name="composer-usage">
+              <summary aria-label="查看上下文占用"><i class="context-ring" aria-hidden="true"></i><span data-context>—</span></summary>
+              <dl class="usage-pop"><dt>当前上下文长度 / 最大上下文长度</dt><dd data-length>— / —</dd></dl>
             </details>
             <button id="model-toggle" class="model-toggle" type="button" aria-expanded="false" aria-controls="model-panel" aria-label="选择模型与推理等级">
               <span id="model-name">选择模型</span><span id="effort-name"></span><i class="picker-caret" aria-hidden="true"></i>
