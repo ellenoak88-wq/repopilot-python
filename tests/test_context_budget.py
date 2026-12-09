@@ -23,7 +23,7 @@ def test_provider_profile_clamps_input_and_output(monkeypatch):
     monkeypatch.setenv("REPOPILOT_MODEL_LIMITS", packed({CFG["base"]: {CFG["model"]: {
         "inputCap": 131072, "window": 131072, "maxOutput": 12000}}}))
     assert policy({**CFG, "effort": "high"}) == {
-        "input": 118048, "output": 12000, "trigger": 85, "target": 50, "evidence": 65}
+        "window": 131072, "input": 118048, "output": 12000, "trigger": 85, "target": 50, "evidence": 65}
 
 
 @pytest.mark.parametrize("key", ["messages", "input"])
@@ -124,7 +124,9 @@ class Journal:
 
 
 @pytest.mark.parametrize("large", [False, True])
-async def test_agent_pressure_and_replay_with_valid_citations(large):
+async def test_agent_pressure_and_replay_with_valid_citations(large, monkeypatch):
+    # A freshly executed last round may take a different time from the failed owner's round.
+    monkeypatch.setattr("repopilot.agent.perf_counter", lambda: 1.0)
     requests = []
     calls = iter(investigation_calls("a.py", "marker = 1", "found"))
     def provider(req):

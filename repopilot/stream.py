@@ -49,6 +49,7 @@ async def read_sse(chunks):
 
 async def consume_provider_stream(response, responses_api, on_delta, *, capture_reasoning=False) -> dict[str, Any]:
     text, calls, completed, final_response = "", {}, False, None
+    usage = {}
     reasoning = []
     async for event in read_sse(response.aiter_bytes()):
         if event == "[DONE]":
@@ -67,6 +68,8 @@ async def consume_provider_stream(response, responses_api, on_delta, *, capture_
             if data.get("type") == "response.completed":
                 final_response, completed = data.get("response"), True
         else:
+            if isinstance(data.get("usage"), dict):
+                usage = data["usage"]
             choice = (data.get("choices") or [{}])[0]
             delta = choice.get("delta") or {}
             if delta.get("content"):
@@ -92,4 +95,4 @@ async def consume_provider_stream(response, responses_api, on_delta, *, capture_
     message = {"content": text, "tool_calls": list(calls.values())}
     if reasoning:
         message["reasoning_content"] = "".join(reasoning)
-    return {"choices": [{"message": message}]}
+    return {"choices": [{"message": message}], **({"usage": usage} if usage else {})}

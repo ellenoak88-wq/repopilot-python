@@ -1,3 +1,4 @@
+import { executionPanel, usageMeter } from './execution.js';
 import { createSidebar } from './sidebar.js';
 import { createSessionSync } from './session-sync.js';
 import { createSections } from './sections.js';
@@ -107,6 +108,12 @@ const sidebarUI = createSidebar({
   loadSessions:repo=>api('/api/sessions?' + new URLSearchParams({repo})),
 });
 const el = (tag, className, text) => { const node = document.createElement(tag); if (className) node.className = className; if (text !== undefined) node.textContent = text; return node; };
+const meter = usageMeter($('usage-menu'), el);
+function refreshUsage(exclude = '') {
+  if (!active || !currentSession) return;
+  const params = new URLSearchParams({repo: active.id, session: currentSession.id, exclude});
+  meter.refresh(() => api('/api/chat/usage?' + params));
+}
 async function api(path, body, signal) {
   const response = await fetch(path, body === undefined ? {signal} : { signal, method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   if (response.status === 401) { window.location.replace('/login'); throw Error('请重新登录。'); }
@@ -250,7 +257,7 @@ function renderAnswer(container, item) {
     paragraph.replaceWith(heading);
   }
 }
-function answerEvidence(item, content) {
+function answerEvidence(item, content, execution) {
   const byId = new Map(item.sources.map(source => [source.id, source]));
   const cited = new Set(Array.from(content.querySelectorAll('.citation'), button => button.dataset.sourceId));
   const ordered = new Set([...cited, ...byId.keys()]);
@@ -271,6 +278,15 @@ function answerEvidence(item, content) {
       const snapshot = el('details', 'evidence-snapshot'); snapshot.dataset.snapshot = id;
       snapshot.append(control); appendSnapshot(snapshot, source); parent.append(snapshot);
     }
+    const proofs = (item.investigationRecord?.facts || []).flatMap(f => f.evidence || []);
+    const origin = proofs.find(p => p.source === id)?.readSource || id;
+    const step = item.trace?.find(s => s.readSource === origin);
+    if (step) {
+      const link = el('button', 'evidence-origin', '查看读取过程');
+      link.type = 'button';
+      link.onclick = () => execution.reveal(step);
+      parent.append(link);
+    }
   }
   if (ordered.size > 1) section.append(more);
   return section;
@@ -286,11 +302,20 @@ function addMessage(item) {
   if (historical(item)) label.append(el('small', '', `历史版本 · ${(item.repoSha || '未知').slice(0, 7)} · 当前源码已更新`));
   if (item.versionInferred) label.append(el('small', '', '版本由迁移时索引推定'));
   const content = el('div', 'message-content'); renderAnswer(content, item);
-  const trace = el('details', 'trace'); trace.append(el('summary', '', `${item.trace.length} 个执行步骤 · 查看工具记录`));
-  const steps = el('ol'); item.trace.forEach(s => steps.append(el('li', '', `${s.label} — ${s.detail}`))); trace.append(steps);
-  assistant.append(label, content);
-  if (item.sources.length) assistant.append(answerEvidence(item, content));
-  assistant.append(trace);
+  const params = {repo: active?.id, session: currentSession?.id, run: item.runId || item.id};
+  const execution = executionPanel(item, el, event => api('/api/chat/run/tool?' + new URLSearchParams({
+    ...params, call: event.callId, round: event.round,
+  })), id => {
+    const source = item.sources.find(s => s.id === id);
+    if (!source) return;
+    if (canReadCurrent(item)) return readSource(item, source);
+    renderSources(item);
+    document.querySelector('.chat-sources').open = true;
+    const snapshot = $('source-' + id);
+    if (snapshot) { snapshot.open = true; snapshot.querySelector('summary').focus(); }
+  });
+  assistant.append(label, execution.panel, content);
+  if (item.sources.length) assistant.append(answerEvidence(item, content, execution));
   if (item.sessionSummary?.topics.length) {
     const { topics, olderTurns } = item.sessionSummary;
     const details = el('details', 'session-summary');
@@ -303,7 +328,7 @@ function addMessage(item) {
     assistant.append(details);
   }
   $('messages').append(user, assistant);
-  return { assistant, content, label, steps, trace };
+  return { assistant, content, label, execution };
 }
 function applyChatUpdates(items) {
   if (!items.length) return;
@@ -312,9 +337,17 @@ function applyChatUpdates(items) {
   const messages = $('messages');
   const nearBottom = messages.scrollHeight - messages.clientHeight - messages.scrollTop < 48;
   const oldTop = messages.scrollTop;
+  const expanded = new Set([...messages.querySelectorAll('.execution[open], .execution details[open]')].map(executionKey));
+  function executionKey(node) {
+    return JSON.stringify([node.closest('.execution').dataset.execution, node.closest('[data-round]')?.dataset.round, node.dataset.call]);
+  }
   history = [...byId.values()].sort((a, b) => a.id - b.id);
   messages.replaceChildren();
   history.forEach(addMessage);
+  for (const node of messages.querySelectorAll('.execution, .execution details')) {
+    if (expanded.has(executionKey(node))) node.open = true;
+  }
+  refreshUsage();
   messages.scrollTop = nearBottom ? messages.scrollHeight : oldTop;
   renderSources(history.at(-1));
   refreshSessionList().catch(() => {});
@@ -549,6 +582,7 @@ function detachChat() {
 
 function watchChat(run) {
   detachChat();
+  refreshUsage(run?.id);
   if (!run) return;
   const item = {...run, answer: '', sources: [], trace: [], mode: 'agent'};
   $('messages').querySelector('.empty-chat')?.remove();
@@ -607,6 +641,7 @@ function watchChat(run) {
     detachChat();
     if (result) applyChatUpdates([result]);
     else {
+      refreshUsage();
       status.textContent = label;
       view.content.textContent = label;
     }
@@ -681,10 +716,10 @@ function watchChat(run) {
             }
             renderSources(item);
           }
+          if (event.type === 'usage') meter.update(event);
           if (event.type === 'step') {
             item.trace.push(event);
-            view.steps.append(el('li', '', event.label + ' — ' + event.detail));
-            view.trace.querySelector('summary').textContent = event.label + ' · ' + item.trace.length + ' 个执行步骤';
+            view.execution.append(event);
           }
           if (event.type === 'done') {
             finish(event.result);

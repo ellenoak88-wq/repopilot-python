@@ -3,6 +3,7 @@ import json
 import os
 import time
 
+from .execution_view import USAGE_KEYS
 from .model_resilience import ModelCircuits
 
 ACTIVE = ("queued", "running", "pausing", "paused")
@@ -54,6 +55,14 @@ class ChatRuns:
                 CREATE UNIQUE INDEX IF NOT EXISTS chat_runs_active_session
                     ON chat_runs(session_id) WHERE state IN {ACTIVE_SQL};
                 CREATE INDEX IF NOT EXISTS chat_runs_dispatch ON chat_runs(state,dispatch_after);
+                CREATE TABLE IF NOT EXISTS chat_tool_details (
+                    run_id TEXT NOT NULL REFERENCES chat_runs(id) ON DELETE CASCADE,
+                    round_no INTEGER NOT NULL, call_id TEXT NOT NULL, payload TEXT NOT NULL,
+                    PRIMARY KEY(run_id,round_no,call_id)
+                );
+                CREATE TABLE IF NOT EXISTS chat_run_usage (
+                    run_id TEXT PRIMARY KEY REFERENCES chat_runs(id) ON DELETE CASCADE, payload TEXT NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS chat_run_steps (
                     run_id TEXT NOT NULL REFERENCES chat_runs(id) ON DELETE CASCADE,
                     position INTEGER NOT NULL, name TEXT NOT NULL, result TEXT NOT NULL,
@@ -125,11 +134,57 @@ class ChatRuns:
     def _append(self, row, events):
         if not events:
             return
+        visible = []
+        for event in events:
+            if event["type"] == "tool-detail":
+                self.db.execute("""INSERT INTO chat_tool_details VALUES (?,?,?,?)
+                    ON CONFLICT(run_id,round_no,call_id) DO UPDATE SET payload=excluded.payload""",
+                    (row["id"], event["round"], event["callId"], dumps(event["payload"])))
+            else:
+                visible.append(event)
+                if event["type"] == "usage":
+                    self.db.execute("""INSERT INTO chat_run_usage VALUES (?,?)
+                        ON CONFLICT(run_id) DO UPDATE SET payload=excluded.payload""", (row["id"], dumps(event)))
+        events = visible
         seq = row["seq"]
         self.db.executemany("INSERT INTO chat_run_events VALUES (?,?,?)",
                             [(row["id"], seq + i, dumps(event)) for i, event in enumerate(events, 1)])
         self.db.execute("UPDATE chat_runs SET seq=?, updated_at=? WHERE id=?",
                         (seq + len(events), self.clock(), row["id"]))
+
+    def tool_detail(self, run_id, round_no, call_id):
+        """Read one recorded tool result after the caller has verified the run's session."""
+        row = self.db.execute("SELECT payload FROM chat_tool_details WHERE run_id=? AND round_no=? AND call_id=?",
+                              (run_id, round_no, call_id)).fetchone()
+        return json.loads(row[0]) if row else None
+
+    def session_usage(self, repo, session, exclude=""):
+        """Sum durable snapshots including stopped runs and legacy answers with reported usage."""
+        rows = self.db.execute("""SELECT u.payload FROM chat_run_usage u JOIN chat_runs r ON r.id=u.run_id
+            WHERE r.repo=? AND r.session_id=? AND r.id<>? ORDER BY r.updated_at,r.id""",
+            (repo, session, exclude)).fetchall()
+        latest = None
+        totals = dict.fromkeys(USAGE_KEYS, 0)
+        missing = 0
+        def add(usage):
+            for key in USAGE_KEYS:
+                totals[key] += usage.get(key, 0)
+        for (payload,) in rows:
+            event = json.loads(payload)
+            add(event["usage"])
+            latest = event.get("contextUsage")
+        run = self.store.field("c.payload", "runId")
+        old = self.db.execute(f"""SELECT {self.store.field("c.payload", "usage")} FROM chats c
+            WHERE c.repo=? AND c.session_id=? AND COALESCE({run},'')<>?
+            AND NOT EXISTS (SELECT 1 FROM chat_run_usage u WHERE u.run_id={run})""",
+            (repo, session, exclude or "!")).fetchall()
+        for (raw,) in old:
+            usage = json.loads(raw) if raw else {}
+            if usage.get("reportedRounds"):
+                add(usage)
+            else:
+                missing += 1
+        return dict(usage=totals, contextUsage=latest, missingTurns=missing, legacyTurns=len(old))
 
     def _transition(self, row, state, *, lease=0):
         self.db.execute("UPDATE chat_runs SET state=?,lease_until=?,dispatch_after=?,updated_at=? WHERE id=?",

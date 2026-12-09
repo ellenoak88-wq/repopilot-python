@@ -2,11 +2,13 @@
 import asyncio
 import json
 import re
+from time import perf_counter
 from typing import Any
 from urllib.parse import quote
 
 import httpx
 
+from .execution_view import usage_snapshot, tool_preview, line_ranges
 from . import telemetry
 from .chat_history import TOOLS as HISTORY_TOOLS
 from .context_budget import handoff, packed, page, prepare_round
@@ -46,21 +48,21 @@ async def ask_agent(*, repo, files, question, history=None, config=None, on_even
     def remember_hits(hits):
         remember("grep", hits.get("lines", []))
         remember("文件名匹配", [{"path": p} for p in hits.get("matchingPaths", [])])
-    usage_totals = {"input": 0, "output": 0, "reportedRounds": 0}
+    usage_totals = {"input": 0, "output": 0, "reportedRounds": 0, "requests": 0,
+                    "cachedInput": 0, "cacheReportedInput": 0, "cacheReports": 0}
+    context_usage = None
+    round_no = 0
     tool_calls = 0
     emit = on_event or (lambda _: None)
 
     def tally_usage(usage):
-        inputs = usage.get("input_tokens", usage.get("prompt_tokens"))
-        outputs = usage.get("output_tokens", usage.get("completion_tokens"))
-        if isinstance(inputs, int) and isinstance(outputs, int):
-            usage_totals["input"] += inputs
-            usage_totals["output"] += outputs
-            usage_totals["reportedRounds"] += 1
+        for key, amount in usage_snapshot(usage).items():
+            usage_totals[key] += amount
 
     def record(label, detail, **fields):
-        trace.append({"label": label, "detail": detail, **fields})
-        emit({"type": "step", "label": label, "detail": detail, **fields})
+        entry = {"label": label, "detail": detail, "round": round_no, **fields}
+        trace.append(entry)
+        emit({"type": "step", **entry})
 
     def cite(chunk):
         for source in sources:
@@ -152,6 +154,7 @@ async def ask_agent(*, repo, files, question, history=None, config=None, on_even
         tally_usage(archive_result["usage"])
         previous_summary = archive_result["summary"]
         compact_calls += 1
+        record("压缩会话历史", f"第 {archive_result['start']}–{archive_result['end']} 条 · {archive_result['method']}")
     if previous_summary:
         messages.insert(1, {"role": "user", "content": "较早对话交接，仅作历史线索：" + previous_summary})
     responses_api = uses_responses(config["model"])
@@ -186,6 +189,7 @@ async def ask_agent(*, repo, files, question, history=None, config=None, on_even
                 await checkpoint()
             if round_index >= deadline or inquiry.findings or history_answer:
                 break
+            round_no = round_index + 1
             available = inquiry.tools
             if history_view and history_view.params[2]:
                 available = [*available, *HISTORY_TOOLS]
@@ -213,6 +217,8 @@ async def ask_agent(*, repo, files, question, history=None, config=None, on_even
                     body["max_completion_tokens"] = budget
             if on_event:
                 body["stream"] = True
+                if not responses_api:
+                    body["stream_options"] = {"include_usage": True}
             if context_policy:
                 key = "input" if responses_api else "messages"
                 decision = await step(f"context:{round_index}", lambda: prepare_round(
@@ -220,9 +226,11 @@ async def ask_agent(*, repo, files, question, history=None, config=None, on_even
                     trace=trace, previous=previous_summary, history=history, config=config,
                     transport=compaction_transport or transport, allow_model=compact_calls < 2))
                 if decision["compacted"]:
-                    tally_usage(decision["usage"])
+                    if decision["attempted"]:
+                        tally_usage(decision["usage"])
                     body[key][:] = decision["items"]
-                    record("压缩调查上下文", f"估算 {decision['before']} → {decision['after']} token")
+                    record("压缩调查上下文", f"估算 {decision['before']} → {decision['after']} token",
+                           retained={sid: line_ranges(lines) for sid, lines in decision["shown"].items()})
                     previous_summary = decision["summary"]
                     compact_calls += int(decision["attempted"])
                     inquiry.narrow_reads = decision["narrow"]
@@ -239,6 +247,7 @@ async def ask_agent(*, repo, files, question, history=None, config=None, on_even
             exchange_start = len(body[key])
             endpoint = "responses" if responses_api else "chat/completions"
             async def request_round():
+                started = perf_counter()
                 with telemetry.operation("llm.round") as span:
                     streaming = False
                     try:
@@ -266,10 +275,23 @@ async def ask_agent(*, repo, files, question, history=None, config=None, on_even
                     if result.get("error") or result.get("status") == "failed":
                         classify_provider_error(result.get("error"))
                         raise ValueError("模型响应失败，请重试或更换模型。")
-                return [result, bool(streaming)]
+                return [result, bool(streaming), round((perf_counter() - started) * 1000)]
 
-            result, _ = await step(f"model:{round_index}", lambda: retry.run(request_round, emit, checkpoint))
-            tally_usage(result.get("usage") or {})
+            response_step = await step(f"model:{round_index}", lambda: retry.run(request_round, emit, checkpoint))
+            result = response_step[0]
+            reported = result.get("usage") or {}
+            tally_usage(reported)
+            if context_policy:
+                actual = reported.get("input_tokens", reported.get("prompt_tokens"))
+                measured = type(actual) is int and actual >= 0
+                context_usage = dict(used=actual if measured else decision["after"], estimated=not measured,
+                                     window=context_policy.get("window"), inputLimit=context_policy["input"],
+                                     outputReserve=budget, model=config["model"], round=round_no)
+            elapsed = f" · {response_step[2]} ms" if len(response_step) > 2 else ""
+            counts = usage_snapshot(reported)
+            tokens = f"输入 {counts['input']} / 输出 {counts['output']} tok" if counts["reportedRounds"] else "服务商未报告用量"
+            record("模型返回", tokens + elapsed)
+            emit({"type": "usage", "usage": usage_totals.copy(), "contextUsage": context_usage})
             if responses_api:
                 output = result.get("output", [])
                 response_input.extend(output)  # Includes reasoning.encrypted_content and call IDs.
@@ -304,6 +326,7 @@ async def ask_agent(*, repo, files, question, history=None, config=None, on_even
                 tool_calls += 1
                 name = call["function"]["name"]
                 async def execute_tool() -> Any:
+                    started = perf_counter()
                     try:
                         args = json.loads(call["function"].get("arguments") or "{}")
                         if not isinstance(args, dict):
@@ -339,10 +362,21 @@ async def ask_agent(*, repo, files, question, history=None, config=None, on_even
                     except (ValueError, KeyError, TypeError) as e:
                         record("工具参数需修正", str(e))
                         output = {"error": str(e), "requireLookup": not isinstance(e, CitationRangeError)}
-                    return output
+                    return {"toolResult": output, "durationMs": round((perf_counter() - started) * 1000)}
 
-                output = await step(f"tool:{round_index}:{call['id']}", execute_tool, capture=True)
+                wrapped = await step(f"tool:{round_index}:{call['id']}", execute_tool, capture=True)
+                timed = isinstance(wrapped, dict) and "toolResult" in wrapped
+                output = wrapped["toolResult"] if timed else wrapped
+
+                def report_call(value):
+                    preview = tool_preview(call["function"].get("arguments"), value)
+                    emit({"type": "tool-detail", "round": round_no, "callId": call["id"], "payload": preview})
+                    source = value.get("id") if name == "read_file" and isinstance(value, dict) else None
+                    record("工具调用", name, tool=name, callId=call["id"], elapsedMs=wrapped["durationMs"] if timed else None,
+                           failed=isinstance(value, dict) and "error" in value, readSource=source)
+
                 if name == "read_history" and isinstance(output, dict) and output.get("quotedHistory"):
+                    report_call(output)
                     quote_text = re.sub(r"\[S(\d+)\]", r"〔历史来源 S\1〕", output["quotedHistory"])
                     history_answer = f"对话 · 第 {output['turn']} 条记录\n\n{quote_text}"
                     break
@@ -358,6 +392,7 @@ async def ask_agent(*, repo, files, question, history=None, config=None, on_even
                     numbered = "\n".join(f"{n}: {line}" for n, line in
                                          enumerate(output["text"].split("\n"), output["start"]))
                     output = {**output, "text": numbered}
+                report_call(output)
                 encoded = json.dumps(output, ensure_ascii=False)
                 messages.append({"role": "tool", "tool_call_id": call["id"], "content": encoded})
                 if responses_api:
@@ -371,7 +406,7 @@ async def ask_agent(*, repo, files, question, history=None, config=None, on_even
     telemetry.record_citations(len(cited))
     extras = {}
     if context_policy:
-        extras.update(investigationRecord=inquiry.export_record(repo, trace), contextRounds=context_stats)
+        extras.update(contextUsage=context_usage, investigationRecord=inquiry.export_record(repo, trace), contextRounds=context_stats)
     if archive_result:
         extras["historyCompaction"] = archive_result
     return dict(evidenceSnapshot={"retrieved": evidence_log, "citedIds": cited}, answer=answer, sources=sources, toolCalls=tool_calls, usage=usage_totals, trace=trace, mode="agent", model=config["model"], effort=config.get("effort", "default"), **extras)

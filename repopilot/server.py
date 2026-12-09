@@ -42,7 +42,7 @@ from .auto_wiki import AutoWiki
 from .wiki_author import write_articles
 
 ROOT = Path(__file__).resolve().parent.parent
-ASSETS = {"/": "index.html", **{f"/{name}": name for name in ("app.js", "feedback.js", "style.css", "render.js", "sse.js", "reader.js", "model-order.js", "explorer.js", "checklist.js", "discovery.js", "document-index.js", "wiki.js", "sections.js", "session-list.js", "session-sync.js", "sidebar.js", "vendor/marked.js", "vendor/purify.js")}}
+ASSETS = {"/": "index.html", **{f"/{name}": name for name in ("app.js", "execution.js", "feedback.js", "style.css", "render.js", "sse.js", "reader.js", "model-order.js", "explorer.js", "checklist.js", "discovery.js", "document-index.js", "wiki.js", "sections.js", "session-list.js", "session-sync.js", "sidebar.js", "vendor/marked.js", "vendor/purify.js")}}
 SECURITY_HEADERS = {
     "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer", "Cache-Control": "no-store",
     "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
@@ -449,6 +449,21 @@ def _workspace_app(*, importer, agent, port, discovery_transport, embedder, wiki
                 raise ApiError(404, "该文件不在当前仓库索引中。")
             return {**file, "sha": repo["sha"], "indexVersion": repo["indexVersion"],
                     "demo": repo.get("demo", False), "lines": len(file["content"].split("\n"))}
+        if path == "/api/chat/usage":
+            repo = get_repo(q.get("repo"))
+            session = q.get("session", "")
+            if not store.get_session(repo["id"], session):
+                raise ApiError(404, "会话不存在。")
+            return runs.session_usage(repo["id"], session, q.get("exclude", ""))
+        if path == "/api/chat/run/tool":
+            run = get_chat_run(q.get("repo"), q.get("session"), q.get("run"))
+            number = q.get("round", "")
+            if not number.isascii() or not number.isdigit() or len(number) > 3:
+                raise ApiError(400, "工具轮次无效。")
+            detail = runs.tool_detail(run["id"], int(number), q.get("call", ""))
+            if detail is None:
+                raise ApiError(404, "没有此工具的详细记录。")
+            return detail
         if path == "/api/chat/run/events":
             run = get_chat_run(q.get("repo"), q.get("session"), q.get("run"))
             run_id = run["id"]

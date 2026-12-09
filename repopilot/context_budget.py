@@ -50,7 +50,7 @@ def policy(config):
     budget = min(cap, window - output - 1024)
     if budget < 4096 or output < 1:
         raise ValueError("模型窗口不足，请检查输入上限、模型窗口和输出预留")
-    return {"input": budget, "output": output, "trigger": 85, "target": 50, "evidence": 65}
+    return {"window": window, "input": budget, "output": output, "trigger": 85, "target": 50, "evidence": 65}
 
 
 def request_size(body, key):

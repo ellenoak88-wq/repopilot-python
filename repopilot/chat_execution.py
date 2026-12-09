@@ -25,7 +25,7 @@ class Progress:
     def emit(self, event):
         if self.position < len(self.saved):
             return
-        if event["type"] in {"retry-wait", "retry-start", "retry-end"}:
+        if event["type"] in {"retry-wait", "retry-start", "retry-end", "usage"}:
             self.runs.retry_event(self.run_id, self.epoch, event)
             self.preview_changed.set()
         elif event["type"] == "answer-reset":
