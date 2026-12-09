@@ -4,7 +4,7 @@ import json
 import httpx
 import pytest
 
-from repopilot.legacy_agent import ask_agent
+from repopilot.agent import ask_agent
 from repopilot.answer_writer import writing_packet
 from repopilot.models import MODEL_OPTIONS, select_model
 from repopilot.stream import consume_provider_stream, read_sse

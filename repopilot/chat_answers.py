@@ -13,8 +13,6 @@ from .models import select_model
 from .model_resilience import ChatRetry, ModelCircuits
 from .release import app_release
 from .store import now
-from .agent import ask_agent as conversational_agent
-from .legacy_agent import ask_agent as legacy_agent
 
 
 class ChatAnswers:
@@ -27,9 +25,6 @@ class ChatAnswers:
     def freeze(self, repo, session_id, question, config, auto_wiki):
         """Capture conversation hints and version identifiers without persisting provider credentials."""
         original = question
-        harness = os.getenv("REPOPILOT_QA_ENGINE", "conversation")
-        if harness not in ("conversation", "investigation"):
-            raise ValueError("未知的问答执行器")
         version = os.getenv("REPOPILOT_CONTEXT_POLICY", "v2")
         if version == "v2":
             until = self.store.db.execute("SELECT coalesce(max(id),0) FROM chats WHERE repo=? AND session_id=?",
@@ -43,8 +38,6 @@ class ChatAnswers:
             context = dict(contextPolicy="v2", historyUntil=until, budget=limits, recent=recent,
                            previousSummary=prior["summary"], archive=archive, lastInvestigation=record,
                            summary=None, handoff=None)
-            if latest and harness == "conversation":
-                context["priorEvidence"] = history_view.latest_evidence(latest, repo)
             # Retry uses the stored effective question, including earlier regenerations.
             if REGENERATE.fullmatch(original.strip()):
                 eligible = self.store.context_history(repo["id"], session_id, repo["indexVersion"], HISTORY_LIMIT)
@@ -59,7 +52,6 @@ class ChatAnswers:
         return {
             "repo": repo["id"], "sessionId": session_id, "question": original, "effectiveQuestion": question,
             "repoSha": repo["sha"], "indexVersion": repo["indexVersion"], "mode": "investigate", "composeFinal": True,
-            "qaEngine": harness,
             "model": config["model"], "effort": config.get("effort", "default"),
             "provider": hashlib.sha256(config["base"].encode()).hexdigest(), "trace": telemetry.outgoing_headers(),
             **context,
@@ -74,9 +66,6 @@ class ChatAnswers:
         if request.get("mode", "investigate") != "investigate":
             raise ValueError("此任务使用已移除的检索方式，请重新提问。")
         recent, summary, handoff = (request[k] for k in ("recent", "summary", "handoff"))
-        agent = self.agent
-        if agent is conversational_agent and request.get("qaEngine", "investigation") == "investigation":
-            agent = legacy_agent
         question = request.get("effectiveQuestion", request["question"])
         config = select_model(request["model"], request["effort"])
         if request.get("provider") != hashlib.sha256(config["base"].encode()).hexdigest():
@@ -95,8 +84,6 @@ class ChatAnswers:
         retry = ChatRetry(config, self.circuits, prior=progress.retry_history if progress else ())
         kwargs: dict[str, Any] = dict(repo=repo, files=indexed_files, question=question, retry=retry,
                       history=recent, summary=summary, config=config)
-        if agent is conversational_agent and request.get("priorEvidence"):
-            kwargs["prior_evidence"] = request["priorEvidence"]
         if not request.get("composeFinal"):
             # Preserve checkpoint order for runs submitted before the writing step existed.
             kwargs["compose_final"] = False
@@ -113,10 +100,10 @@ class ChatAnswers:
                           history_archive=request["archive"], last_investigation=request["lastInvestigation"],
                           history_view=ChatHistory(store, repo["id"], request["sessionId"], request["historyUntil"]),
                           compaction_transport=self.compaction_transport)
-            return await agent(**kwargs, **({"on_event": on_event} if on_event else {}))
+            return await self.agent(**kwargs, **({"on_event": on_event} if on_event else {}))
 
         async def run_agent():
-            return await agent(**kwargs, **({"on_event": on_event} if on_event else {}))
+            return await self.agent(**kwargs, **({"on_event": on_event} if on_event else {}))
 
         async def compress():
             observer = getattr(progress, "observe", None)
@@ -145,7 +132,6 @@ class ChatAnswers:
     @staticmethod
     def payload(request, result):
         payload = {"question": request["question"], **result, "createdAt": now(), "appRelease": app_release(),
-                    "qaEngine": request.get("qaEngine", "investigation"),
                     "repoSha": request["repoSha"], "indexVersion": request["indexVersion"]}
         if request.get("effectiveQuestion", request["question"]) != request["question"]:
             payload["effectiveQuestion"] = request["effectiveQuestion"]

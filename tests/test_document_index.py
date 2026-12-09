@@ -38,7 +38,7 @@ async def test_import_chat_cancel_revoke_and_semantic_citation():
     selected = []
     def provider(request):
         body = json.loads(request.content)
-        if not steps:
+        if "tools" not in body:
             content = {"content": "启动绿色服务。[S1]"}
         else:
             assert steps, body["messages"][-1]
@@ -50,8 +50,11 @@ async def test_import_chat_cancel_revoke_and_semantic_citation():
                        {"name": name, "arguments": json.dumps(args)}}]}
         return httpx.Response(200, json={"choices": [{"message": content}]})
 
-    steps = [("search_docs_semantic", {"query": "Launch"}),
-             ("read_file", {"path": "README.md", "start": 1})]
+    steps = [("plan_search", {"facts": [{"fact": "如何启动", "terms": ["启动"]}]}),
+             ("search_docs_semantic", {"fact": 1, "query": "Launch"}),
+             ("read_file", {"fact": 1, "path": "README.md", "start": 1}),
+             ("review_facts", {"findings": [{"fact": 1, "finding": "启动绿色服务。",
+               "evidence": [{"source": "S1", "startLine": 1, "endLine": 1}]}]})]
 
     async def agent(**kwargs):
         selected.append("document_search" in kwargs)

@@ -5,7 +5,7 @@ from contextlib import closing
 
 import httpx
 
-from repopilot.legacy_agent import ask_agent
+from repopilot.agent import ask_agent
 from repopilot.conversation import continuation_state, next_state
 from conftest import DEMO
 from repopilot.server import create_app

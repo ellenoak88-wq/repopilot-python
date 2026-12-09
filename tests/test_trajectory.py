@@ -5,7 +5,7 @@ from contextlib import closing
 import httpx
 
 from conftest import DEMO, investigation_calls, provider_reply, run_chat, running_client
-from repopilot.legacy_agent import ask_agent
+from repopilot.agent import ask_agent
 from repopilot.chat_runs import ChatRuns
 from repopilot.server import create_app
 from repopilot.store import Store

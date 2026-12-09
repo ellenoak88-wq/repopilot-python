@@ -8,7 +8,7 @@ import pytest
 
 from conftest import DEMO, investigation_calls, provider_reply
 from test_postgres import pg  # Optional isolated PostgreSQL schema fixture.
-from repopilot.legacy_agent import ask_agent
+from repopilot.agent import ask_agent
 from repopilot.chat_history import ChatHistory
 from repopilot.context_budget import compact_request, packed, policy, request_size
 from repopilot.investigation import Investigation
@@ -126,7 +126,7 @@ class Journal:
 @pytest.mark.parametrize("large", [False, True])
 async def test_agent_pressure_and_replay_with_valid_citations(large, monkeypatch):
     # A freshly executed last round may take a different time from the failed owner's round.
-    monkeypatch.setattr("repopilot.legacy_agent.perf_counter", lambda: 1.0)
+    monkeypatch.setattr("repopilot.agent.perf_counter", lambda: 1.0)
     requests = []
     calls = iter(investigation_calls("a.py", "marker = 1", "found"))
     def provider(req):
