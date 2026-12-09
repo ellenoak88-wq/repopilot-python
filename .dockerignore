@@ -14,7 +14,6 @@
 !eval/build_replays.py
 !eval/replay_quality.py
 !eval/replay-quality-sample.json
-!eval/wiki_pair.py
 !eval/chat_metrics.py
 !eval/holdout_soft.py
 !eval/gap_funnel.py

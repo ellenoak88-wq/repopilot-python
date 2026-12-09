@@ -1,5 +1,4 @@
 """Real engine tests. Each case owns a new PostgreSQL schema, never the caller's tables."""
-import json
 from contextlib import closing
 import os
 import uuid
@@ -11,7 +10,6 @@ from psycopg.conninfo import make_conninfo
 
 from repopilot.store import Store
 from repopilot.hybrid import HybridRetrieval
-from repopilot.wiki import Wiki
 from repopilot.sections import SectionService, SectionConflict
 from repopilot.migrate_pg import migrate, install_schema
 from repopilot.export_corpus import copy_postgres_corpus
@@ -48,18 +46,16 @@ async def test_import_and_use_live_data(pg, tmp_path):
             old.db.execute("INSERT INTO update_dismissals VALUES (?,?,?)", (sid, 'base', 'head'))
         state = {'topic':'启动'}
         first = old.add_chat(rid, dict(question='怎么启动？', answer='运行 python。', continuationState=state), sid)
-        Wiki(old)
-        page = {"id": "legacy"}
+        # Retired tables in a legacy backup must not block migration of chats and indexes.
         with old.db:
-            old.db.execute("INSERT INTO wiki_pages(id,repo,title,title_key,revision,updated_at) VALUES (?,?,?,?,?,?)",
-                           ("legacy", rid, "启动", "启动", 1, "2026"))
-            old.db.execute("INSERT INTO wiki_entries VALUES (?,?,?,?,?)",
-                           (rid, "legacy", 1, "old", json.dumps({"answer": first["answer"]})))
+            old.db.execute("CREATE TABLE wiki_pages (title TEXT)")
+            old.db.execute("INSERT INTO wiki_pages VALUES ('旧专题')")
         await HybridRetrieval(old, FakeEmbedder()).build(repo)
     counts = migrate(src)
-    assert counts and counts['routed_vector_batches'] and counts['wiki_entries'] == 1
+    assert counts and counts['routed_vector_batches']
     assert migrate(src) is None
     with closing(Store()) as live:
+        assert not live.has_table('wiki_pages')
         assert live.get(rid) == repo
         assert live._one("SELECT remote_sha FROM upstream_checks WHERE repo=?", (rid,)) == {'remote_sha': 'head'}
         assert live._one("SELECT ahead FROM update_notes WHERE repo=?", (rid,)) == {'ahead': 5}
@@ -68,7 +64,6 @@ async def test_import_and_use_live_data(pg, tmp_path):
         assert live.default_session(rid)['id'] == sid
         assert live.sessions(rid)[0]['messageCount'] == 1
         assert live.context_history(rid,sid,repo['indexVersion'],4)[0]['continuationState'] == state
-        assert Wiki(live).detail(repo,page['id'])['entries'][0]['answer'] == '运行 python。'
         assert live.history(rid,sid)[0]['id'] == first['id']
         assert live.add_chat(rid,{'question':'next'},sid)['id'] > first['id']
         sections = SectionService(live)

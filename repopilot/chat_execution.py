@@ -77,7 +77,7 @@ class Progress:
         return result, False
 
 
-async def execute_run(runs, answers, updates, run_id, after_save, *, signals=None):
+async def execute_run(runs, answers, updates, run_id, *, signals=None):
     """Claim one job, renew its lease during generation and commit only while still its owner."""
     claim = runs.claim(run_id)
     try:
@@ -129,7 +129,6 @@ async def execute_run(runs, answers, updates, run_id, after_save, *, signals=Non
                 await asyncio.gather(watcher, task, return_exceptions=True)
             if saved:
                 await updates.publish(saved["sessionId"])
-                await after_save(request, saved)
     finally:
         await updates.publish("run:" + run_id)
 

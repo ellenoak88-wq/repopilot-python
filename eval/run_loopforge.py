@@ -233,7 +233,7 @@ async def run(args):
             results = [await evaluate(store, retriever, snapshot, cases, mode, args.split, doc_search) for mode in modes]
             if post_search:
                 from eval.post_search import evaluate as evaluate_post_search
-                agent_metrics = await evaluate_post_search(store, snapshot, cases, args.split, src,
+                agent_metrics = await evaluate_post_search(store, snapshot, cases, args.split,
                                                             document_search=doc_search, document_types=ready_types)
             else:
                 agent_metrics = None

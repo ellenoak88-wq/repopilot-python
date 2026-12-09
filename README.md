@@ -4,14 +4,14 @@
 
 开源项目上手助手的独立 Python 版本。输入公开 GitHub 仓库后，检索代码和文档，让 Agent 在回答中直接给出关键代码、配置值或文档原句，并在旁边标注可点击的文件名和行号。后端使用 **FastAPI、HTTPX 和 PostgreSQL**，通过 **Redis Pub/Sub** 通知各端同步已保存的回答。前端使用原生 JavaScript。
 
+当前执行器和候选执行器如何使用会话历史、仓库工具和源码证据，见[仓库问答执行器迁移方案](docs/harness-migration.zh.md)。
+
 ## 功能
 
 - 问答由同一个模型检索和撰写。模型选择已读片段中的行号，Python 从快照提取对应原文并生成精确行号链接，通过的结论保留。校验失败时原模型收到具体原因，可以补查后重新提交，最多三次。行号校验确认所选原文已读，结论的语义和完整性仍取决于模型。
 
 - Rust 按模块、trait、impl 和函数切片，保留文档注释与属性；Java 按类、接口、record、构造器和方法切片；C/C++ 按命名空间、类型、模板及函数声明或实现切片，包含常见头文件；C# 按命名空间、类型、属性和方法切片。片段引用原始行号，长函数继续在语句边界拆分。已导入的文件会在升级时重新切片，向量输入发生变化的仓库需重建向量索引。此前被过滤的源码和头文件需要重新同步仓库才能导入。
 - 项目上手清单在导入、重试或重新生成时使用对话框里选中的模型。单独切换模型会保留已有清单和勾选进度。
-- 项目 Wiki 随导入、问答和同步在后台维护。切换对话模型后，后台用新模型编写、复核当前项目的自动专题。同一项目的会话共享这份 Wiki。系统从当前源码取证，归纳项目用途、配置、实现、测试与指南，建立带原因的关联与反向链接。后续问答也可借助 Wiki 找到相关文件。
-- 每个专题每批选取最多五段当前源码。后台先用模型编写，再单独调用一次模型按原文复核。证据相同会复用结果，发生变化的专题会重新编写。此前已收录且仍能逐字核对的其他片段可继续保留。生成与复核会使用模型额度，未配置密钥时提供本地源码导览。模型失败后两分钟再次打开项目可重试。旧手动专题仍在「项目 Wiki」中单独可读。
 
 - 按固定 commit 导入公开 GitHub 仓库，优先 README、入口代码和贡献指南；默认最多 1,000 个文本文件、合计 50 MB，每个不超过 80 KB；数量可配置至 5,000 个，显示部分索引提示。
 - 聊天默认按事实查源码。Agent 将问题拆成要证明的事实，搜索固定快照中的原文行，打开相关文件后，沿读到的函数、调用方或测试断言继续查找。每项结论须关联已读原文中的引文；缺少证据的部分单独说明。此模式可在没有向量索引时使用。
@@ -28,7 +28,7 @@
 - 项目上手清单：根据仓库证据生成任务，支持完成进度、持久化备注、源码依据跳转与 Markdown 导出；索引变化时提示过期。参见 [第三轮扩展说明](docs/upgrade-03.md)。
 - GitHub 项目发现：Trending 趋势榜与热门 Star 排行，语言/周期/主题筛选、手动刷新、缓存回退、一键导入与已有仓库直接打开。参见 [第四轮扩展说明](docs/upgrade-04.md)。
 - 保留会话的仓库增量同步；历史回答绑定索引版本，旧引用保留原始摘录。
-- 问答需要为所选模型配置 API Key，浏览源码和本地搜索可离线使用。PostgreSQL 持久化；已有 SQLite 数据可一次性迁入，包括问答、Wiki、分区和向量批次。
+- 问答需要为所选模型配置 API Key，浏览源码和本地搜索可离线使用。PostgreSQL 持久化；已有 SQLite 数据可一次性迁入，包括问答、分区和向量批次。
 
 ## 本地运行
 
@@ -69,7 +69,7 @@ docker compose logs --tail 50
 
 旧 Python 版升级前先停止旧应用写入，保留整个 `data` 目录（包括 SQLite 的 WAL）。首次启动发现 `data/repopilot.db` 时，自动在一个 PostgreSQL 事务中导入并逐表核对行数。已完成的迁移不会重复；目标已有业务数据但没有迁移记录时拒绝合并。导入失败会回滚并阻止启动，不会悄悄切到空库。原 SQLite 文件不会被改写。Node.js 版可先用原有 `repopilot.migrate` 命令创建独立、一致的 SQLite 快照，再迁入。
 
-容器的业务数据和向量写入 `pgdata` 命名卷，模型文件、Serena 符号索引和评测报告仍在 `data/`。备份、还原和回退见 [Docker 运维说明](docs/docker.md)。测试环境专用的网页评测直接从 PostgreSQL 读取一致快照；以前的离线实验仍可用 `python -m repopilot.export_corpus Tencent/LoopForge --output corpus.db` 导出单仓库语料供 `--db` 使用，导出不包含对话或 Wiki。
+容器的业务数据和向量写入 `pgdata` 命名卷，模型文件、Serena 符号索引和评测报告仍在 `data/`。备份、还原和回退见 [Docker 运维说明](docs/docker.md)。测试环境专用的网页评测直接从 PostgreSQL 读取一致快照；以前的离线实验仍可用 `python -m repopilot.export_corpus Tencent/LoopForge --output corpus.db` 导出单仓库语料供 `--db` 使用，导出不包含对话。
 
 ## 开发与测试
 
@@ -116,7 +116,7 @@ $env:PATH = "$(Resolve-Path work/serena-go);$(Resolve-Path work/serena-go/go/bin
 
 ### GitHub 榜单的 Redis 缓存
 
-Docker Compose 默认启用内部 Redis，原生启动时可选配置 `DISCOVERY_REDIS_URL`；在 `.env` 中显式设为 `DISCOVERY_REDIS_URL=` 即可只用 PostgreSQL。该开关仅影响 `/api/discover` 的 Trending 和热门榜单。会话、消息、Wiki 和榜单的持久快照仍由 PostgreSQL 保存。
+Docker Compose 默认启用内部 Redis，原生启动时可选配置 `DISCOVERY_REDIS_URL`；在 `.env` 中显式设为 `DISCOVERY_REDIS_URL=` 即可只用 PostgreSQL。该开关仅影响 `/api/discover` 的 Trending 和热门榜单。会话、消息和榜单的持久快照仍由 PostgreSQL 保存。
 
 同一来源、语言、有效周期和主题共用一份公开榜单。快照从 GitHub 抓取起一小时内有效；从 PostgreSQL 回填 Redis 时只使用剩余时间。每次请求单独查已导入仓库 ID。手动刷新绕过 Redis，沿用每个筛选条件一分钟一次的冷却。Redis 不可达时直接读 PostgreSQL；若榜单已过期且 GitHub 也不可用，有快照则返回旧榜单及警告，没有快照则返回 503。Redis 不映射主机端口，不持久化，缓存上限 32 MB。
 

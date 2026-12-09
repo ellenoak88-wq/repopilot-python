@@ -3,7 +3,6 @@ import { executionPanel, usageMeter } from './execution.js';
 import { createSidebar } from './sidebar.js';
 import { createSessionSync } from './session-sync.js';
 import { createSections } from './sections.js';
-import { createWiki } from './wiki.js';
 import { createDocumentIndex } from './document-index.js';
 import { createReader } from './reader.js';
 import { createExplorer } from './explorer.js';
@@ -101,8 +100,6 @@ const checklist = createChecklist(openFile, () => showTool('checklist', false), 
 const documentIndex = createDocumentIndex();
 let retrieval = null;
 const discovery = createDiscovery(url => importRepository(url, true));
-const openWiki = createWiki({api, openFile:createReader(message => toast(message))});
-$('wiki-open').onclick = () => { if (active) openWiki(active); };
 const sectionsUI = createSections({api,toast,onChange:refreshRepos});
 const sidebarUI = createSidebar({
   root:$('repo-list'), onOpen:(id,sessionId)=>openRepo(id,sessionId).catch(e=>toast(e.message)),
@@ -130,7 +127,7 @@ function setBusy(value) {
   sidebarUI.setBusy(value);
   retrieval?.setBusy(value);
   for (const node of document.querySelectorAll('button, #repo-url, #model-choice, #custom-model, #effort-choice')) {
-    if (node.closest('#repo-navbar, #tool-drawer, .code-reader, .wiki-dialog, #sources, .repository-browser, #checklist-panel, #discover, #evaluation-panel, #document-index, .sections-dialog, #repo-list, .sidebar-menu') || node.matches('.citation, .file-item')) continue;
+    if (node.closest('#repo-navbar, #tool-drawer, .code-reader, #sources, .repository-browser, #checklist-panel, #discover, #evaluation-panel, #document-index, .sections-dialog, #repo-list, .sidebar-menu') || node.matches('.citation, .file-item')) continue;
     node.disabled = value;
   }
   updateRunControls();
@@ -191,7 +188,7 @@ function repoAction(action,repo){
   if(action==='sync'){importRepository(repo.id, false, true);return;}
   if(action==='move'){sectionsUI.open(repo.id);return;}
   if(action==='pin'){sidebarMutation('/api/repos/pin',{repo:repo.id,pinned:!repo.pinned},repo.pinned?'已取消项目置顶。':'项目已在分区内置顶。');return;}
-  if(action==='delete'&&confirm(`删除本地项目「${repo.id}」？将删除本地源码索引、该项目的全部会话、Wiki 专题、上手清单和向量索引。GitHub 仓库不受影响。`)){
+  if(action==='delete'&&confirm(`删除本地项目「${repo.id}」？将删除本地源码索引、该项目的全部会话、上手清单和向量索引。GitHub 仓库不受影响。`)){
     sidebarMutation('/api/repos/delete',{repo:repo.id,indexVersion:repo.indexVersion},'本地项目已删除。',()=>{
       if(active?.id===repo.id){sessionSync.close();++repoOpenVersion;active=null;currentSession=null;history=[];files=[];$('question').value='';showView('welcome');$('breadcrumb').textContent='仓库探索';}
     });
@@ -378,7 +375,6 @@ async function openRepo(id, sessionId) {
   const opening=++repoOpenVersion;
   const params = new URLSearchParams({id});
   if (sessionId) params.set('session', sessionId);
-  if (validModelId.test(selectedModel())) params.set('model', selectedModel());
   const result = await api('/api/repo?' + params);
   if(opening!==repoOpenVersion)return;
   if (result.evaluation && !retrieval) {
@@ -858,18 +854,7 @@ function updateEfforts(reset = true) {
   $('model-status').textContent = modelConfigured ? '● 当前模型 · ' + name : '请配置模型 API Key';
   try { if (model) localStorage.setItem('repopilot-model', model); localStorage.setItem('repopilot-effort', $('effort-choice').value); } catch {}
 }
-let wikiModelWrite = Promise.resolve();
-/** Publish completed model selections in order, including changes made before the next chat. */
-function syncWikiModel() {
-  const repo = active?.id, model = selectedModel();
-  if (!repo || !validModelId.test(model)) return;
-  wikiModelWrite = wikiModelWrite.then(() => api('/api/wiki/model', {repo, model}))
-    .catch(error => { if (active?.id === repo) toast(error.message); });
-}
-$('model-choice').onchange = () => {
-  updateEfforts();
-  if ($('model-choice').value !== '__custom__') syncWikiModel();
-};
+$('model-choice').onchange = () => updateEfforts();
 $('model-list-toggle').onclick = () => setModelList($('model-choice').classList.contains('hidden'), true);
 function setModelList(open, focus = false) {
   const list = $('model-choice');
@@ -901,7 +886,6 @@ $('model-choice').onkeydown = event => {
   }
 };
 $('custom-model').oninput = () => updateEfforts();
-$('custom-model').onchange = syncWikiModel;
 $('custom-model').onkeydown = event => {
   if (event.key === 'Enter' && !event.isComposing) { event.preventDefault(); event.target.blur(); }
 };

@@ -8,8 +8,6 @@ from pathlib import Path
 from .database import Postgres, read_snapshot
 from .store import Store
 from .sections import SectionService
-from .wiki import Wiki
-from .auto_wiki import AutoWiki
 from .checklist import ChecklistService
 from .discovery import DiscoveryService
 from .hybrid import DOCUMENT_TYPES, HybridRetrieval, index_tables
@@ -18,16 +16,14 @@ from .document_index import DocumentIndexes
 
 TABLES = ('repositories','files','sessions','chats','project_sections','repo_sections','repo_preferences',
           'upstream_checks','update_notes','update_dismissals','session_compactions',
-          'checklists','discovery_cache','wiki_pages','wiki_entries','wiki_editions','wiki_focus','vector_indexes','vector_batches','routed_vector_indexes','routed_vector_batches',
+          'checklists','discovery_cache','vector_indexes','vector_batches','routed_vector_indexes','routed_vector_batches',
           'document_permissions', *(table for kind in DOCUMENT_TYPES for table in index_tables(kind)))
-ORDERED = {'repositories','sessions','project_sections','wiki_pages','wiki_focus'}
+ORDERED = {'repositories','sessions','project_sections'}
 MARK = 'sqlite-import-v1'
 
 
 def install_schema(store):
     SectionService(store)
-    Wiki(store)
-    AutoWiki(store)
     ChecklistService(store)
     DiscoveryService(store)
     HybridRetrieval(store, None)
@@ -55,7 +51,8 @@ def migrate(source):
             quick = src.execute('PRAGMA quick_check').fetchone()
             if not quick or quick[0] != 'ok':
                 raise ValueError('SQLite 完整性检查失败。')
-            unknown = names - set(TABLES)
+            retired_tables = {'wiki_pages', 'wiki_entries', 'wiki_editions', 'wiki_focus'}
+            unknown = names - set(TABLES) - retired_tables
             if unknown:
                 raise ValueError('存在未识别的表，未迁移：' + ', '.join(sorted(unknown)))
             counts = {}

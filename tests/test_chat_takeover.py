@@ -55,12 +55,9 @@ async def test_postgres_takeover_reuses_model_and_tools(pg, monkeypatch):
             return await ask_agent(**kwargs, transport=httpx.MockTransport(provider))
         return agent
 
-    async def wiki_author(*args, **kwargs):
-        return {}
-
     compact = httpx.MockTransport(lambda _: httpx.Response(503))
-    a = create_app(store=first, agent=agent_for("old"), wiki_author=wiki_author, compaction_transport=compact, port=3211)
-    b = create_app(store=second, agent=agent_for("new"), wiki_author=wiki_author, compaction_transport=compact, port=3211)
+    a = create_app(store=first, agent=agent_for("old"), compaction_transport=compact, port=3211)
+    b = create_app(store=second, agent=agent_for("new"), compaction_transport=compact, port=3211)
     runs = ChatRuns(second, initialize=False)
     base = "http://127.0.0.1:3211"
     try:

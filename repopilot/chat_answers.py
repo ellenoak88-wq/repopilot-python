@@ -22,7 +22,7 @@ class ChatAnswers:
         self.agent, self.compaction_transport = agent, compaction_transport
         self.circuits = ModelCircuits(store)
 
-    def freeze(self, repo, session_id, question, config, auto_wiki):
+    def freeze(self, repo, session_id, question, config):
         """Capture conversation hints and version identifiers without persisting provider credentials."""
         original = question
         version = os.getenv("REPOPILOT_CONTEXT_POLICY", "v2")
@@ -55,7 +55,6 @@ class ChatAnswers:
             "model": config["model"], "effort": config.get("effort", "default"),
             "provider": hashlib.sha256(config["base"].encode()).hexdigest(), "trace": telemetry.outgoing_headers(),
             **context,
-            "wikiHints": auto_wiki.hints(repo, question, evidence=os.getenv("REPOPILOT_WIKI_EVIDENCE", "0") == "1"),
             "documentTypes": self.documents.ready(repo),
         }
 
@@ -91,8 +90,6 @@ class ChatAnswers:
             kwargs["continuation"] = handoff
         if ready := request["documentTypes"]:
             kwargs.update(document_search=document_search, document_types=ready)
-        if hints := request["wikiHints"]:
-            kwargs["wiki_hints"] = hints
         if progress is not None:
             kwargs.update(progress=progress, checkpoint=progress.boundary)
         if request.get("contextPolicy") == "v2":

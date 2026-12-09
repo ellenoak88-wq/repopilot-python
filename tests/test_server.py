@@ -29,6 +29,9 @@ async def test_api_reader_sessions_and_stream(store, offline_agent):
         assert (await c.get("/api/status")).json()["backend"] == "python"
         assert (await c.get("/app.js")).headers["content-type"].startswith("text/javascript")
         assert (await c.get("/.env")).status_code == 404
+        assert (await c.get("/api/wiki/auto", params={"repo": REPO})).status_code == 404
+        assert (await c.post("/api/wiki/model", json={"repo": REPO, "model": "gpt-5.4-mini"})).status_code == 404
+        assert not store.has_table("wiki_editions")
         reader = await c.get("/api/file", params={"repo": REPO, "path": "README.md"})
         assert reader.json()["lines"] == 18
         assert (await c.get("/api/file", params={"repo": REPO, "path": "../../.env"})).status_code == 404
@@ -178,15 +181,12 @@ async def test_import_uses_configured_model_and_indexes_even_on_generation_error
 
     monkeypatch.setenv("OPENAI_API_KEY", "fixture")
     monkeypatch.setattr("repopilot.checklist.request_json", generate)
-    wiki_models = []
-    monkeypatch.setattr("repopilot.server.AutoWiki.request", lambda self, repo, *, model=None: wiki_models.append(model))
     app = create_app(store=store, importer=importer, embedder=FakeEmbedder(), port=3211)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=BASE) as c:
         started = (await c.post("/api/import", json={"url": REPO, "model":"gpt-5.4-mini"})).json()
         await asyncio.sleep(0)
         job = (await c.get("/api/jobs/" + started["id"])).json()
         assert job["state"] == "done" and not job["checklistChoice"]
-        assert wiki_models == ["gpt-5.4-mini"]
         index = (await c.get("/api/document-index", params={"repo": REPO})).json()
         assert any(t["kind"] == "markdown" and t["enabled"] for t in index["types"])
         checklist = {}

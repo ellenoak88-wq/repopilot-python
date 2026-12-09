@@ -37,12 +37,9 @@ from .explorer import search_files, validate_search
 from .github import import_github, import_limits, parse_repo
 from .models import MODEL_OPTIONS, discover_models, model_config, select_model, valid_model
 from .store import Store
-from .wiki import Wiki, WikiConflict
-from .auto_wiki import AutoWiki
-from .wiki_author import write_articles
 
 ROOT = Path(__file__).resolve().parent.parent
-ASSETS = {"/": "index.html", **{f"/{name}": name for name in ("app.js", "execution.js", "trajectory.js", "feedback.js", "style.css", "render.js", "sse.js", "reader.js", "model-order.js", "explorer.js", "checklist.js", "discovery.js", "document-index.js", "wiki.js", "sections.js", "session-list.js", "session-sync.js", "sidebar.js", "vendor/marked.js", "vendor/purify.js")}}
+ASSETS = {"/": "index.html", **{f"/{name}": name for name in ("app.js", "execution.js", "trajectory.js", "feedback.js", "style.css", "render.js", "sse.js", "reader.js", "model-order.js", "explorer.js", "checklist.js", "discovery.js", "document-index.js", "sections.js", "session-list.js", "session-sync.js", "sidebar.js", "vendor/marked.js", "vendor/purify.js")}}
 SECURITY_HEADERS = {
     "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer", "Cache-Control": "no-store",
     "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
@@ -108,7 +105,7 @@ class CancellableStream(StreamingResponse):
 
 
 def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None, discovery_transport=None, embedder=None,
-               wiki_author=write_articles, compaction_transport=None):
+               compaction_transport=None):
     """Create a private multi-account API for PUBLIC_ORIGIN, or a single local workspace."""
     port = port or int(os.getenv("PORT", "3211"))
     if os.getenv("PUBLIC_ORIGIN"):
@@ -118,19 +115,17 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
         embedder = embedder or make_embedder(str(data_directory()))
         return private_app(lambda other_load: _workspace_app(
             importer=importer, agent=agent, port=port, discovery_transport=discovery_transport, embedder=embedder,
-            wiki_author=wiki_author, compaction_transport=compaction_transport, other_load=other_load), port=port)
+            compaction_transport=compaction_transport, other_load=other_load), port=port)
     return _workspace_app(store=store, importer=importer, agent=agent, port=port, discovery_transport=discovery_transport,
-                          embedder=embedder, wiki_author=wiki_author, compaction_transport=compaction_transport)
+                          embedder=embedder, compaction_transport=compaction_transport)
 
 
-def _workspace_app(*, importer, agent, port, discovery_transport, embedder, wiki_author, compaction_transport,
+def _workspace_app(*, importer, agent, port, discovery_transport, embedder, compaction_transport,
                    store=None, other_load=lambda: 0):
     """Own the service objects, job handles and dispatcher for a single workspace."""
     owned_store = store is None
     store = store or Store()
     checklists = ChecklistService(store)
-    wiki = Wiki(store)
-    auto_wiki = AutoWiki(store, author=wiki_author)
     sections = SectionService(store)
     cache_url = os.getenv("DISCOVERY_REDIS_URL", "").strip()
     cache = FeedCache(cache_url) if cache_url else None
@@ -147,10 +142,6 @@ def _workspace_app(*, importer, agent, port, discovery_transport, embedder, wiki
     broker = os.getenv("CELERY_BROKER_URL", "").strip() if store.postgres else ""
     chat_available = asyncio.Event()
     local_chat_tasks = set()
-
-    async def maintain_wiki(request, saved):
-        if (repo := store.get(request["repo"])) and repo["indexVersion"] == request["indexVersion"]:
-            auto_wiki.request(repo, saved.get("sources") or [])
 
     async def dispatch_chats():
         """Reserve durable runs and deliver them through Celery or the bounded in-process fallback."""
@@ -169,7 +160,7 @@ def _workspace_app(*, importer, agent, port, discovery_transport, embedder, wiki
                             runs.delivered(run_id, reservation)
                         else:
                             task = asyncio.create_task(execute_run(
-                                runs, answers, updates, run_id, maintain_wiki, signals=app.state.signals))
+                                runs, answers, updates, run_id, signals=app.state.signals))
                             tasks.add(task)
                             local_chat_tasks.add(task)
                             task.add_done_callback(tasks.discard)
@@ -199,10 +190,6 @@ def _workspace_app(*, importer, agent, port, discovery_transport, embedder, wiki
 
     @asynccontextmanager
     async def lifespan(app):
-        for repo_id, in store.db.execute("SELECT repo FROM wiki_editions WHERE dirty=1").fetchall():
-            repo = store.get(repo_id)
-            if repo:
-                auto_wiki.request(repo)
         for rid, in store.db.execute("SELECT DISTINCT repo FROM document_permissions").fetchall():
             if existing := store.get(rid):
                 documents.prepare(existing)
@@ -220,7 +207,6 @@ def _workspace_app(*, importer, agent, port, discovery_transport, embedder, wiki
         await documents.close()
         if evaluation:
             await evaluation.close()
-        await auto_wiki.close()
         await updates.close()
         if cache:
             await cache.close()
@@ -247,7 +233,7 @@ def _workspace_app(*, importer, agent, port, discovery_transport, embedder, wiki
         if not request.headers.get("content-type", "").startswith("application/json"):
             raise ApiError(415, "请发送 JSON。")
         raw = bytearray()
-        limit = MAX_BYTES if request.url.path == "/api/feedback" else (64000 if request.url.path.startswith("/api/wiki/") else 20000)
+        limit = MAX_BYTES if request.url.path == "/api/feedback" else 20000
         async for part in request.stream():
             if len(raw) + len(part) > limit:
                 raise ApiError(413, "请求过大。")
@@ -267,7 +253,7 @@ def _workspace_app(*, importer, agent, port, discovery_transport, embedder, wiki
         return sections.annotate(repo)
 
     async def import_job(value, job, model=None):
-        """Index a repository and use the importing client's model for its Wiki and first checklist."""
+        """Index a repository and use the importing client's model for its first checklist."""
         nonlocal importing_repo
         try:
             existing = next((r for r in store.list() if r["id"].lower() == value.lower()), None)
@@ -279,7 +265,6 @@ def _workspace_app(*, importer, agent, port, discovery_transport, embedder, wiki
             job.update(message="正在保存项目快照", progress=70)
             with telemetry.operation("import.persist"):
                 repo = await store.save_import_repository(result["meta"], result["files"])
-            auto_wiki.request(repo, model=model)
             warnings = []
             plan = checklists.view(repo)["plan"]
             choice = False
@@ -349,10 +334,8 @@ def _workspace_app(*, importer, agent, port, discovery_transport, embedder, wiki
         new_turn = runs.row(run_id) is None
         if new_turn:
             ChatRetry(config, answers.circuits).check_submission()
-        frozen = answers.freeze(repo, session["id"], question, config, auto_wiki)
+        frozen = answers.freeze(repo, session["id"], question, config)
         state = runs.start(run_id, repo["id"], session["id"], frozen, foreground=other_load())
-        if new_turn and body.get("model"):
-            auto_wiki.request(repo, model=config["model"])
         chat_available.set()
         return JSONResponse(state, status_code=202)
 
@@ -382,21 +365,6 @@ def _workspace_app(*, importer, agent, port, discovery_transport, embedder, wiki
                 raise ApiError(400, "刷新参数无效。")
             return await discovery.get(source=q.get("source", "trending"), language=q.get("language", ""),
                                        since=q.get("since", "daily"), topic=q.get("topic", ""), refresh=q.get("refresh") == "1")
-        if path == "/api/wiki/auto":
-            repo = get_repo(q.get("repo"))
-            if topic := q.get("topic"):
-                edition = auto_wiki.view(repo)
-                if topic not in edition["pages"]:
-                    raise ApiError(404, "专题已更新，请返回列表重新选择。")
-                return {**edition, "pages": {topic: edition["pages"][topic]}}
-            auto_wiki.request(repo)
-            if q.get("summary") == "1":
-                return {**auto_wiki.view(repo, summary=True), "saved": wiki.pages(repo["id"])}
-            return auto_wiki.view(repo)
-        if path == "/api/wiki":
-            return wiki.pages(get_repo(q.get("repo"))["id"])
-        if path == "/api/wiki/detail":
-            return wiki.detail(get_repo(q.get("repo")), q.get("id"))
         if path == "/api/sections":
             return sections.list()
         if path == "/api/repos":
@@ -531,9 +499,6 @@ def _workspace_app(*, importer, agent, port, discovery_transport, embedder, wiki
             session = store.get_session(repo["id"], q["session"]) if "session" in q else store.default_session(repo["id"])
             if not session:
                 raise ApiError(404, "会话不存在或不属于当前仓库。")
-            if "model" in q and not valid_model(q["model"]):
-                raise ApiError(400, "模型 ID 格式无效。")
-            auto_wiki.request(repo, model=q.get("model"))
             return {"repo": repo, "session": session, "sessions": store.sessions(repo["id"]),
                     "files": [{"path": f["path"], "lines": len(f["content"].split("\n"))} for f in store.files(repo["id"])],
                     **({"evaluation": evaluation.status(repo)} if evaluation else {}), "updateNote": session_note(store, repo, session["id"]),
@@ -585,13 +550,6 @@ def _workspace_app(*, importer, agent, port, discovery_transport, embedder, wiki
         raise ApiError(404, "接口不存在。")
 
     def update_project_data(path, body):
-        if path == "/api/wiki/model":
-            if not valid_model(body.get("model")):
-                raise ApiError(400, "模型 ID 格式无效。")
-            auto_wiki.request(get_repo(body.get("repo")), model=body["model"])
-            return {"ok": True}
-        if path == "/api/wiki/delete":
-            return wiki.delete(get_repo(body.get("repo"))["id"], body.get("pageId"), body.get("revision"))
         if path in ("/api/repos/pin", "/api/repos/delete"):
             idle(body.get("repo"))
             repo = get_repo(body.get("repo"))
@@ -604,7 +562,6 @@ def _workspace_app(*, importer, agent, port, discovery_transport, embedder, wiki
             if pending := checklist_jobs.get(repo["id"]):
                 pending.cancel()
             checklist_errors.pop(repo["id"], None)
-            auto_wiki.forget(repo["id"])
             return result
         if path in ("/api/sections/create", "/api/sections/rename", "/api/sections/delete", "/api/sections/assign"):
             if path.endswith("/create"):
@@ -683,7 +640,7 @@ def _workspace_app(*, importer, agent, port, discovery_transport, embedder, wiki
                     except RuntimeError as exc:
                         raise ApiError(409, str(exc)) from exc
                     return JSONResponse(job, status_code=202)
-                if path.startswith(("/api/wiki/", "/api/repos/", "/api/sections/")):
+                if path.startswith(("/api/repos/", "/api/sections/")):
                     return update_project_data(path, body)
                 if path in ("/api/checklist/generate", "/api/checklist/update"):
                     repo = get_repo(body.get("repo"))
@@ -745,7 +702,7 @@ def _workspace_app(*, importer, agent, port, discovery_transport, embedder, wiki
                                 headers={"Retry-After": str(e.delay)} if e.delay else {})
         except DiscoveryUnavailable as e:
             return JSONResponse({"error": str(e)}, status_code=503)
-        except (ChecklistConflict, SectionConflict, WikiConflict, RunConflict) as e:
+        except (ChecklistConflict, SectionConflict, RunConflict) as e:
             return JSONResponse({"error": str(e)}, status_code=409)
         except ValueError as e:
             return JSONResponse({"error": str(e)}, status_code=400)

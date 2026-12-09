@@ -134,7 +134,6 @@ def run_chat(run_id):
     """Execute a leased run with its own event loop, database connection and Redis client per thread."""
     from . import telemetry
     from .agent import ask_agent
-    from .auto_wiki import AutoWiki
     from .chat_answers import ChatAnswers
     from .chat_execution import execute_run
     from .chat_runs import ChatRuns
@@ -148,21 +147,13 @@ def run_chat(run_id):
             hybrid = HybridRetrieval(store, _worker_embedder(os.getenv("DATA_DIR", data_dir)), serena_dir=data_dir)
             answers = ChatAnswers(store, DocumentIndexes(hybrid), ask_agent)
             updates = SessionUpdates(os.getenv("SESSION_REDIS_URL", "").strip())
-            wiki = AutoWiki(store)
             traces = os.getenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT")
             metrics = os.getenv("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT")
             signals = telemetry.Signals("repopilot-chat-worker", traces, metrics) if traces or metrics else None
             try:
-                async def after_save(request, saved):
-                    repo = store.get(request["repo"])
-                    if repo and repo["indexVersion"] == request["indexVersion"]:
-                        wiki.request(repo, saved.get("sources") or [])
-
-                await execute_run(ChatRuns(store, initialize=False), answers, updates, run_id, after_save,
+                await execute_run(ChatRuns(store, initialize=False), answers, updates, run_id,
                                   signals=signals)
-                await asyncio.gather(*list(wiki.workers.values()), return_exceptions=True)
             finally:
-                await wiki.close()
                 await updates.close()
                 if signals:
                     await asyncio.to_thread(signals.close)

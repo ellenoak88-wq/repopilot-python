@@ -120,7 +120,7 @@ def message_parts(messages, first_new=0, calls=None, tab="input"):
             elif isinstance(result, dict) and result.get("error"):
                 label = "工具错误或校验反馈"
         if isinstance(content, str):
-            for prefix, title in (("以下是当前项目 Wiki", "项目 Wiki · 导航线索"), ("会话轮次 ", "历史对话"),
+            for prefix, title in (("会话轮次 ", "历史对话"),
                                   ("较早对话交接", "历史摘要"), ("以下旧对话摘要", "历史摘要"),
                                   ("上轮调查记录", "上轮调查"), ("已读源码", "压缩后保留的源码")):
                 if content.startswith(prefix):

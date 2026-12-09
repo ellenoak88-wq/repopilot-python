@@ -4,6 +4,8 @@
 
 默认启动后，在 Docker Desktop 的 Containers 页面展开 `repopilot-python` 即可看到 `nginx`。本机浏览器通过它访问 Python API，默认地址为 <http://127.0.0.1:3211>。使用 `docker compose ps nginx` 可查看入口的状态和端口映射。
 
+升级后服务停止读写项目 Wiki，新数据库不创建相关表。现有 PostgreSQL 中的旧 Wiki 表会保留。从旧 SQLite 迁移时会跳过这些表，继续迁移仓库、会话和索引。
+
 ## 配置
 
 从 `.env.example` 创建 `.env`，填写随机的 `POSTGRES_PASSWORD` 和所需模型配置。数据库端口不映射到宿主机。`REPOPILOT_PORT` 控制宿主机端口，容器内固定 3211。`REPOPILOT_DATA_DIR` 控制模型、报告和旧 SQLite 文件所在目录，默认 `./data`。Linux bind mount 目录需允许 UID/GID 1000 写入，例如先 `mkdir -p data`，必要时由管理员设置该目录所有者。
@@ -19,7 +21,7 @@ docker compose up -d --no-build --wait
 
 ## 通过 Nginx 提供 HTTPS 访问
 
-公网配置为每个 登录账号创建私人工作区。仓库、对话、Wiki、清单和后台任务按账号隔离。PostgreSQL 17 保存会话和问答，Redis 传递更新通知和后台任务。只有 Nginx 发布端口，HTTP 请求重定向到 HTTPS，流式回答通过代理实时转发。
+公网配置为每个 登录账号创建私人工作区。仓库、对话、清单和后台任务按账号隔离。PostgreSQL 17 保存会话和问答，Redis 传递更新通知和后台任务。只有 Nginx 发布端口，HTTP 请求重定向到 HTTPS，流式回答通过代理实时转发。
 
 1. 将域名指向服务器，开放 TCP 80 和 443。准备与域名匹配的证书。把完整证书链 `fullchain.pem` 和私钥 `privkey.pem` 放到只读挂载的目录中，确保文件或符号链接的目标在容器内可读。
 2. 在服务器上使用 `htpasswd -cB /srv/repopilot/htpasswd 用户名` 创建第一个账号，交互输入密码。添加后续账号时使用 `htpasswd -B /srv/repopilot/htpasswd 用户名`。应用容器使用 UID/GID 1000 读取密码文件。可执行 `sudo chown root:1000 /srv/repopilot/htpasswd && sudo chmod 640 /srv/repopilot/htpasswd`。已有 bcrypt 账号可以直接沿用。

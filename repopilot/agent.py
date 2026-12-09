@@ -12,7 +12,7 @@ from .execution_view import usage_snapshot, tool_preview, line_ranges
 from . import telemetry
 from .answer_writer import compose_answer, writing_packet
 from .chat_history import TOOLS as HISTORY_TOOLS
-from .context_budget import RECOVERY_EXCERPT, handoff, packed, page, policy, prepare_round, request_size
+from .context_budget import RECOVERY_EXCERPT, handoff, packed, policy, prepare_round, request_size
 from .investigation import INSTRUCTIONS, CitationRangeError, Investigation
 from .models import DEEPSEEK_FLASH, select_model, uses_responses
 from .model_resilience import ChatRetry, ModelCircuits, ProviderRequestError, TransientFailure, check_response, classify_provider_error
@@ -24,7 +24,7 @@ INITIAL_TOOL_ROUNDS = 12
 REVISION_TOOL_ROUNDS = 6
 
 
-async def ask_agent(*, repo, files, question, history=None, config=None, on_event=None, transport=None, summary=None, wiki_hints=None, continuation=None, document_search=None, document_types=(), checkpoint=None, progress=None, retry=None,
+async def ask_agent(*, repo, files, question, history=None, config=None, on_event=None, transport=None, summary=None, continuation=None, document_search=None, document_types=(), checkpoint=None, progress=None, retry=None,
                     context_policy=None, history_view=None, history_archive=None, previous_summary="",
                     last_investigation=None, compaction_transport=None, compose_final=True):
     """Investigate, validate up to three revisions, then compose Markdown from checked findings."""
@@ -129,12 +129,6 @@ async def ask_agent(*, repo, files, question, history=None, config=None, on_even
 
     messages: list[dict[str, Any]] = [{"role": "system", "content":
         f"仓库 {repo['id']}，提交 {repo['sha']}，已索引 {len(files)} 个文件。" + INSTRUCTIONS}]
-    if wiki_hints:
-        record("参考项目 Wiki", "、".join(item["title"] for item in wiki_hints))
-        hints_text = json.dumps(wiki_hints, ensure_ascii=False)
-        messages.append({"role": "user", "content": "以下是当前项目 Wiki 提供的未核实导航线索。"
-                         "沿这些路径查找原始证据，回答前用当前索引核实。\n"
-                         + (page(hints_text, 0, 512)[0] if context_policy else hints_text)})
     if summary:
         record("参考会话摘要", f"从较早的 {summary['olderTurns']} 轮中提取 {len(summary['topics'])} 个话题")
         messages.append({"role": "user", "content": (
