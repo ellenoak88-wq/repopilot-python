@@ -1,0 +1,22 @@
+{
+  "helm/helm": {
+    "tag": "v3.14.4",
+    "sha": "81c902a123462fd4052bc5e9aa9c513c4c8fc142"
+  },
+  "pallets/flask": {
+    "tag": "3.0.3",
+    "sha": "c12a5d874c5a014495eb2db8a73f40037bc813ac"
+  },
+  "psf/requests": {
+    "tag": "v2.32.3",
+    "sha": "0e322af87745eff34caffe4df68456ebc20d9068"
+  },
+  "pallets/click": {
+    "tag": "8.1.7",
+    "sha": "874ca2bc1c30d93a4ac6e36a15ed685eafe89097"
+  },
+  "theskumar/python-dotenv": {
+    "tag": "v1.0.1",
+    "sha": "d6c0b9638349a7dd605d60ee555ff60421c1a594"
+  }
+}

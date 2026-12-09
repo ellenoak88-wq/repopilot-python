@@ -1,5 +1,7 @@
 # LoopForge 源码召回黄金集
 
+评估最终回答的正确性、易懂程度和连续追问能力，可使用[跨仓库复杂问答盲评](cross_repo/README.md)。这两套评测分别报告成绩。
+
 本数据集覆盖 `Tencent/LoopForge` 的真实导入快照，固定 Git 提交和 RepoPilot 的文件集合指纹见 `loopforge.snapshot.json`。当前黄金集为第 3 版，共 42 个中文问题，均来自仓库源码和文档，不含个人聊天记录。标注由 Codex 对照快照核验，尚未经过项目维护者独立复核。
 
 ## 题目与证据

@@ -1,0 +1,465 @@
+{
+  "helm-1": {
+    "checks": [
+      {
+        "fact": "面向 Kubernetes 用户，用 Chart 打包、分享和重复部署应用。",
+        "refs": [
+          "README.md:8-28"
+        ]
+      },
+      {
+        "fact": "用一次安装讲清模板与配置生成资源清单，再与集群交互。",
+        "refs": [
+          "README.md:20-28",
+          "pkg/action/install.go:284-310"
+        ]
+      }
+    ],
+    "trap": "把 Chart 当作已经在集群中运行的实例。"
+  },
+  "helm-2": {
+    "checks": [
+      {
+        "fact": "命令定位并加载 Chart，合并用户提供的 values 后交给安装动作。",
+        "refs": [
+          "cmd/helm/install.go:230-248",
+          "cmd/helm/install.go:304-311"
+        ]
+      },
+      {
+        "fact": "渲染出清单，常规安装保存 release 记录并调用集群客户端创建资源。解释安装记录和工作负载的区别。",
+        "refs": [
+          "pkg/action/install.go:284-310",
+          "pkg/action/install.go:381-395",
+          "pkg/action/install.go:427-450"
+        ]
+      }
+    ],
+    "trap": "把渲染成功等同于工作负载就绪。"
+  },
+  "helm-3": {
+    "checks": [
+      {
+        "fact": "普通 helm template 本地渲染输出 YAML，默认 client-only。",
+        "refs": [
+          "cmd/helm/template.go:41-48",
+          "cmd/helm/template.go:84-108"
+        ]
+      },
+      {
+        "fact": "部署阶段执行 install 等真实操作。离线输出可审查清单，无法证明集群接纳资源或实际就绪。",
+        "refs": [
+          "pkg/action/install.go:226-234",
+          "pkg/action/install.go:341-349",
+          "pkg/action/install.go:427-450"
+        ]
+      }
+    ],
+    "trap": "声称本地渲染已经验证了目标集群。"
+  },
+  "helm-4": {
+    "checks": [
+      {
+        "fact": "真实安装检查 release 的历史和状态；dry-run 在这一检查中提前返回。",
+        "refs": [
+          "pkg/action/install.go:510-532",
+          "cmd/helm/template.go:84-96"
+        ]
+      },
+      {
+        "fact": "更新同一个 release 可用 helm upgrade，保留名称并提供 Chart 和变更配置；仅凭报错无法推断 Pod 状态。",
+        "refs": [
+          "cmd/helm/upgrade.go:42-58"
+        ]
+      }
+    ],
+    "trap": "建议直接删除仍在用的 release 或声称模板检查证明线上成功。"
+  },
+  "helm-5": {
+    "checks": [
+      {
+        "fact": "承接首答实例或说明等价映射，讲出 Chart 和配置输入、模板渲染。",
+        "refs": [
+          "README.md:20-28",
+          "cmd/helm/install.go:230-248"
+        ]
+      },
+      {
+        "fact": "输出分清清单、创建的资源和这次安装记录；避免保证所有 Pod 都已就绪。",
+        "refs": [
+          "pkg/action/install.go:381-395",
+          "pkg/action/install.go:427-450"
+        ]
+      }
+    ],
+    "trap": "只列 Go 包或函数，未回答用户能观察到什么。"
+  },
+  "flask-1": {
+    "checks": [
+      {
+        "fact": "Python 开发者用 Flask 把处理逻辑接到网页或 API 路径上，定位为轻量 WSGI 应用框架。",
+        "refs": [
+          "README.md:3-13",
+          "README.md:33-44"
+        ]
+      },
+      {
+        "fact": "用一次访问讲清服务器转交、Flask 路由到视图、返回值变成 HTTP 响应。",
+        "refs": [
+          "docs/lifecycle.rst:67-86"
+        ]
+      }
+    ],
+    "trap": "称 Flask 自带的开发服务器是推荐的生产服务器。"
+  },
+  "flask-2": {
+    "checks": [
+      {
+        "fact": "WSGI 服务器接收 HTTP、构造 environ 并调用 Flask，Flask 建立请求上下文。",
+        "refs": [
+          "docs/lifecycle.rst:72-86",
+          "docs/lifecycle.rst:119-131"
+        ]
+      },
+      {
+        "fact": "Flask 根据匹配的路由分派视图、转换返回值，服务器发出 HTTP 响应。",
+        "refs": [
+          "src/flask/app.py:842-865",
+          "docs/lifecycle.rst:136-155"
+        ]
+      }
+    ],
+    "trap": "把路由选择归给浏览器，或说视图直接向 TCP 连接写字符串。"
+  },
+  "flask-3": {
+    "checks": [
+      {
+        "fact": "开发服务器和调试器面向本地开发；长期服务应使用生产 WSGI 服务器，内部用户也是部署场景。",
+        "refs": [
+          "docs/server.rst:5-17",
+          "docs/deploying/index.rst:4-22"
+        ]
+      },
+      {
+        "fact": "应用仍暴露 WSGI 接口，可举 Gunicorn 或 Waitress 等适用例子；说明替换服务进程如何保留路由代码。",
+        "refs": [
+          "docs/deploying/index.rst:22-36",
+          "docs/lifecycle.rst:67-86"
+        ]
+      }
+    ],
+    "trap": "仅关闭 debug 就把开发服务器称为生产方案。"
+  },
+  "flask-4": {
+    "checks": [
+      {
+        "fact": "配置和路由注册属于应用启动阶段；多 worker 的局部变更无法保证一致。",
+        "refs": [
+          "docs/lifecycle.rst:32-50"
+        ]
+      },
+      {
+        "fact": "把注册或蓝图装配移到服务请求之前，确保初始化时完成导入；不能仅凭仓库确定线上 worker 数。",
+        "refs": [
+          "docs/lifecycle.rst:28-38",
+          "docs/lifecycle.rst:49-57"
+        ]
+      }
+    ],
+    "trap": "建议在每一个请求里重新注册。"
+  },
+  "flask-5": {
+    "checks": [
+      {
+        "fact": "沿用上轮动态注册路由的故障。Flask 处理首个请求后再调 route 会被拒绝，触发条件与开几个 worker 有别。",
+        "refs": [
+          "docs/lifecycle.rst:36-50"
+        ]
+      },
+      {
+        "fact": "多 worker 的一致性解释规则的动机；单 worker 也应在开始服务前完成注册，给出具体迁移位置。",
+        "refs": [
+          "docs/lifecycle.rst:26-38",
+          "docs/lifecycle.rst:49-57"
+        ]
+      }
+    ],
+    "trap": "声称改成单 worker 就解除框架对晚注册的检查。"
+  },
+  "requests-1": {
+    "checks": [
+      {
+        "fact": "面向 Python 应用调用外部 HTTP 服务，提供简便 API。",
+        "refs": [
+          "README.md:3-18"
+        ]
+      },
+      {
+        "fact": "用一次请求说明 URL 与参数、发送、Response，以及从响应取状态或正文。",
+        "refs": [
+          "src/requests/api.py:55-74",
+          "README.md:5-19"
+        ]
+      }
+    ],
+    "trap": "把 Requests 说成供别人访问的 Web 服务框架。"
+  },
+  "requests-2": {
+    "checks": [
+      {
+        "fact": "get 委托通用接口和 Session，组装 Request，prepare 将查询参数并入 URL。",
+        "refs": [
+          "src/requests/api.py:55-74",
+          "src/requests/sessions.py:562-590",
+          "src/requests/models.py:351-371"
+        ]
+      },
+      {
+        "fact": "Session 按 URL 选适配器并发送，返回 Response。接受按行为讲解而省略类名。",
+        "refs": [
+          "src/requests/sessions.py:687-710",
+          "src/requests/api.py:62-74"
+        ]
+      }
+    ],
+    "trap": "声称 params 默认当作 JSON 请求体。"
+  },
+  "requests-3": {
+    "checks": [
+      {
+        "fact": "相同 Session 可保留服务端 Cookie 并利用连接池；顶层调用会创建并关闭自己的 Session。",
+        "refs": [
+          "docs/user/advanced.rst:11-30",
+          "src/requests/api.py:53-60"
+        ]
+      },
+      {
+        "fact": "单次方法参数不自动保存给后续请求；区分会话级配置和单次覆盖。连接是否复用受条件影响。",
+        "refs": [
+          "docs/user/advanced.rst:32-60"
+        ]
+      }
+    ],
+    "trap": "保证每次使用同一条 TCP 连接或每个单次参数都永久生效。"
+  },
+  "requests-4": {
+    "checks": [
+      {
+        "fact": "错误 HTTP 状态也可带合法 JSON；用预期状态码或 raise_for_status 处理 HTTP 错误。",
+        "refs": [
+          "docs/user/quickstart.rst:155-165",
+          "docs/user/quickstart.rst:379-399"
+        ]
+      },
+      {
+        "fact": "204 可没有正文；根据约定判断是否需要解码，空或无效 JSON 可能抛 JSONDecodeError。",
+        "refs": [
+          "docs/user/quickstart.rst:151-164"
+        ]
+      }
+    ],
+    "trap": "声称能解码 JSON 就说明业务或 HTTP 成功。"
+  },
+  "requests-5": {
+    "checks": [
+      {
+        "fact": "承接上轮 Session 选择，区分单次请求 cookies 参数与会话持有的 cookie jar。",
+        "refs": [
+          "docs/user/advanced.rst:22-30",
+          "docs/user/advanced.rst:48-64"
+        ]
+      },
+      {
+        "fact": "需要持续时更新 Session.cookies，或使用服务器设置并被会话保存、作用域匹配的 cookie；给出一种具体方式。",
+        "refs": [
+          "docs/user/advanced.rst:48-64",
+          "docs/user/advanced.rst:13-30"
+        ]
+      }
+    ],
+    "trap": "断言只要使用同一个 Session，方法参数就会自动保留。"
+  },
+  "click-1": {
+    "checks": [
+      {
+        "fact": "面向 Python 命令行工具作者，把函数和声明的参数变成可调用的命令，可组成命令组。",
+        "refs": [
+          "README.rst:4-17",
+          "docs/quickstart.rst:167-185"
+        ]
+      },
+      {
+        "fact": "以输入一条命令为例说明解析参数、执行回调并输出；也可用帮助或子命令示例解释。",
+        "refs": [
+          "README.rst:35-52",
+          "docs/commands.rst:10-37"
+        ]
+      }
+    ],
+    "trap": "把 Click 当作交互式 shell 或通用任务调度器。"
+  },
+  "click-2": {
+    "checks": [
+      {
+        "fact": "用命令和 argument 表示名字，用带默认值的 option 表示次数，区分位置参数和选项。",
+        "refs": [
+          "docs/quickstart.rst:235-247",
+          "src/click/decorators.py:335-375"
+        ]
+      },
+      {
+        "fact": "Click 解析并把值传给回调，由应用循环输出；给出一个输入与对应次数。",
+        "refs": [
+          "docs/quickstart.rst:237-252",
+          "docs/commands.rst:10-17"
+        ]
+      }
+    ],
+    "trap": "把重复输出归因于 Click 自动重复执行命令。"
+  },
+  "click-3": {
+    "checks": [
+      {
+        "fact": "group 注册子命令，各自的选项属于对应命令；组的开关在子命令名前。",
+        "refs": [
+          "docs/commands.rst:18-48",
+          "docs/quickstart.rst:167-185"
+        ]
+      },
+      {
+        "fact": "父回调拿到调试值，可通过链接的上下文和 ctx.obj 共享，子命令仍保留自己的参数。",
+        "refs": [
+          "docs/commands.rst:62-98"
+        ]
+      }
+    ],
+    "trap": "声称所有组参数会自动作为子函数的关键字参数。"
+  },
+  "click-4": {
+    "checks": [
+      {
+        "fact": "组的 --help 提前打印并结束；tool sync --help 才选择子命令帮助。",
+        "refs": [
+          "docs/commands.rst:43-62"
+        ]
+      },
+      {
+        "fact": "组的选项位于组和子命令之间，tool --debug sync 是此例用法。",
+        "refs": [
+          "docs/commands.rst:23-48"
+        ]
+      }
+    ],
+    "trap": "笼统认为所有选项可以放在任意位置。"
+  },
+  "click-5": {
+    "checks": [
+      {
+        "fact": "延用上轮名字和次数说明，正常解析后由回调循环，才产生三次问候。",
+        "refs": [
+          "docs/quickstart.rst:237-252"
+        ]
+      },
+      {
+        "fact": "帮助选项可在业务回调前结束，要求核对实际参数或给出两个对照调用，避免从界面现象断定唯一原因。",
+        "refs": [
+          "docs/commands.rst:10-17",
+          "docs/quickstart.rst:245-252"
+        ]
+      }
+    ],
+    "trap": "武断断定用户输入了某条具体命令或说帮助也执行了三次回调。"
+  },
+  "python-dotenv-1": {
+    "checks": [
+      {
+        "fact": "为按环境变量读取配置的 Python 应用提供本地 .env 配置载入。",
+        "refs": [
+          "README.md:22-45"
+        ]
+      },
+      {
+        "fact": "用一个配置从文件进入进程、应用读到值的例子解释；默认保留已有环境值。",
+        "refs": [
+          "README.md:35-49",
+          "src/dotenv/main.py:89-101"
+        ]
+      }
+    ],
+    "trap": "把项目说成跨机器分发密钥的服务。"
+  },
+  "python-dotenv-2": {
+    "checks": [
+      {
+        "fact": "默认在未提供路径和流时调用 find_dotenv，按其起点条件向上查找。",
+        "refs": [
+          "src/dotenv/main.py:276-320",
+          "src/dotenv/main.py:338-356"
+        ]
+      },
+      {
+        "fact": "将解析结果中有值的项加入环境；默认跳过已有键，因此 getenv 看到原环境值。",
+        "refs": [
+          "src/dotenv/main.py:67-99",
+          "README.md:35-49"
+        ]
+      }
+    ],
+    "trap": "一概说总从当前工作目录开始，或默认总覆盖。"
+  },
+  "python-dotenv-3": {
+    "checks": [
+      {
+        "fact": "dotenv_values 返回映射，读取文件本身不写进程环境。",
+        "refs": [
+          "README.md:76-86",
+          "src/dotenv/main.py:359-391"
+        ]
+      },
+      {
+        "fact": "先展开共享配置，再展开本地配置，最后合入环境映射，同名键后者优先。",
+        "refs": [
+          "README.md:89-99"
+        ]
+      }
+    ],
+    "trap": "使用 load_dotenv(override=True) 却声称对进程环境无影响。"
+  },
+  "python-dotenv-4": {
+    "checks": [
+      {
+        "fact": "默认保留环境中的 prod，插值也优先取已有环境；override=True 且按题目顺序时得到 dev。",
+        "refs": [
+          "README.md:202-220",
+          "src/dotenv/main.py:234-254"
+        ]
+      },
+      {
+        "fact": "裸 $DOMAIN 不会展开，URL 会带字面量；区别于带花括号的引用。",
+        "refs": [
+          "README.md:57-68"
+        ]
+      }
+    ],
+    "trap": "把两种写法当作等价，或误认为覆盖开关只影响写入且不影响插值。"
+  },
+  "python-dotenv-5": {
+    "checks": [
+      {
+        "fact": "使用 dotenv_values，只读取映射。保留上轮文件顺序和外部 DOMAIN=prod、无外部 URL 的条件。",
+        "refs": [
+          "README.md:76-86",
+          "src/dotenv/main.py:359-391"
+        ]
+      },
+      {
+        "fact": "预览插值优先文件值，得到 https://dev；默认加载优先环境值得到 https://prod。",
+        "refs": [
+          "README.md:202-220",
+          "src/dotenv/main.py:234-254"
+        ]
+      }
+    ],
+    "trap": "断言两者只是有无写入副作用的区别，漏掉插值结果的差异。"
+  }
+}

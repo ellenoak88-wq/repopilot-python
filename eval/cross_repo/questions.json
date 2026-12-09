@@ -1,0 +1,177 @@
+[
+  {
+    "id": "helm-1",
+    "repo": "helm/helm",
+    "type": "项目介绍",
+    "parent": null,
+    "question": "介绍这个项目。"
+  },
+  {
+    "id": "helm-2",
+    "repo": "helm/helm",
+    "type": "操作链路",
+    "parent": null,
+    "question": "我手里有一个 Chart 和自己的配置文件。第一次安装时，这两样东西怎样变成集群里实际运行的资源？"
+  },
+  {
+    "id": "helm-3",
+    "repo": "helm/helm",
+    "type": "场景选型",
+    "parent": null,
+    "question": "CI 只能审查 YAML，发布机才有集群凭据。两个阶段分别该用什么操作？第一阶段能证明什么？"
+  },
+  {
+    "id": "helm-4",
+    "repo": "helm/helm",
+    "type": "故障解释",
+    "parent": null,
+    "question": "同一命名空间昨天已成功安装，今天换了配置，重复 install 报名字还在使用，但 template 能跑。为什么？接下来怎么做？"
+  },
+  {
+    "id": "helm-5",
+    "repo": "helm/helm",
+    "type": "连续追问",
+    "parent": "helm-1",
+    "question": "我第一次接触 Kubernetes。沿用你刚说的例子，用一次安装说明我提供什么、Helm 做什么、集群最后多了什么。"
+  },
+  {
+    "id": "flask-1",
+    "repo": "pallets/flask",
+    "type": "项目介绍",
+    "parent": null,
+    "question": "介绍这个项目。"
+  },
+  {
+    "id": "flask-2",
+    "repo": "pallets/flask",
+    "type": "操作链路",
+    "parent": null,
+    "question": "假设应用里注册了 /hello，视图返回一段字符串。浏览器访问后，是谁收到了请求，谁决定调用哪个函数，又是谁把响应发出去？"
+  },
+  {
+    "id": "flask-3",
+    "repo": "pallets/flask",
+    "type": "场景选型",
+    "parent": null,
+    "question": "本地同事用 flask run --debug 很方便。我们能直接用同一个命令把内部服务交给整个团队长期访问吗？具体该换哪一层？"
+  },
+  {
+    "id": "flask-4",
+    "repo": "pallets/flask",
+    "type": "故障解释",
+    "parent": null,
+    "question": "同事想等第一次访问首页时才注册另一条路由，Flask 却提示应用已处理过请求。这和多进程部署有什么关系，应该把代码放在哪？"
+  },
+  {
+    "id": "flask-5",
+    "repo": "pallets/flask",
+    "type": "连续追问",
+    "parent": "flask-4",
+    "question": "如果我们暂时只开一个 worker，是不是就可以保留刚才那种在首页里注册路由的写法？请区别框架的实际行为和设计原因。"
+  },
+  {
+    "id": "requests-1",
+    "repo": "psf/requests",
+    "type": "项目介绍",
+    "parent": null,
+    "question": "介绍这个项目。"
+  },
+  {
+    "id": "requests-2",
+    "repo": "psf/requests",
+    "type": "操作链路",
+    "parent": null,
+    "question": "我写了一行带 params 的 requests.get。参数怎样进入请求，哪个对象真正发起传输，调用方最后拿到什么？"
+  },
+  {
+    "id": "requests-3",
+    "repo": "psf/requests",
+    "type": "场景选型",
+    "parent": null,
+    "question": "脚本先登录再连续查同一个站点。每次都调用顶层 get，还是保留 Session？Cookie、连接和一次性参数分别怎样处理？"
+  },
+  {
+    "id": "requests-4",
+    "repo": "psf/requests",
+    "type": "故障解释",
+    "parent": null,
+    "question": "接口有时返回 500 但 json() 成功，有时返回 204，脚本却在 json() 报错。到底应该按什么顺序判断请求结果？"
+  },
+  {
+    "id": "requests-5",
+    "repo": "psf/requests",
+    "type": "连续追问",
+    "parent": "requests-3",
+    "question": "按你说的我保留了 Session，但第一次查询用 cookies 参数传进去的标记，第二次还是不见了。怎么解释，想让它持续应该改哪里？"
+  },
+  {
+    "id": "click-1",
+    "repo": "pallets/click",
+    "type": "项目介绍",
+    "parent": null,
+    "question": "介绍这个项目。"
+  },
+  {
+    "id": "click-2",
+    "repo": "pallets/click",
+    "type": "操作链路",
+    "parent": null,
+    "question": "我要做一个问候命令，名字必填，次数默认一次。用户提供名字和次数后，输入是怎样传到 Python 函数并变成几行输出的？"
+  },
+  {
+    "id": "click-3",
+    "repo": "pallets/click",
+    "type": "场景选型",
+    "parent": null,
+    "question": "现在一个工具要提供 init 和 sync，两者共用调试开关、各有自己的选项。如何组织命令、在哪传调试参数、子命令怎么读到它？"
+  },
+  {
+    "id": "click-4",
+    "repo": "pallets/click",
+    "type": "故障解释",
+    "parent": null,
+    "question": "我试了 tool --help sync，只看到整个工具的帮助。为什么没有 sync 的说明？如果 --debug 是组的选项，放在 sync 后面行吗？"
+  },
+  {
+    "id": "click-5",
+    "repo": "pallets/click",
+    "type": "连续追问",
+    "parent": "click-2",
+    "question": "还是刚才的问候命令。我的同事把次数改成了三次，但看到的是帮助页。看到三次输出和看到帮助分别走哪条路径？只凭这个现象能确定他敲了什么吗？"
+  },
+  {
+    "id": "python-dotenv-1",
+    "repo": "theskumar/python-dotenv",
+    "type": "项目介绍",
+    "parent": null,
+    "question": "介绍这个项目。"
+  },
+  {
+    "id": "python-dotenv-2",
+    "repo": "theskumar/python-dotenv",
+    "type": "操作链路",
+    "parent": null,
+    "question": "应用启动时调用 load_dotenv()，然后用 getenv 读数据库地址。没有显式路径时怎么找到文件，解析后遇到进程已有同名变量怎么办？"
+  },
+  {
+    "id": "python-dotenv-3",
+    "repo": "theskumar/python-dotenv",
+    "type": "场景选型",
+    "parent": null,
+    "question": "我想合并共享配置、本地配置和部署环境变量，又不想改测试进程的环境。应该用哪个入口，怎样保证部署值优先？"
+  },
+  {
+    "id": "python-dotenv-4",
+    "repo": "theskumar/python-dotenv",
+    "type": "故障解释",
+    "parent": null,
+    "question": "环境里 DOMAIN=prod，文件前两行是 DOMAIN=dev 和 URL=https://${DOMAIN}。默认加载后 URL 的域名是什么？改成 $DOMAIN 或允许覆盖会怎样？假设环境里没有 URL。"
+  },
+  {
+    "id": "python-dotenv-5",
+    "repo": "theskumar/python-dotenv",
+    "type": "连续追问",
+    "parent": "python-dotenv-4",
+    "question": "沿用刚才那个 prod 和 dev 冲突的文件，把 URL 恢复为带花括号的写法。我只想预览，不改进程。预览里的 URL 和默认加载得到的一定相同吗？"
+  }
+]
