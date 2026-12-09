@@ -36,7 +36,8 @@ async def evaluate(store, snapshot, cases, split, document_search=None, document
         for attempt in range(2):
             try:
                 result = await ask_agent(repo=repo, files=files, question=question,
-                                         config=config, document_search=document_search, document_types=document_types)
+                                         config=config, document_search=document_search, document_types=document_types,
+                                         on_event=lambda event: None)
                 break
             except ValueError:
                 if attempt:
