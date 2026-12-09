@@ -139,7 +139,14 @@ async def test_agent_pressure_and_replay_with_valid_citations(large, monkeypatch
     kwargs: dict[str, Any] = dict(repo={"id": "demo", "sha": "sha", "demo": True}, files=[{"path": "a.py", "content": "marker = 1"}],
                   question="current", config=CFG, context_policy=config,
                   history=[{"id": 1, "answer": "old " * (5000 if large else 2)}], transport=httpx.MockTransport(provider))
-    result = await ask_agent(**kwargs, progress=Journal(events))
+    ledger = []
+    worker = Journal(events)
+    monkeypatch.setattr(worker, "observe", lambda event, parts: ledger.append(json.loads(packed([event,parts]))), raising=False)
+    result = await ask_agent(**kwargs, progress=worker)
+    captured = next(parts for event, parts in ledger if event["stepId"]=="model:1" and event["status"]=="running")
+    actual = next(packet["messages"] for packet in requests if "tools" in packet)
+    assert [p["value"] for p in captured if p["tab"]=="input"] == actual
+    assert any(event["stepId"]=="compact:1" for event,_ in ledger) is large
     assert "[S1]" in result["answer"] and result["investigationRecord"]["facts"][0]["evidence"][0]["quoteStart"] == 1
     assert sum("tools" not in body for body in requests) == int(large)
     assert result["contextRounds"][0]["compacted"] is large

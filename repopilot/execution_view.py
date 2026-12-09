@@ -31,19 +31,32 @@ def line_ranges(lines):
     return ", ".join(result)
 
 
+def scrub(value):
+    """Remove credentials and provider-private fields from display copies only."""
+    if isinstance(value, dict):
+        if value.get("type") in ("reasoning", "thinking", "redacted_thinking"):
+            return {"type": "omitted"}
+        return {k: ("[已隐藏]" if re.search(r"authorization|api[_-]?key|password|secret|token$|reasoning_content|encrypted_content|^thinking$|^analysis$|^reasoning$", str(k), re.I)
+                    else scrub(v)) for k, v in value.items()}
+    if isinstance(value, list):
+        return [scrub(v) for v in value]
+    if isinstance(value, str):
+        if value.lstrip().startswith(("{", "[")):
+            try:
+                nested = json.loads(value)
+            except (ValueError, RecursionError):
+                pass
+            else:
+                safe = scrub(nested)
+                if safe != nested:
+                    return json.dumps(safe, ensure_ascii=False)
+        value = re.sub(r"(?i)(Bearer\s+|(?:api[_-]?key|password|secret|access_token)\s*[:=]\s*[\"']?)[^\s\"',;]+", r"\1[已隐藏]", value)
+        return re.sub(r"\b(?:sk-|ghp_|github_pat_)[a-zA-Z0-9_-]{12,}", "[已隐藏]", value)
+    return value
+
+
 def tool_preview(arguments, result):
     """Build bounded, plain-text tool details for display, independently of the actual model input."""
-    def scrub(value):
-        if isinstance(value, dict):
-            return {k: ("[已隐藏]" if re.search(r"authorization|api[_-]?key|password|secret|token$|reasoning_content|encrypted_content", k, re.I)
-                        else scrub(v)) for k, v in value.items()}
-        if isinstance(value, list):
-            return [scrub(v) for v in value]
-        if isinstance(value, str):
-            value = re.sub(r"(?i)(Bearer\s+|(?:api[_-]?key|password|secret|access_token)\s*[:=]\s*[\"']?)[^\s\"',;]+", r"\1[已隐藏]", value)
-            return re.sub(r"\b(?:sk-|ghp_|github_pat_)[a-zA-Z0-9_-]{12,}", "[已隐藏]", value)
-        return value
-
     def preview(value):
         text = json.dumps(scrub(value), ensure_ascii=False, indent=2)
         return {"text": text[:12000], "chars": len(text), "truncated": len(text) > 12000}

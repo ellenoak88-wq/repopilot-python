@@ -22,6 +22,12 @@ class Progress:
         self.sent_length = 0
         self.preview_changed = asyncio.Event()
 
+    def observe(self, event, parts=()):
+        """Publish observable step changes immediately; completed checkpoints are never executed twice."""
+        if self.position >= len(self.saved):
+            self.runs.observe(self.run_id, self.epoch, event, parts)
+            self.preview_changed.set()
+
     def emit(self, event):
         if self.position < len(self.saved):
             return
@@ -80,6 +86,8 @@ async def execute_run(runs, answers, updates, run_id, after_save, *, signals=Non
         epoch, request = claim
         with telemetry.chat_run(signals, request.get("trace", {})):
             progress = Progress(runs, run_id, epoch, updates)
+
+            progress.original_question = request["question"]
 
             async def answer():
                 result = await answers.answer(request, on_event=progress.emit, progress=progress)

@@ -15,6 +15,7 @@ from .context_budget import handoff, packed, page, prepare_round
 from .investigation import INSTRUCTIONS, CitationRangeError, Investigation
 from .models import DEEPSEEK_FLASH, select_model, uses_responses
 from .model_resilience import ChatRetry, ModelCircuits, TransientFailure, check_response, classify_provider_error
+from .trajectory import message_parts, part, structured_observer
 from .stream import consume_provider_stream
 
 MAX_REGENERATIONS = 3
@@ -54,6 +55,21 @@ async def ask_agent(*, repo, files, question, history=None, config=None, on_even
     round_no = 0
     tool_calls = 0
     emit = on_event or (lambda _: None)
+
+    observer = getattr(progress, "observe", None)
+    call_steps = {}
+    candidate_steps = {}
+    read_steps = {}
+    final_parent = "question"
+
+    def observe(step_id, kind, label, status, parts=(), **fields):
+        """Publish only display projections; none of these records enter the provider request."""
+        if observer:
+            observer(dict(stepId=step_id, round=round_no, kind=kind, label=label, status=status, **fields), parts)
+
+    observe("question", "question", "用户问题", "done", [
+        part("input", "用户原文", getattr(progress, "original_question", question)),
+        part("output", "实际执行的问题", question)])
 
     def tally_usage(usage):
         for key, amount in usage_snapshot(usage).items():
@@ -147,11 +163,15 @@ async def ask_agent(*, repo, files, question, history=None, config=None, on_even
             usage = {}
             value, method = await handoff(previous_summary + "\n" + history_archive["material"],
                                           {**config, "contextOutput": context_policy["output"]},
-                                          compaction_transport or transport, context_policy["input"], usage.update)
+                                          compaction_transport or transport, context_policy["input"], usage.update,
+                                          structured_observer(observer, "archive", 0))
             return {"summary": value, "method": method, "start": history_archive["start"],
                     "end": history_archive["end"], "usage": usage}
+        observe("archive", "compact", "压缩会话历史", "running",
+                [part("input", "待归档对话", history_archive["material"]), part("input", "已有摘要", previous_summary)])
         archive_result = await step("archive:history", archive_dialogue)
         tally_usage(archive_result["usage"])
+        observe("archive", "compact", "压缩会话历史", "done", [part("output", "实际使用的交接摘要", archive_result)])
         previous_summary = archive_result["summary"]
         compact_calls += 1
         record("压缩会话历史", f"第 {archive_result['start']}–{archive_result['end']} 条 · {archive_result['method']}")
@@ -165,6 +185,10 @@ async def ask_agent(*, repo, files, question, history=None, config=None, on_even
     response_input = messages[:]
     if config["model"] in ("gpt-6.2-sol", "gpt-6.2-astra"):
         response_input[0] = {**response_input[0], "role": "developer"}
+    if observer:
+        observe("context", "context", "上下文准备", "done",
+                [part("input", "仓库版本", {"repo": repo["id"], "sha": repo["sha"]}),
+                 *message_parts(response_input if responses_api else messages, tab="output")], parent="question")
     submissions = 0
     deadline = INITIAL_TOOL_ROUNDS
     needs_lookup = False
@@ -190,6 +214,9 @@ async def ask_agent(*, repo, files, question, history=None, config=None, on_even
             if round_index >= deadline or inquiry.findings or history_answer:
                 break
             round_no = round_index + 1
+            model_id = f"model:{round_no}"
+            compact_id = f"compact:{round_no}"
+            final_parent = model_id
             available = inquiry.tools
             if history_view and history_view.params[2]:
                 available = [*available, *HISTORY_TOOLS]
@@ -224,10 +251,20 @@ async def ask_agent(*, repo, files, question, history=None, config=None, on_even
                 decision = await step(f"context:{round_index}", lambda: prepare_round(
                     body, key, exchange_start, context_policy, question=question, repo=repo, inquiry=inquiry,
                     trace=trace, previous=previous_summary, history=history, config=config,
-                    transport=compaction_transport or transport, allow_model=compact_calls < 2))
+                    transport=compaction_transport or transport, allow_model=compact_calls < 2,
+                    on_compact=(lambda before: observe(compact_id, "compact", "压缩调查上下文", "running",
+                                 [part("input", "压缩前估算", before)])) if observer else None,
+                    on_exchange=structured_observer(observer, compact_id, round_no)))
                 if decision["compacted"]:
                     if decision["attempted"]:
                         tally_usage(decision["usage"])
+                    if observer:
+                        observe(compact_id, "compact", "压缩调查上下文", "done",
+                                [part("input", "触发与预算", {"before": decision["before"], **context_policy}),
+                                 *message_parts(body[key], calls=call_steps),
+                                 part("output", "压缩结果", {"after": decision["after"], "method": decision["method"],
+                                      "retainedLines": decision["shown"], "summary": decision["summary"]}),
+                                 *message_parts(decision["items"], calls=call_steps, tab="output")])
                     body[key][:] = decision["items"]
                     record("压缩调查上下文", f"估算 {decision['before']} → {decision['after']} token",
                            retained={sid: line_ranges(lines) for sid, lines in decision["shown"].items()})
@@ -244,8 +281,26 @@ async def ask_agent(*, repo, files, question, history=None, config=None, on_even
                     payload = json.loads(item.get("output", item.get("content")))
                     if isinstance(payload, dict) and payload.get("id") in inquiry.opened and "text" in payload:
                         inquiry.note_visible(payload["id"], range(payload["start"], payload["end"] + 1))
+            if observer:
+                replaced = bool(context_policy and decision["compacted"])
+                inputs = message_parts(body[key], 0 if replaced or round_no == 1 else exchange_start, call_steps)
+                options = {k: v for k, v in body.items() if k not in (key, "tools", "include")}
+                observe(model_id, "model", "模型请求", "running",
+                        [*inputs, *[part("schema", t.get("function", t)["name"], t) for t in body["tools"]],
+                         part("settings", "请求参数", options)], model=config["model"],
+                        consumed=list(dict.fromkeys(p["link"] for p in inputs if p["new"] and p["link"])),
+                        parent=compact_id if replaced else ("context" if round_no == 1 else f"model:{round_no-1}"))
             exchange_start = len(body[key])
             endpoint = "responses" if responses_api else "chat/completions"
+            partial_text = []
+            partial_chars = 0
+            def capture_delta(text):
+                nonlocal partial_chars
+                if observer and partial_chars < 131072:
+                    value = text[:131072-partial_chars]
+                    partial_chars += len(value)
+                    partial_text.append(value)
+
             async def request_round():
                 started = perf_counter()
                 with telemetry.operation("llm.round") as span:
@@ -257,7 +312,7 @@ async def ask_agent(*, repo, files, question, history=None, config=None, on_even
                                 streaming = on_event and "text/event-stream" in response.headers.get("content-type", "")
                                 if streaming:
                                     result = await consume_provider_stream(
-                                        response, responses_api, lambda _: None,
+                                        response, responses_api, capture_delta,
                                         capture_reasoning=deepseek,
                                     )
                                 else:
@@ -277,7 +332,33 @@ async def ask_agent(*, repo, files, question, history=None, config=None, on_even
                         raise ValueError("模型响应失败，请重试或更换模型。")
                 return [result, bool(streaming), round((perf_counter() - started) * 1000)]
 
-            response_step = await step(f"model:{round_index}", lambda: retry.run(request_round, emit, checkpoint))
+            pending_retry = None
+            def report_retry(event):
+                nonlocal pending_retry
+                emit(event)
+                kind = event["type"]
+                attempt = event.get("attempt", retry.count)
+                if kind == "retry-wait" and pending_retry is not None:
+                    observe(f"{model_id}:retry:{pending_retry}", "retry", f"网络重试 {pending_retry}", "failed",
+                            [part("output", "本次尝试失败", event["reason"])], parent=model_id)
+                pending_retry = attempt
+                observe(f"{model_id}:retry:{attempt}", "retry", f"网络重试 {attempt}",
+                        "done" if kind == "retry-end" else "running",
+                        [part("output" if kind == "retry-end" else kind, "重试事件", event)], parent=model_id)
+                if kind == "retry-end":
+                    pending_retry = None
+
+            try:
+                response_step = await step(f"model:{round_index}", lambda: retry.run(request_round, report_retry, checkpoint))
+            except (ValueError, TimeoutError, httpx.HTTPError) as exc:
+                if pending_retry is not None:
+                    observe(f"{model_id}:retry:{pending_retry}", "retry", f"网络重试 {pending_retry}", "failed",
+                            [part("output", "本次尝试失败", str(exc))], parent=model_id)
+                parts = [part("output", "调用失败", str(exc))]
+                if partial_text:
+                    parts.append(part("output", "中断前收到的公开文本（最多 131072 字符）", "".join(partial_text)))
+                observe(model_id, "model", "模型请求", "failed", parts, reason=str(exc)[:200])
+                raise
             result = response_step[0]
             reported = result.get("usage") or {}
             tally_usage(reported)
@@ -300,16 +381,29 @@ async def ask_agent(*, repo, files, question, history=None, config=None, on_even
             else:
                 choice = (result.get("choices") or [{}])[0]
                 if choice.get("finish_reason") in ("length", "content_filter"):
+                    observe(model_id, "model", "模型请求", "failed",
+                            [part("output", "中断前返回的消息", choice.get("message")),
+                             part("metrics", "服务商用量", reported)], reason=choice["finish_reason"])
                     raise ValueError("模型输出未完成，请缩小问题。")
                 message = choice.get("message")
             if not message:
                 raise ValueError("模型未返回有效消息，请检查兼容接口。")
             calls = message.get("tool_calls") or []
+            if observer:
+                finish = result.get("status") if responses_api else (result.get("choices") or [{}])[0].get("finish_reason")
+                observe(model_id, "model", "模型请求", "done",
+                        [*([part("output", "助手文本", message["content"])] if message.get("content") else []),
+                         *[part("output", c["function"]["name"], c["function"], link=f"tool:{round_no}:{c['id']}") for c in calls],
+                         part("metrics", "服务商用量与结束原因", {"usage": reported, "finish": finish})],
+                        elapsedMs=response_step[2] if len(response_step) > 2 else None,
+                        preview=f"{len(calls)} 个工具调用" if calls else "返回文本")
             if not calls:
                 hint = "调查尚未完成。先用 plan_search 拆解问题，再读取原文并调用 review_facts 提交结论与引文。"
                 if inquiry.facts:
                     hint = correction("回答未通过工具提交，无法核对引文。", round_index + 1)
+                observe(f"feedback:{round_no}", "review", "提交反馈", "done", [part("output", "反馈给模型", hint)], parent=model_id)
                 feedback = {"role": "user", "content": hint}
+                call_steps[(id(feedback), None)] = f"feedback:{round_no}"
                 messages.extend([{**message, "role": "assistant"}, feedback])
                 response_input.append(feedback)
                 continue
@@ -325,7 +419,24 @@ async def ask_agent(*, repo, files, question, history=None, config=None, on_even
                     await checkpoint()
                 tool_calls += 1
                 name = call["function"]["name"]
+                tool_id = f"tool:{round_no}:{call['id']}"
+                call_steps[call["id"]] = tool_id
+                wire_args = call["function"].get("arguments") or "{}"
+                try:
+                    visible_args = json.loads(wire_args)
+                except (ValueError, TypeError):
+                    visible_args = wire_args
+                args_view = visible_args if isinstance(visible_args, dict) else {}
+                tool_kind = "review" if name == "review_facts" else "tool"
+                schema = next((t for t in body["tools"] if t.get("function", t).get("name") == name), None)
+                path = args_view.get("path")
+                path = path if isinstance(path, str) else ""
+                observe(tool_id, tool_kind, name, "running",
+                        [part("input", "调用参数", visible_args), part("schema", "本轮工具定义", schema)],
+                        parent=model_id, related=candidate_steps.get(path), preview=path)
                 async def execute_tool() -> Any:
+                    if name == "review_facts":
+                        inquiry.review_checks.clear()
                     started = perf_counter()
                     try:
                         args = json.loads(call["function"].get("arguments") or "{}")
@@ -362,13 +473,34 @@ async def ask_agent(*, repo, files, question, history=None, config=None, on_even
                     except (ValueError, KeyError, TypeError) as e:
                         record("工具参数需修正", str(e))
                         output = {"error": str(e), "requireLookup": not isinstance(e, CitationRangeError)}
-                    return {"toolResult": output, "durationMs": round((perf_counter() - started) * 1000)}
+                    return {"toolResult": output, "durationMs": round((perf_counter() - started) * 1000),
+                            **({"checks": list(inquiry.review_checks)} if name == "review_facts" else {})}
 
+                hit_start = len(evidence_log)
                 wrapped = await step(f"tool:{round_index}:{call['id']}", execute_tool, capture=True)
                 timed = isinstance(wrapped, dict) and "toolResult" in wrapped
                 output = wrapped["toolResult"] if timed else wrapped
 
                 def report_call(value):
+                    if observer:
+                        original = wrapped["toolResult"] if timed else wrapped
+                        parts = [part("output", "工具返回", original)]
+                        if value != original:
+                            parts.append(part("sent", "回填给模型", value))
+                        if name == "review_facts":
+                            parts.append(part("checks", "逐项校验记录", {"本次已通过的检查": wrapped.get("checks", []) if timed else [],
+                                                                       "截至本次已通过的事实与引文": list(inquiry.checked.values()),
+                                                                       "未通过原因": inquiry.reasons}))
+                        if name == "read_file" and isinstance(value, dict) and value.get("id"):
+                            read_steps[value["id"]] = tool_id
+                        if name in {"search_lines", "search_docs_semantic", "plan_search"}:
+                            for hit in evidence_log[hit_start:]:
+                                candidate_steps[hit["path"]] = tool_id
+                        is_error = isinstance(value, dict) and "error" in value
+                        observe(tool_id, tool_kind, name, "failed" if is_error else "done", parts,
+                                elapsedMs=wrapped["durationMs"] if timed else None,
+                                readSource=value.get("id") if name == "read_file" and isinstance(value, dict) else None,
+                                preview=str(value["error"])[:120] if is_error else path)
                     preview = tool_preview(call["function"].get("arguments"), value)
                     emit({"type": "tool-detail", "round": round_no, "callId": call["id"], "payload": preview})
                     source = value.get("id") if name == "read_file" and isinstance(value, dict) else None
@@ -378,6 +510,7 @@ async def ask_agent(*, repo, files, question, history=None, config=None, on_even
                 if name == "read_history" and isinstance(output, dict) and output.get("quotedHistory"):
                     report_call(output)
                     quote_text = re.sub(r"\[S(\d+)\]", r"〔历史来源 S\1〕", output["quotedHistory"])
+                    final_parent = tool_id
                     history_answer = f"对话 · 第 {output['turn']} 条记录\n\n{quote_text}"
                     break
                 if name == "review_facts" and not submitted:
@@ -393,14 +526,24 @@ async def ask_agent(*, repo, files, question, history=None, config=None, on_even
                                          enumerate(output["text"].split("\n"), output["start"]))
                     output = {**output, "text": numbered}
                 report_call(output)
+                if name == "review_facts" and inquiry.findings:
+                    final_parent = tool_id
                 encoded = json.dumps(output, ensure_ascii=False)
                 messages.append({"role": "tool", "tool_call_id": call["id"], "content": encoded})
+                call_steps[(id(messages[-1]), call["id"])] = tool_id
                 if responses_api:
                     response_input.append({"type": "function_call_output", "call_id": call["id"], "output": encoded})
+                    call_steps[(id(response_input[-1]), call["id"])] = tool_id
     answer = history_answer or inquiry.answer()
     cited = list(dict.fromkeys(p["source"] for row in inquiry.findings for p in row["evidence"]))
     if cited and not re.search(r"\[S\d+\]", answer):
         answer += "\n\n提示：本次回答缺少可核验的仓库引用。"
+    if observer:
+        proof_links = [part("input", f"已核对引文 {p['source']}", p, link=read_steps.get(p.get("readSource", p["source"])))
+                       for finding in inquiry.findings for p in finding["evidence"]]
+        observe("answer", "answer", "最终回答", "done",
+                [part("input", "采用的结论", inquiry.findings or history_answer), *proof_links,
+                 part("output", "回答正文", answer)], parent=final_parent)
     emit({"type": "delta", "delta": answer})
     record("完成回答", f"{len(sources)} 个可追溯来源")
     telemetry.record_citations(len(cited))

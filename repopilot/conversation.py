@@ -105,7 +105,7 @@ COMPRESSION_PROMPT = (
 )
 
 
-async def compact_turn(question, answer, sources, previous, config, transport=None, *, retry=None):
+async def compact_turn(question, answer, sources, previous, config, transport=None, *, retry=None, on_exchange=None):
     """Use one bounded model call, with an extractive checkpoint on provider failure."""
     if config.get("key"):
         paths = {s["id"]: s["path"] for s in sources if s.get("id") and s.get("path")}
@@ -122,7 +122,7 @@ async def compact_turn(question, answer, sources, previous, config, transport=No
                     {"role": "user", "content": json.dumps(packet, ensure_ascii=False)}]
         try:
             async with asyncio.timeout(30):
-                raw = await request_json(messages, config, transport, max_tokens=1200, timeout=30, retry=retry)
+                raw = await request_json(messages, config, transport, max_tokens=1200, timeout=30, retry=retry, **({"on_exchange": on_exchange} if on_exchange else {}))
             if not isinstance(raw, dict):
                 raise ValueError("Invalid checkpoint")
             checkpoint = {}
@@ -141,8 +141,9 @@ async def compact_turn(question, answer, sources, previous, config, transport=No
             if sid:
                 checkpoint["file"] = cited[sid]
             return checkpoint, "model"
-        except (httpx.HTTPError, TimeoutError, ValueError, TypeError, KeyError, IndexError, AttributeError, RecursionError):
-            pass
+        except (httpx.HTTPError, TimeoutError, ValueError, TypeError, KeyError, IndexError, AttributeError, RecursionError) as exc:
+            if on_exchange:
+                on_exchange("failed", {"error": type(exc).__name__})
     return next_state(question, answer, sources, previous), "extractive"
 
 

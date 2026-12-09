@@ -58,7 +58,7 @@ def request_size(body, key):
     return tokens(packed(body)) + 8 * (1 + len(body[key]))
 
 
-async def handoff(material, config, transport, limit, usage=None):
+async def handoff(material, config, transport, limit, usage=None, on_exchange=None):
     """Summarize only supplied material; a timeout or malformed response uses the local extract."""
     fields = ("goal", "constraints", "decisions", "facts", "openQuestions", "corrections")
     extract = page(material, 0, min(1200, limit // 4))[0]
@@ -68,13 +68,14 @@ async def handoff(material, config, transport, limit, usage=None):
     try:
         async with asyncio.timeout(15):
             raw = await request_json(prompt, config, transport, max_tokens=min(1200, config.get("contextOutput", 1200)),
-                                     timeout=15, on_usage=usage)
+                                     timeout=15, on_usage=usage, **({"on_exchange": on_exchange} if on_exchange else {}))
         if isinstance(raw, dict) and all(isinstance(raw.get(k), str) for k in fields):
             value = packed({k: raw[k] for k in fields})
             if tokens(value) <= 1200:
                 return value, "model"
-    except (httpx.HTTPError, TimeoutError, ValueError, KeyError, IndexError, TypeError):
-        pass
+    except (httpx.HTTPError, TimeoutError, ValueError, KeyError, IndexError, TypeError) as exc:
+        if on_exchange:
+            on_exchange("failed", {"error": type(exc).__name__})
     return extract, "local"
 
 
@@ -187,17 +188,19 @@ def compact_request(body, key, question, last_exchange, state, opened, summary, 
 
 
 async def prepare_round(body, key, exchange_start, limits, *, question, repo, inquiry, trace,
-                        previous, history, config, transport, allow_model):
+                        previous, history, config, transport, allow_model, on_compact=None, on_exchange=None):
     """Produce a replayable budget decision without mutating the live investigation or provider request."""
     before = request_size(body, key)
     if before * 100 <= limits["input"] * limits["trigger"]:
         return dict(before=before, after=before, compacted=False)
+    if on_compact:
+        on_compact(before)
     facts = inquiry.export_record(repo, trace)
     material = packed({"question": question, "facts": facts, "previous": previous, "recent": history or []})
     usage = {}
     if allow_model:
         note, method = await handoff(material, {**config, "contextOutput": limits["output"]},
-                                     transport, limits["input"], usage.update)
+                                     transport, limits["input"], usage.update, on_exchange)
     else:
         note, method = "", "local"
     if method == "local":

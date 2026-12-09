@@ -1,3 +1,4 @@
+import { trajectoryPanel } from './trajectory.js';
 import { executionPanel, usageMeter } from './execution.js';
 import { createSidebar } from './sidebar.js';
 import { createSessionSync } from './session-sync.js';
@@ -14,6 +15,7 @@ import { readSSE } from './sse.js';
 import { renderAnswer as renderMarkdownAnswer } from './render.js';
 const $ = id => document.getElementById(id);
 let currentSession = null;
+let interruptedRuns = [];
 let submittingChat = false;
 let chatView = null; let runActionPending = false; let repoOpenVersion=0;
 let importing = false, syncingRepo = null;
@@ -303,9 +305,11 @@ function addMessage(item) {
   if (item.versionInferred) label.append(el('small', '', '版本由迁移时索引推定'));
   const content = el('div', 'message-content'); renderAnswer(content, item);
   const params = {repo: active?.id, session: currentSession?.id, run: item.runId || item.id};
-  const execution = executionPanel(item, el, event => api('/api/chat/run/tool?' + new URLSearchParams({
-    ...params, call: event.callId, round: event.round,
-  })), id => {
+  const detailed = item.executionVersion || item.state;
+  const buildPanel = detailed ? trajectoryPanel : executionPanel;
+  const load = detailed ? query => api('/api/chat/run/execution?' + new URLSearchParams({...params,...query}))
+    : event => api('/api/chat/run/tool?' + new URLSearchParams({...params, call:event.callId, round:event.round}));
+  const execution = buildPanel(item, el, load, id => {
     const source = item.sources.find(s => s.id === id);
     if (!source) return;
     if (canReadCurrent(item)) return readSource(item, source);
@@ -330,6 +334,15 @@ function addMessage(item) {
   $('messages').append(user, assistant);
   return { assistant, content, label, execution };
 }
+/** Render interrupted runs at their original time without inserting them into the model's history. */
+function renderConversation() {
+  const interrupted = interruptedRuns.map(r => ({
+    ...r, executionVersion:1, id:r.runId, mode:'agent', answer:runLabels[r.state], trace:[], sources:[],
+  }));
+  [...history,...interrupted].sort((a,b) =>
+    (a.time || Date.parse(a.createdAt)/1000 || 0) - (b.time || Date.parse(b.createdAt)/1000 || 0)
+  ).forEach(addMessage);
+}
 function applyChatUpdates(items) {
   if (!items.length) return;
   const byId = new Map(history.map(item => [item.id, item]));
@@ -337,13 +350,21 @@ function applyChatUpdates(items) {
   const messages = $('messages');
   const nearBottom = messages.scrollHeight - messages.clientHeight - messages.scrollTop < 48;
   const oldTop = messages.scrollTop;
+  const picked = new Map([...messages.querySelectorAll('.trajectory[open]')].map(n =>
+    [n.dataset.execution, {selected:n.dataset.selected,tab:n.dataset.tab,mobile:n.querySelector('.trajectory-layout')?.dataset.mobile}]));
   const expanded = new Set([...messages.querySelectorAll('.execution[open], .execution details[open]')].map(executionKey));
   function executionKey(node) {
     return JSON.stringify([node.closest('.execution').dataset.execution, node.closest('[data-round]')?.dataset.round, node.dataset.call]);
   }
   history = [...byId.values()].sort((a, b) => a.id - b.id);
   messages.replaceChildren();
-  history.forEach(addMessage);
+  renderConversation();
+  for (const node of messages.querySelectorAll('.trajectory')) {
+    const saved = picked.get(node.dataset.execution);
+    if (saved?.selected) node.dataset.selected = saved.selected;
+    if (saved?.tab) node.dataset.tab = saved.tab;
+    if (saved?.mobile) node.querySelector('.trajectory-layout').dataset.mobile = saved.mobile;
+  }
   for (const node of messages.querySelectorAll('.execution, .execution details')) {
     if (expanded.has(executionKey(node))) node.open = true;
   }
@@ -373,6 +394,7 @@ async function openRepo(id, sessionId) {
     feedbackReset = null;
     document.querySelector('.chat-sources').open = false;
   }
+  interruptedRuns = result.interruptedRuns || [];
   active = result.repo; files = result.files; history = result.history; currentSession=result.session;
   renderUpdateNote(result.updateNote);
   sidebarUI.revealSession(active, currentSession, result.sessions);
@@ -391,7 +413,7 @@ async function openRepo(id, sessionId) {
   documentIndex.open(active);
   retrieval?.setRepository(active, result.evaluation);
   $('messages').replaceChildren();
-  if (!history.length) {
+  if (!history.length && !interruptedRuns.length) {
     const empty = el('div', 'empty-chat');
     const icon = el('span', 'empty-code', '{ }');
     icon.setAttribute('aria-hidden', 'true');
@@ -412,7 +434,7 @@ async function openRepo(id, sessionId) {
     empty.append(icon, el('b', '', '从哪里开始了解这个项目？'), intro);
     $('messages').append(empty);
   }
-  history.forEach(addMessage); renderSources(history.at(-1));
+  renderConversation(); renderSources(history.at(-1));
   sessionSync.open(active.id, currentSession.id, currentSession.history_revision, history.at(-1)?.id ?? 0);
   watchChat(result.chatRun);
   await refreshRepos();
@@ -641,6 +663,9 @@ function watchChat(run) {
     detachChat();
     if (result) applyChatUpdates([result]);
     else {
+      if (['cancelled','failed'].includes(run.state) && !interruptedRuns.some(r=>r.runId===run.id)) {
+        interruptedRuns.push({runId:run.id,state:run.state,time:Date.now()/1000,question:run.question});
+      }
       refreshUsage();
       status.textContent = label;
       view.content.textContent = label;
@@ -716,6 +741,7 @@ function watchChat(run) {
             }
             renderSources(item);
           }
+          if (event.type === 'trajectory') view.execution.upsert?.(event.step);
           if (event.type === 'usage') meter.update(event);
           if (event.type === 'step') {
             item.trace.push(event);
@@ -726,6 +752,7 @@ function watchChat(run) {
             return;
           }
           if (event.type === 'error') {
+            run.state = 'failed';
             finish(null, runLabels.failed);
             view.content.textContent = event.error || '未能完成回答。';
             if (!$('question').value) $('question').value = run.question;

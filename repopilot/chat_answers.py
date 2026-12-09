@@ -4,6 +4,7 @@ import os
 from contextlib import nullcontext
 from typing import Any
 
+from .trajectory import part, structured_observer
 from . import telemetry
 from .chat_history import ChatHistory
 from .context_budget import policy
@@ -102,11 +103,17 @@ class ChatAnswers:
             return await self.agent(**kwargs, **({"on_event": on_event} if on_event else {}))
 
         async def compress():
+            observer = getattr(progress, "observe", None)
+            header = dict(stepId="archive:end", kind="compact", label="更新会话摘要", round=0)
+            if observer:
+                observer({**header, "status": "running"}, [part("input", "当前问答", {"question": question, "answer": result["answer"]})])
             with telemetry.operation("chat.compact"):
                 checkpoint, method = await compact_turn(
                     question, result["answer"], result.get("sources") or [], handoff, config, self.compaction_transport,
-                    retry=retry,
+                    retry=retry, on_exchange=structured_observer(observer, "archive:end", 0),
                 )
+            if observer:
+                observer({**header, "status": "done"}, [part("output", method, checkpoint)])
             entry = {"label": "更新会话状态", "detail": (
                 "已由本轮模型压缩，供连续追问使用" if method == "model" else "本轮采用本地提取"
             )}

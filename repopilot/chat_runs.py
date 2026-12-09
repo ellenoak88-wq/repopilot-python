@@ -4,6 +4,7 @@ import os
 import time
 from datetime import datetime
 
+from .trajectory import DDL, Trajectory
 from .execution_view import USAGE_KEYS
 from .model_resilience import ModelCircuits
 
@@ -37,6 +38,7 @@ class ChatRuns:
         self.limit = int(os.getenv("CHAT_MAX_CONCURRENT", "20"))
         if not 1 <= self.limit <= 20:
             raise ValueError("CHAT_MAX_CONCURRENT must be between 1 and 20")
+        self.trajectory = Trajectory(self.db)
         self.lock = " FOR UPDATE" if store.postgres else ""
         if not initialize:
             return
@@ -53,6 +55,7 @@ class ChatRuns:
                     dispatch_after DOUBLE PRECISION NOT NULL DEFAULT 0,
                     updated_at DOUBLE PRECISION NOT NULL, seq BIGINT NOT NULL DEFAULT 0
                 );
+                {DDL}
                 CREATE UNIQUE INDEX IF NOT EXISTS chat_runs_active_session
                     ON chat_runs(session_id) WHERE state IN {ACTIVE_SQL};
                 CREATE INDEX IF NOT EXISTS chat_runs_dispatch ON chat_runs(state,dispatch_after);
@@ -153,6 +156,23 @@ class ChatRuns:
         self.db.execute("UPDATE chat_runs SET seq=?, updated_at=? WHERE id=?",
                         (seq + len(events), self.clock(), row["id"]))
 
+    def observe(self, run_id, epoch, event, parts):
+        """Commit a display snapshot and its small SSE notification under the same owner lock."""
+        with self.db:
+            row = self._owned(run_id, epoch)
+            entry = self.trajectory.write(run_id, row["seq"] + 1, self.clock(), event, parts)
+            if entry:
+                self._append(row, [{"type": "trajectory", "step": entry}])
+
+    def unfinished_history(self, repo, session):
+        """List recent stopped and failed investigations with saved steps; they have no answer row."""
+        rows = self.db.execute(f"""SELECT id,state,updated_at,{self.store.field("r.request","question")} FROM chat_runs r
+            WHERE repo=? AND session_id=? AND state IN ('cancelled','failed')
+            AND EXISTS (SELECT 1 FROM trajectory_steps t WHERE t.run_id=r.id)
+            ORDER BY updated_at DESC LIMIT 20""", (repo, session)).fetchall()
+        return [{"runId": rid, "state": state, "time": stamp, "question": question}
+                for rid, state, stamp, question in rows]
+
     def tool_detail(self, run_id, round_no, call_id):
         """Read one recorded tool result after the caller has verified the run's session."""
         row = self.db.execute("SELECT payload FROM chat_tool_details WHERE run_id=? AND round_no=? AND call_id=?",
@@ -202,7 +222,8 @@ class ChatRuns:
     def _transition(self, row, state, *, lease=0):
         self.db.execute("UPDATE chat_runs SET state=?,lease_until=?,dispatch_after=?,updated_at=? WHERE id=?",
                         (state, lease, 0, self.clock(), row["id"]))
-        self._append(row, [{"type": "run-state", "state": state}])
+        changes = self.trajectory.interrupt(row["id"], state, self.clock(), "") if state in {"paused", "cancelled"} else []
+        self._append(row, [*changes, {"type": "run-state", "state": state}])
 
     def control(self, run_id, action, *, version=None, foreground=0):
         """Pause, resume or cancel one run. Resuming a paused job needs a free slot."""
@@ -328,6 +349,9 @@ class ChatRuns:
                                    (" FOR SHARE" if self.lock else ""), (run["repo"],)).fetchone()
             if not repo or json.loads(repo[0])["indexVersion"] != run["indexVersion"]:
                 raise ValueError("源码版本已变化，请重新提问。")
+            ledger = self.trajectory.steps(run_id)
+            if ledger:
+                payload = {**payload, "executionVersion": 1, "executionSteps": ledger}
             saved = self.store.add_chat(run["repo"], {**payload, "runId": run_id}, run["sessionId"], in_transaction=True)
             self.db.execute("UPDATE chat_runs SET state='done',lease_until=0 WHERE id=?", (run_id,))
             self._append(row, [*events, {"type": "done", "result": saved}])
@@ -338,7 +362,8 @@ class ChatRuns:
         with self.db:
             row = self._owned(run_id, epoch)
             self.db.execute("UPDATE chat_runs SET state='failed',lease_until=0 WHERE id=?", (run_id,))
-            self._append(row, [{"type": "error", "error": message}])
+            changes = self.trajectory.interrupt(run_id, "failed", self.clock(), message)
+            self._append(row, [*changes, {"type": "error", "error": message}])
             self.db.execute("DELETE FROM chat_run_steps WHERE run_id=?", (run_id,))
 
     def events(self, run_id, after, limit=100):

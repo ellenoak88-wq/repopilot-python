@@ -110,6 +110,7 @@ class Investigation:
         self.cite = cite
         self.record = record
         self.reasons: dict[int, str] = {}
+        self.review_checks: list[str] = []
         self.facts = []
         self.opened = {}
         self.findings: list[ReviewedFact] = []
@@ -260,21 +261,28 @@ class Investigation:
         source = self.opened.get(sid)
         if source is None:
             raise ValueError(f"事实 {fact}：来源编号 {sid} 未读，请先读取文件或选择已读编号 {list(self.opened)}")
+        self.review_checks.append(f"事实 {fact} · {sid} 是本次调查已读取的来源")
         start, end = proof.get("startLine"), proof.get("endLine")
         if (type(start) is not int or type(end) is not int or
                 not source["start"] <= start <= end <= source["end"]):
             raise CitationRangeError(f"事实 {fact}：{sid} 范围为 {source['start']}–{source['end']} 行，请重选起止行号")
+        self.review_checks.append(f"事实 {fact} · 第 {start}–{end} 行位于 {sid} 的读取范围内")
         if self.visible_lines is not None and not all(
             n in self.visible_lines.get(sid, set()) for n in range(start, end + 1)
         ):
             raise ValueError(f"事实 {fact}：{sid} 所选行尚未全部展示，请用 read_file 补读")
+        if self.visible_lines is not None:
+            self.review_checks.append(f"事实 {fact} · 选中的全部行已在模型请求中展示过")
         lines = source["text"].split("\n")
         quote = "\n".join(lines[start-source["start"]:end-source["start"]+1])
         if not quote.strip():
             raise CitationRangeError(f"事实 {fact}：{sid} 所选行只有空白，请重选行号")
+        self.review_checks.append(f"事实 {fact} · 从原文提取的引文非空")
         return LineProof(source=sid, readSource=sid, path=source["path"], startLine=start, endLine=end, quote=quote)
 
     def review(self, rows):
+        """Validate submitted facts and retain the checks reached during this submission for inspection."""
+        self.review_checks.clear()
         """Keep validated siblings and raise ValueError with actionable errors for the current submission."""
         if not isinstance(rows, list):
             raise ValueError("请提供 findings 数组")

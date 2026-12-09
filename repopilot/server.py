@@ -42,7 +42,7 @@ from .auto_wiki import AutoWiki
 from .wiki_author import write_articles
 
 ROOT = Path(__file__).resolve().parent.parent
-ASSETS = {"/": "index.html", **{f"/{name}": name for name in ("app.js", "execution.js", "feedback.js", "style.css", "render.js", "sse.js", "reader.js", "model-order.js", "explorer.js", "checklist.js", "discovery.js", "document-index.js", "wiki.js", "sections.js", "session-list.js", "session-sync.js", "sidebar.js", "vendor/marked.js", "vendor/purify.js")}}
+ASSETS = {"/": "index.html", **{f"/{name}": name for name in ("app.js", "execution.js", "trajectory.js", "feedback.js", "style.css", "render.js", "sse.js", "reader.js", "model-order.js", "explorer.js", "checklist.js", "discovery.js", "document-index.js", "wiki.js", "sections.js", "session-list.js", "session-sync.js", "sidebar.js", "vendor/marked.js", "vendor/purify.js")}}
 SECURITY_HEADERS = {
     "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer", "Cache-Control": "no-store",
     "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
@@ -455,6 +455,19 @@ def _workspace_app(*, importer, agent, port, discovery_transport, embedder, wiki
             if not store.get_session(repo["id"], session):
                 raise ApiError(404, "会话不存在。")
             return runs.session_usage(repo["id"], session, q.get("exclude", ""))
+        if path == "/api/chat/run/execution":
+            run = get_chat_run(q.get("repo"), q.get("session"), q.get("run"))
+            if not q.get("step"):
+                return {"steps": runs.trajectory.steps(run["id"])}
+            try:
+                index = int(q["part"]) if "part" in q else None
+                offset = int(q.get("offset", "0"))
+            except ValueError as error:
+                raise ApiError(400, "执行详情页码无效。") from error
+            value = runs.trajectory.detail(run["id"], q["step"], index, offset, q.get("ref"))
+            if value is None:
+                raise ApiError(404, "执行步骤或内容页不存在。")
+            return value
         if path == "/api/chat/run/tool":
             run = get_chat_run(q.get("repo"), q.get("session"), q.get("run"))
             number = q.get("round", "")
@@ -525,6 +538,7 @@ def _workspace_app(*, importer, agent, port, discovery_transport, embedder, wiki
                     "files": [{"path": f["path"], "lines": len(f["content"].split("\n"))} for f in store.files(repo["id"])],
                     **({"evaluation": evaluation.status(repo)} if evaluation else {}), "updateNote": session_note(store, repo, session["id"]),
                     "history": store.history(repo["id"], session["id"]),
+                    "interruptedRuns": runs.unfinished_history(repo["id"], session["id"]),
                     "chatRun": runs.view(run) if (run := runs.active(repo["id"], session["id"])) else None}
         if path == "/api/session/update-note":
             repo = get_repo(q.get("repo"))

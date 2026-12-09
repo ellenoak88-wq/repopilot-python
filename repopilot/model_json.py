@@ -12,7 +12,7 @@ from .stream import IncompleteModelOutput, check_finish_reason, consume_provider
 
 
 @telemetry.measured("llm.structured")
-async def request_json(messages, config, transport=None, *, max_tokens, timeout=90, on_usage=None, retry=None):
+async def request_json(messages, config, transport=None, *, max_tokens, timeout=90, on_usage=None, retry=None, on_exchange=None):
     """Read tool-free JSON, optionally checking the chat breaker without retrying auxiliary work."""
     model = config["model"]
     responses = uses_responses(model)
@@ -25,12 +25,15 @@ async def request_json(messages, config, transport=None, *, max_tokens, timeout=
         endpoint = "chat/completions"
         budget_key = "max_tokens" if model == DEEPSEEK_FLASH else "max_completion_tokens"
         body = {"messages": messages, budget_key: max_tokens}
+    packet = {**body, "model": model, "stream": True}
+    if on_exchange:
+        on_exchange("running", packet)
     async with httpx.AsyncClient(timeout=timeout, transport=transport) as client:
         with retry.attempt() if retry else nullcontext():
             try:
                 async with client.stream("POST", config["base"] + "/" + endpoint,
                                          headers={"Authorization": "Bearer " + config["key"]},
-                                         json={**body, "model": model, "stream": True}) as response:
+                                         json=packet) as response:
                     if retry:
                         await check_response(response)
                     else:
@@ -43,6 +46,8 @@ async def request_json(messages, config, transport=None, *, max_tokens, timeout=
                 if retry:
                     raise TransientFailure("无法连接模型服务。") from error
                 raise
+    if on_exchange:
+        on_exchange("received", data)
     telemetry.record_tokens(data.get("usage") or {})
     if on_usage:
         on_usage(data.get("usage") or {})
@@ -57,4 +62,7 @@ async def request_json(messages, config, transport=None, *, max_tokens, timeout=
         check_finish_reason(choice.get("finish_reason"))
         raw = choice["message"]["content"]
     raw = re.sub(r"^\s*```(?:json)?\s*|\s*```\s*$", "", raw, flags=re.I)
-    return json.loads(raw)
+    decoded = json.loads(raw)
+    if on_exchange:
+        on_exchange("done", {})
+    return decoded
