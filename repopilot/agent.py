@@ -10,8 +10,9 @@ import httpx
 
 from .execution_view import usage_snapshot, tool_preview, line_ranges
 from . import telemetry
+from .answer_writer import compose_answer, writing_packet
 from .chat_history import TOOLS as HISTORY_TOOLS
-from .context_budget import handoff, packed, page, prepare_round
+from .context_budget import handoff, packed, page, policy, prepare_round, request_size
 from .investigation import INSTRUCTIONS, CitationRangeError, Investigation
 from .models import DEEPSEEK_FLASH, select_model, uses_responses
 from .model_resilience import ChatRetry, ModelCircuits, TransientFailure, check_response, classify_provider_error
@@ -25,8 +26,8 @@ REVISION_TOOL_ROUNDS = 6
 
 async def ask_agent(*, repo, files, question, history=None, config=None, on_event=None, transport=None, summary=None, wiki_hints=None, continuation=None, document_search=None, document_types=(), checkpoint=None, progress=None, retry=None,
                     context_policy=None, history_view=None, history_archive=None, previous_summary="",
-                    last_investigation=None, compaction_transport=None):
-    """Give each investigation its full search window, then collect a submission and up to three revisions."""
+                    last_investigation=None, compaction_transport=None, compose_final=True):
+    """Investigate, validate up to three revisions, then compose Markdown from checked findings."""
     config = config or select_model()
     if not config["key"]:
         raise ValueError("请先为所选模型配置 API Key，再发送问题。")
@@ -573,13 +574,54 @@ async def ask_agent(*, repo, files, question, history=None, config=None, on_even
         final_parent = "submission-missing"
     answer = history_answer or inquiry.answer(submission_missing=submission_missing)
     cited = list(dict.fromkeys(p["source"] for row in inquiry.findings for p in row["evidence"]))
-    if cited and not re.search(r"\[S\d+\]", answer):
-        answer += "\n\n提示：本次回答缺少可核验的仓库引用。"
+    if compose_final and cited and not history_answer:
+        if checkpoint:
+            await checkpoint()
+        round_no += 1
+        limits = context_policy or policy(config)
+        endpoint, packet = writing_packet(question, answer, [s for s in sources if s["id"] in cited],
+                                          config, limits["output"])
+        key = "input" if responses_api else "messages"
+        estimated = request_size(packet, key)
+        observe("write-answer", "model", "组织最终回答", "running",
+                [*message_parts(packet[key]), part("settings", "请求参数", {k: v for k, v in packet.items() if k != key})],
+                parent=final_parent, model=config["model"])
+        final_parent = "write-answer"
+        elapsed_ms = None
+        if estimated > limits["input"]:
+            reason = "完整材料超过撰写请求的输入预算"
+            parts = []
+        else:
+            record("组织最终回答", "根据原问题和已核验材料撰写")
+            written = await step("answer:compose", lambda: compose_answer(endpoint, packet, config, transport, retry, cited))
+            if checkpoint:
+                await checkpoint()
+            reason = written["reason"]
+            elapsed_ms = written["elapsedMs"]
+            usage = written["usage"]
+            tally_usage(usage)
+            if context_policy:
+                actual = usage.get("input_tokens", usage.get("prompt_tokens"))
+                measured = type(actual) is int and actual >= 0
+                context_usage = dict(used=actual if measured else estimated, estimated=not measured,
+                                     window=limits.get("window"), inputLimit=limits["input"],
+                                     outputReserve=limits["output"], model=config["model"], round=round_no)
+                context_stats.append(dict(before=estimated, after=estimated, compacted=False, stage="write-answer"))
+            emit({"type": "usage", "usage": usage_totals.copy(), "contextUsage": context_usage})
+            parts = [part("output", "撰写正文", written["draft"]), part("metrics", "服务商用量", usage)]
+            if not reason:
+                answer = written["draft"]
+                cited = list(dict.fromkeys(re.findall(r"\[(S\d+)\]", answer)))
+        if reason:
+            parts.append(part("diagnostic", "已使用逐项回答", reason))
+            record("采用逐项回答", reason)
+        observe("write-answer", "model", "组织最终回答", "failed" if reason else "done", parts,
+                preview=reason or "已生成 Markdown 正文", elapsedMs=elapsed_ms)
     if observer:
         proof_links = [part("input", f"已核对引文 {p['source']}", p, link=read_steps.get(p.get("readSource", p["source"])))
-                       for finding in inquiry.findings for p in finding["evidence"]]
+                       for finding in inquiry.findings for p in finding["evidence"] if p["source"] in cited]
         observe("answer", "answer", "最终回答", "done",
-                [part("input", "采用的结论", inquiry.findings or history_answer), *proof_links,
+                [part("input", "调查结论或历史摘录", inquiry.findings or history_answer), *proof_links,
                  part("output", "回答正文", answer)], parent=final_parent)
     emit({"type": "delta", "delta": answer})
     record("完成回答", f"{len(sources)} 个可追溯来源")

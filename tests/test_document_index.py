@@ -39,7 +39,7 @@ async def test_import_chat_cancel_revoke_and_semantic_citation():
     def provider(request):
         body = json.loads(request.content)
         if "tools" not in body:
-            content = {"content": json.dumps({"findings": []})}
+            content = {"content": "启动绿色服务。[S1]"}
         else:
             assert steps, body["messages"][-1]
             name, args = steps.pop(0)

@@ -51,7 +51,7 @@ class ChatAnswers:
             raise ValueError("REPOPILOT_CONTEXT_POLICY 应为 v1 或 v2")
         return {
             "repo": repo["id"], "sessionId": session_id, "question": original, "effectiveQuestion": question,
-            "repoSha": repo["sha"], "indexVersion": repo["indexVersion"], "mode": "investigate",
+            "repoSha": repo["sha"], "indexVersion": repo["indexVersion"], "mode": "investigate", "composeFinal": True,
             "model": config["model"], "effort": config.get("effort", "default"),
             "provider": hashlib.sha256(config["base"].encode()).hexdigest(), "trace": telemetry.outgoing_headers(),
             **context,
@@ -84,6 +84,9 @@ class ChatAnswers:
         retry = ChatRetry(config, self.circuits, prior=progress.retry_history if progress else ())
         kwargs: dict[str, Any] = dict(repo=repo, files=indexed_files, question=question, retry=retry,
                       history=recent, summary=summary, config=config)
+        if not request.get("composeFinal"):
+            # Preserve checkpoint order for runs submitted before the writing step existed.
+            kwargs["compose_final"] = False
         if handoff:
             kwargs["continuation"] = handoff
         if ready := request["documentTypes"]:

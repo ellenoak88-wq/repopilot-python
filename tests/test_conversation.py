@@ -1,4 +1,4 @@
-from conftest import running_client, run_chat
+from conftest import investigation_transport, running_client, run_chat
 import json
 
 import httpx
@@ -58,7 +58,7 @@ async def test_v1_long_session_retrieves_old_topic_and_excludes_other_session_an
 
     async def agent(**kwargs):
         config = {"base": "https://model.test", "key": "test", "model": "gpt-4.1-mini"}
-        return await ask_agent(**{**kwargs, "config": config}, transport=httpx.MockTransport(provider))
+        return await ask_agent(**{**kwargs, "config": config}, transport=investigation_transport(provider))
 
     async with running_client(transport=httpx.ASGITransport(app=create_app(store=store, agent=agent)),
                                  base_url="http://127.0.0.1:3211") as client:

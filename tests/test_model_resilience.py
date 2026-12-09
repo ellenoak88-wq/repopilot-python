@@ -155,6 +155,8 @@ async def test_retry_completes_original_chat_once(monkeypatch, tmp_path):
     replies = [httpx.Response(503), *(provider_reply(c) for c in investigation_calls(
         file["path"], file["content"].splitlines()[0], "已恢复"))]
     def provider(request):
+        if not replies:
+            return httpx.Response(200, json={"choices": [{"message": {"content": "已恢复 [S1]"}}]})
         return replies.pop(0)
     async def agent(**kwargs):
         return await ask_agent(**kwargs, transport=httpx.MockTransport(provider))

@@ -1,4 +1,4 @@
-from conftest import running_client, run_chat
+from conftest import investigation_transport, running_client, run_chat
 import json
 
 import httpx
@@ -63,7 +63,7 @@ async def test_last_search_result_reaches_bounded_submission(model, outcome):
     result = await ask_agent(repo={"id": "helm/helm", "sha": "test", "demo": True},
                              files=[{"path": path, "content": "\n" * 24 + marker}], question="入口在哪？",
                              config={"model": model, "key": "test", "base": "https://test.invalid"},
-                             transport=httpx.MockTransport(provider))
+                             transport=investigation_transport(provider))
     assert len(requests) == (13 if outcome == "accepted" else 14)
     if outcome == "ignored":
         assert result["answer"] == "本次未完成结论提交。"
@@ -142,7 +142,7 @@ async def test_chat_follows_a_name_from_the_opened_caller(monkeypatch):
     async def agent(**kwargs):
         assert "chunks" not in kwargs
         kwargs["config"] = {"key": "fixture", "model": "gpt-4.1-mini", "base": "https://model.test"}
-        return await ask_agent(**kwargs, transport=httpx.MockTransport(provider))
+        return await ask_agent(**kwargs, transport=investigation_transport(provider))
 
     def unexpected_chunks(*_):
         pytest.fail("The default chat accessed the chunk index")
@@ -250,7 +250,7 @@ async def test_four_invalid_submissions_end_with_verified_sibling_and_validation
     result = await ask_agent(repo={"id": "demo", "sha": "a", "demo": True},
                              files=[{"path": "main", "content": "marker"}], question="入口与配置",
                              config={"model": "fixture", "key": "test", "base": "https://test.invalid"},
-                             transport=httpx.MockTransport(provider))
+                             transport=investigation_transport(provider))
     assert submitted == 4 and "[S1]" in result["answer"]
     assert "配置：引文未通过校验" in result["answer"] and "1–1" in result["answer"]
 
@@ -320,7 +320,7 @@ async def test_third_revision_can_read_new_source_and_finish(model):
     result = await ask_agent(repo={"id": "demo", "sha": "a", "demo": True}, files=files,
                              question="列出 85 个技能和 16 个斜杠命令", config={
                                  "model": model, "key": "test", "base": "https://test.invalid"},
-                             transport=httpx.MockTransport(provider))
+                             transport=investigation_transport(provider))
     assert seen == [name for name, _ in sequence]
     assert result["evidenceSnapshot"]["citedIds"] == ["S2"]
     assert "执行 run demo" in result["answer"]
@@ -347,7 +347,7 @@ async def test_exact_lines_preserve_whitespace_and_can_be_reselected_without_rea
         return provider_reply((name, args))
     result = await ask_agent(repo={"id":"demo","sha":"a","demo":True}, files=files, question="配置",
                              config={"model":"fixture","key":"test","base":"https://test.invalid"},
-                             transport=httpx.MockTransport(provider))
+                             transport=investigation_transport(provider))
     assert result["evidenceSnapshot"]["citedIds"] == ["S2"]
     source = result["sources"][1]
     assert (source["start"], source["end"], source["text"]) == (4, 4, '    limit = "x  y"')

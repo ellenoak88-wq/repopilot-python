@@ -33,6 +33,8 @@ async def test_postgres_takeover_reuses_model_and_tools(pg, monkeypatch):
     def agent_for(owner):
         async def provider(request):
             packet = json.loads(request.content)
+            if "tools" not in packet:
+                return httpx.Response(200, json={"choices": [{"message": {"content": "已核对启动源码 [S1]"}}]})
             tools = [msg for msg in packet["messages"] if msg["role"] == "tool"]
             if not tools:
                 counts["plan"] += 1

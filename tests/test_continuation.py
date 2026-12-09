@@ -1,4 +1,4 @@
-from conftest import investigation_calls, provider_reply
+from conftest import investigation_transport, investigation_calls, provider_reply
 from conftest import running_client, run_chat
 import json
 from contextlib import closing
@@ -46,7 +46,7 @@ async def test_v1_real_chat_uses_checkpoint_for_search_and_prompt_then_resets(tm
             if not any(m["role"] == "tool" for m in messages):
                 captured.append(messages)
             return provider_reply(next(calls))
-        return await ask_agent(**{**kwargs, "config": cfg}, transport=httpx.MockTransport(provider))
+        return await ask_agent(**{**kwargs, "config": cfg}, transport=investigation_transport(provider))
 
     with closing(Store(tmp_path/"repo.db")) as store:
         repo = store.save_repository(DEMO["meta"], [

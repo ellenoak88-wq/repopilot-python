@@ -148,7 +148,7 @@ async def test_agent_pressure_and_replay_with_valid_citations(large, monkeypatch
     assert [p["value"] for p in captured if p["tab"]=="input"] == actual
     assert any(event["stepId"]=="compact:1" for event,_ in ledger) is large
     assert "[S1]" in result["answer"] and result["investigationRecord"]["facts"][0]["evidence"][0]["quoteStart"] == 1
-    assert sum("tools" not in body for body in requests) == int(large)
+    assert sum("tools" not in body for body in requests) == int(large) + 1
     assert result["contextRounds"][0]["compacted"] is large
     assert all(request_size(r, "messages") <= 8192 for r in requests if "tools" in r)
     sent = len(requests)
@@ -159,7 +159,7 @@ async def test_agent_pressure_and_replay_with_valid_citations(large, monkeypatch
         index = next(i for i, (name, _) in enumerate(events) if name == "context:2")
         calls = iter(investigation_calls("a.py", "marker = 1", "found")[-1:])
         recovered = await ask_agent(**kwargs, progress=Journal(events[:index + 1]))
-        assert recovered == result and len(requests) == sent + 1
+        assert recovered == result and len(requests) == sent + 2
 
 
 async def test_history_only_answer_attributes_dialogue_and_skips_source_search():
@@ -192,6 +192,8 @@ async def test_long_source_investigation_limits_summary_calls_and_reports_real_r
             call = next(calls, None)
             assert call, [str(item.get("content"))[:240] for item in body["messages"][-3:]]
             return provider_reply(call)
+        if "调查材料" in body["messages"][-1]["content"]:
+            return httpx.Response(200, json={"choices": [{"message": {"content": "入口含 marker_7_0 [S9]"}}]})
         summaries.append(body)
         value = {k: "保留调查目标" for k in ("goal", "constraints", "decisions", "facts", "openQuestions", "corrections")}
         return httpx.Response(200, json={"choices": [{"message": {"content": packed(value)}}]})

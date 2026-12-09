@@ -22,6 +22,9 @@ async def test_live_and_saved_inputs_match_the_provider_after_revision(tmp_path,
 
     def provider(request):
         requests.append(json.loads(request.content))
+        if "tools" not in requests[-1]:
+            return httpx.Response(200, json={"choices": [{"message": {"content": "入口由 marker 定义。[S1]"}}],
+                                             "usage": {"prompt_tokens": 45, "completion_tokens": 8}})
         response = provider_reply(next(scripted)).json()
         response["choices"][0]["message"]["reasoning_content"] = "private-fixture-sentinel"
         return httpx.Response(200,json=response)
@@ -62,7 +65,11 @@ async def test_live_and_saved_inputs_match_the_provider_after_revision(tmp_path,
                 return list(zip(manifest,texts))
             submitted = await blocks("model:4")
             feedback = next(json.loads(t)["content"] for p,t in submitted if p["tab"]=="input" and p["link"]==review_id)
-            assert feedback == requests[-1]["messages"][-1]["content"]
+            assert feedback == requests[-2]["messages"][-1]["content"]
+            writing = await blocks("write-answer")
+            assert [json.loads(t) for p,t in writing if p["tab"] == "input"] == requests[-1]["messages"]
+            assert result["answer"] == "入口由 marker 定义。[S1]"
+            assert result["usage"]["output"] == 8
             audit = next(json.loads(t) for p,t in await blocks(review_id) if p["tab"]=="checks")
             assert len(audit["本次已通过的检查"]) == 1 and "已读取" in audit["本次已通过的检查"][0]
             assert any(p["link"]==read_id for p,t in await blocks("answer"))

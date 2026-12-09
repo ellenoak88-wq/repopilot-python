@@ -1,4 +1,4 @@
-from conftest import investigation_calls, provider_reply
+from conftest import investigation_transport, investigation_calls, provider_reply
 import json
 
 import httpx
@@ -42,6 +42,47 @@ def sse_response(events):
     return httpx.Response(200, headers={"content-type": "text/event-stream"}, content="".join("data: " + json.dumps(e) + "\n\n" for e in events).encode())
 
 
+@pytest.mark.parametrize("model", ["deepseek-flash", "gpt-6.2-sol"])
+@pytest.mark.parametrize("draft", ["### 先做什么\n\n运行程序。[S2]", "只写一段正文。", "编造的来源 [S1]"])
+async def test_writer_uses_checked_excerpts_and_only_checks_referenced_ids(model, draft):
+    """Both protocols accept free Markdown and reject citations outside the final proof set."""
+    sequence = iter(investigation_calls("README.md", "# Install", "安装说明"))
+    question = "给第一次接触项目的人解释如何安装"
+    calls = []
+
+    def provider(request):
+        packet = json.loads(request.content)
+        calls.append(packet)
+        responses = model == "gpt-6.2-sol"
+        if "tools" in packet:
+            name, args = next(sequence)
+            if responses:
+                return httpx.Response(200, json={"output": [{"type": "function_call", "name": name,
+                                      "call_id": name, "arguments": json.dumps(args)}]})
+            return provider_reply((name, args))
+        messages = packet["input" if responses else "messages"]
+        assert len(messages) == 2 and question in messages[-1]["content"]
+        assert "安装说明" in messages[-1]["content"] and "# Install" in messages[-1]["content"]
+        assert "[S2] README.md" in messages[-1]["content"] and "Run python" not in messages[-1]["content"]
+        if responses:
+            return sse_response([{"type": "response.completed", "response": {"status": "completed",
+                                 "output": [{"type": "message", "content": [{"type": "output_text", "text": draft}]}],
+                                 "usage": {"input_tokens": 51, "output_tokens": 9}}}])
+        return sse_response([{"choices": [{"delta": {"content": draft}, "finish_reason": "stop"}],
+                              "usage": {"prompt_tokens": 51, "completion_tokens": 9}}])
+
+    result = await ask_agent(repo=REPO, files=FILES, question=question,
+                             config={"key": "test", "base": "https://fixture.invalid", "model": model},
+                             transport=httpx.MockTransport(provider))
+    assert len(calls) == 4 and result["usage"]["requests"] == 4 and result["usage"]["output"] == 9
+    if "[S1]" in draft:
+        assert "安装说明" in result["answer"] and draft not in result["answer"]
+        assert result["evidenceSnapshot"]["citedIds"] == ["S2"]
+    else:
+        assert result["answer"] == draft
+        assert result["evidenceSnapshot"]["citedIds"] == (["S2"] if "[S2]" in draft else [])
+
+
 @pytest.mark.parametrize("responses_api,events", [(True, [{"type": "response.output_text.delta", "delta": "partial"}]),
     (False, [{"choices": [{"delta": {"content": "partial"}}]}]),
     (True, [{"type": "response.incomplete"}])])
@@ -65,7 +106,7 @@ async def test_responses_tool_round_preserves_reasoning_and_citations(model):
             assert reasoning in body["input"] and body["input"][-1]["type"] == "function_call_output"
         return sse_response([{"type": "response.completed", "response": {"status": "completed", "output": [reasoning,
             {"type": "function_call", "call_id": name, "name": name, "arguments": json.dumps(args)}]}}])
-    result = await ask_agent(repo=REPO, files=FILES, question="如何安装", config={"key": "fake", "base": "https://provider.test/v1", "model": model, "effort": "high"}, on_event=events.append, transport=httpx.MockTransport(handler))
+    result = await ask_agent(repo=REPO, files=FILES, question="如何安装", config={"key": "fake", "base": "https://provider.test/v1", "model": model, "effort": "high"}, on_event=events.append, transport=investigation_transport(handler))
     assert len(requests) == 3
     assert "安装说明" in result["answer"] and result["evidenceSnapshot"]["citedIds"] == ["S2"]
     assert any(e["type"] == "delta" for e in events)
@@ -85,7 +126,7 @@ async def test_chat_completions_json_fallback():
     def handler(request):
         assert request.url.path == "/v1/chat/completions"
         return provider_reply(next(calls))
-    result = await ask_agent(repo=REPO, files=FILES, question="安装", config={"key": "fake", "base": "https://provider.test/v1", "model": "gpt-4.1-mini"}, transport=httpx.MockTransport(handler))
+    result = await ask_agent(repo=REPO, files=FILES, question="安装", config={"key": "fake", "base": "https://provider.test/v1", "model": "gpt-4.1-mini"}, transport=investigation_transport(handler))
     assert "启动说明" in result["answer"]
 
 
@@ -116,7 +157,7 @@ async def test_deepseek_flash_stream_replays_reasoning_for_tool_round(dedicated)
             "finish_reason": "tool_calls"}]}])
 
     result = await ask_agent(repo=REPO, files=FILES, question="安装",
-                             config=config, on_event=events.append, transport=httpx.MockTransport(handler))
+                             config=config, on_event=events.append, transport=investigation_transport(handler))
     assert len(requests) == 3
     assert "安装说明" in result["answer"]
     assert result["evidenceSnapshot"]["citedIds"] == ["S2"]

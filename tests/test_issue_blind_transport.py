@@ -26,6 +26,11 @@ async def test_blind_list_goes_through_plan_read_review_without_a_second_model()
             assert "SECRET_ORIGINAL_ANSWER" not in str(payload)
             assert "item-00" not in str(payload)
         calls.append(payload)
+        if "tools" not in payload:
+            material = payload["messages"][-1]["content"]
+            assert original in material and all(name in material for name in skills + commands)
+            text = "、".join(skills) + " [S1]\n\n" + "、".join(commands) + " [S2]"
+            return httpx.Response(200, json={"choices": [{"message": {"content": text}}]})
         name,args=seq.pop(0)
         message={"role":"assistant","tool_calls":[{"type":"function","id":str(len(calls)),"function":{
                 "name":name,"arguments":json.dumps(args,ensure_ascii=False)}}]}
@@ -38,4 +43,4 @@ async def test_blind_list_goes_through_plan_read_review_without_a_second_model()
                            config=config,transport=httpx.MockTransport(provider))
     measured=score_catalog({"技能":set(skills),"命令":set(commands)},result["answer"])
     assert [(s["found"],len(s["extra"]),len(s["duplicates"])) for s in measured.values()] == [(85,0,0),(16,0,0)]
-    assert len(calls)==4
+    assert len(calls)==5

@@ -65,3 +65,16 @@ def provider_reply(call):
     name, args = call
     return httpx.Response(200, json={"choices": [{"message": {"tool_calls": [{
         "id": name, "type": "function", "function": {"name": name, "arguments": json.dumps(args)}}]}}]})
+
+
+def investigation_transport(handler):
+    """Exercise investigation-only scripts with an unavailable writer and the real checked-answer fallback."""
+    from repopilot.answer_writer import INSTRUCTIONS
+
+    def dispatch(request):
+        body = json.loads(request.content)
+        messages = body.get("messages", body.get("input", []))
+        if messages and messages[0].get("content") == INSTRUCTIONS:
+            return httpx.Response(422)
+        return handler(request)
+    return httpx.MockTransport(dispatch)
