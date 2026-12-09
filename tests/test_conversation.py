@@ -3,7 +3,7 @@ import json
 
 import httpx
 
-from repopilot.agent import ask_agent
+from repopilot.legacy_agent import ask_agent
 from conftest import DEMO
 from repopilot.server import create_app
 from repopilot.store import Store

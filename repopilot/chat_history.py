@@ -93,6 +93,26 @@ class ChatHistory:
                 {"preview": page(hit["text"], max(0, hit["text"].lower().find(query.lower()) - 40), 160)[0]}
                 for hit in hits]
 
+    def latest_evidence(self, tid, repo):
+        """Freeze a bounded set of cited excerpts from the authorized turn at the same snapshot."""
+        row = self.store.db.execute(f"SELECT payload FROM chats WHERE {self.where} AND id=?",
+                                    (*self.params, tid)).fetchone()
+        if not row:
+            return None
+        turn = json.loads(row[0])
+        if (turn.get("repoSha"), turn.get("indexVersion")) != (repo["sha"], repo.get("indexVersion")):
+            return None
+        sources = {s["id"]: s for s in turn.get("sources", [])}
+        remaining = 16000
+        kept = []
+        for sid in turn.get("evidenceSnapshot", {}).get("citedIds", []):
+            source = sources.get(sid)
+            if source and 0 < len(source.get("text", "")) <= remaining:
+                kept.append({k:source[k] for k in ("id","path","start","end","text")})
+                remaining -= len(source["text"])
+        return dict(repoSha=repo["sha"], indexVersion=repo.get("indexVersion"), sources=kept,
+                    taskQuestion=turn.get("taskQuestion") or turn.get("question", ""))
+
     def read(self, args):
         """Read one section using character offsets; reject out-of-scope turns and invalid cursors."""
         tid, section = args.get("turn_id"), args.get("section", "answer")

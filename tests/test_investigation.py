@@ -4,7 +4,7 @@ import json
 import httpx
 import pytest
 
-from repopilot.agent import ask_agent
+from repopilot.legacy_agent import ask_agent
 from repopilot.investigation import Investigation
 from repopilot.server import create_app
 from repopilot.store import Store

@@ -2,6 +2,7 @@
 services:
   app:
     environment:
+      REPOPILOT_QA_ENGINE: "${REPOPILOT_QA_ENGINE:-investigation}"
       PUBLIC_ORIGIN: ${PUBLIC_ORIGIN:?set the canonical HTTPS origin}
       REPOPILOT_JWT_SECRET: ${REPOPILOT_JWT_SECRET:?set a random 64-character hex signing key}
       AUTH_REDIS_URL: redis://auth-redis:6379/0

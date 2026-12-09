@@ -6,7 +6,7 @@ import httpx
 import pytest
 
 from conftest import DEMO
-from repopilot.agent import ask_agent
+from repopilot.legacy_agent import ask_agent
 from repopilot.chat_runs import ChatRuns, RunUnavailable
 from repopilot.server import create_app
 from repopilot.store import Store

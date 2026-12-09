@@ -9,7 +9,7 @@ import uuid
 import httpx
 import pytest
 
-from conftest import DEMO, investigation_calls, provider_reply
+from conftest import DEMO, provider_reply
 from repopilot import model_resilience as policy
 from repopilot.agent import ask_agent
 from repopilot.chat_runs import ChatRuns
@@ -165,8 +165,7 @@ async def test_chat_cancel_during_backoff_prevents_second_call(monkeypatch, tmp_
 async def test_retry_completes_original_chat_once(monkeypatch, tmp_path):
     monkeypatch.setenv("OPENAI_API_KEY", "fixture")
     file = DEMO["files"][0]
-    replies = [httpx.Response(503), *(provider_reply(c) for c in investigation_calls(
-        file["path"], file["content"].splitlines()[0], "已恢复"))]
+    replies = [httpx.Response(503), provider_reply(("read_file", {"path":file["path"], "start":1}))]
     def provider(request):
         if not replies:
             return httpx.Response(200, json={"choices": [{"message": {"content": "已恢复 [S1]"}}]})

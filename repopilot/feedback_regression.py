@@ -61,6 +61,7 @@ async def blind_run(store, body, agent, documents):
     if not record:
         raise ValueError("本机缺少已冻结的仓库快照。")
     repo = json.loads(record["metadata"])
+    repo["indexVersion"] = body["version"]
     files = await asyncio.to_thread(lambda: json.loads(gzip.decompress(bytes(record["contents"]))))
     config = select_model(body["model"],body["effort"])
     live = store.get(body["repo"])
