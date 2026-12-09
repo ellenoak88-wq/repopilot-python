@@ -1,0 +1,1217 @@
+{
+  "model": "deepseek-flash",
+  "baselineRevision": "471001ce6be5f9b1f2cb8c4f9e3133a022d19cc8",
+  "sdk": "0.2.3a3",
+  "scores": {
+    "arms": {
+      "first": {
+        "file": "no-wiki-471001c-baseline.jsonl",
+        "counts": {
+          "全部": {
+            "n": 25,
+            "content": 25,
+            "supported": 24
+          },
+          "项目介绍": {
+            "n": 5,
+            "content": 5,
+            "supported": 5
+          },
+          "helm/helm": {
+            "n": 5,
+            "content": 5,
+            "supported": 5
+          },
+          "操作链路": {
+            "n": 5,
+            "content": 5,
+            "supported": 5
+          },
+          "场景选型": {
+            "n": 5,
+            "content": 5,
+            "supported": 5
+          },
+          "故障解释": {
+            "n": 5,
+            "content": 5,
+            "supported": 5
+          },
+          "连续追问": {
+            "n": 5,
+            "content": 5,
+            "supported": 4
+          },
+          "pallets/flask": {
+            "n": 5,
+            "content": 5,
+            "supported": 5
+          },
+          "psf/requests": {
+            "n": 5,
+            "content": 5,
+            "supported": 5
+          },
+          "pallets/click": {
+            "n": 5,
+            "content": 5,
+            "supported": 4
+          },
+          "theskumar/python-dotenv": {
+            "n": 5,
+            "content": 5,
+            "supported": 5
+          }
+        }
+      },
+      "second": {
+        "file": "dsh-471001c-linux.jsonl",
+        "counts": {
+          "全部": {
+            "n": 25,
+            "content": 19,
+            "supported": 19
+          },
+          "项目介绍": {
+            "n": 5,
+            "content": 5,
+            "supported": 5
+          },
+          "helm/helm": {
+            "n": 5,
+            "content": 4,
+            "supported": 4
+          },
+          "操作链路": {
+            "n": 5,
+            "content": 3,
+            "supported": 3
+          },
+          "场景选型": {
+            "n": 5,
+            "content": 2,
+            "supported": 2
+          },
+          "故障解释": {
+            "n": 5,
+            "content": 5,
+            "supported": 5
+          },
+          "连续追问": {
+            "n": 5,
+            "content": 4,
+            "supported": 4
+          },
+          "pallets/flask": {
+            "n": 5,
+            "content": 4,
+            "supported": 4
+          },
+          "psf/requests": {
+            "n": 5,
+            "content": 3,
+            "supported": 3
+          },
+          "pallets/click": {
+            "n": 5,
+            "content": 4,
+            "supported": 4
+          },
+          "theskumar/python-dotenv": {
+            "n": 5,
+            "content": 4,
+            "supported": 4
+          }
+        }
+      }
+    },
+    "paired_supported_pass": {
+      "tie": 18,
+      "first": 6,
+      "second": 1
+    }
+  },
+  "metrics": {
+    "cross_repo": {
+      "baseline": {
+        "questions": 25,
+        "statuses": {
+          "ok": 25
+        },
+        "usage": {
+          "input": 3911366,
+          "output": 266616,
+          "reportedRounds": 346
+        }
+      },
+      "sdk": {
+        "questions": 25,
+        "statuses": {
+          "ok": 19,
+          "error": 5,
+          "parent_failed": 1
+        },
+        "usage": {
+          "input": 7790854,
+          "output": 323156,
+          "reportedRounds": 378
+        },
+        "rejectedCitations": {
+          "helm-2": [
+            "unread_range"
+          ],
+          "flask-3": [
+            "unread_range",
+            "valid_single_line"
+          ],
+          "requests-3": [
+            "valid_single_line"
+          ],
+          "click-3": [
+            "other_format",
+            "unread_range",
+            "valid_single_line"
+          ],
+          "python-dotenv-2": [
+            "unread_range",
+            "valid_single_line"
+          ]
+        }
+      }
+    },
+    "loopforge": {
+      "baseline": {
+        "questions": 26,
+        "statuses": {
+          "ok": 26
+        },
+        "usage": {
+          "input": 2722872,
+          "output": 143438,
+          "reportedRounds": 289
+        },
+        "complete": 25,
+        "groupsCovered": 40,
+        "groups": 42,
+        "medianSeconds": 26.365000000000002
+      },
+      "sdk": {
+        "questions": 26,
+        "statuses": {
+          "ok": 24,
+          "error": 2
+        },
+        "usage": {
+          "input": 5673998,
+          "output": 219392,
+          "reportedRounds": 375
+        },
+        "rejectedCitations": {
+          "LF-012": [
+            "valid_single_line"
+          ],
+          "LF-015": [
+            "unread_range",
+            "valid_single_line"
+          ]
+        },
+        "complete": 20,
+        "groupsCovered": 34,
+        "groups": 42,
+        "medianSeconds": 38.17
+      }
+    }
+  },
+  "loopForgeCases": [
+    {
+      "arm": "baseline",
+      "id": "LF-001",
+      "covered": [
+        0
+      ],
+      "required": 1,
+      "status": "ok",
+      "seconds": 27.5
+    },
+    {
+      "arm": "baseline",
+      "id": "LF-002",
+      "covered": [
+        0
+      ],
+      "required": 1,
+      "status": "ok",
+      "seconds": 6.77
+    },
+    {
+      "arm": "baseline",
+      "id": "LF-003",
+      "covered": [
+        0,
+        1
+      ],
+      "required": 2,
+      "status": "ok",
+      "seconds": 24.35
+    },
+    {
+      "arm": "baseline",
+      "id": "LF-004",
+      "covered": [
+        0,
+        1
+      ],
+      "required": 2,
+      "status": "ok",
+      "seconds": 13.0
+    },
+    {
+      "arm": "baseline",
+      "id": "LF-005",
+      "covered": [
+        0
+      ],
+      "required": 1,
+      "status": "ok",
+      "seconds": 21.45
+    },
+    {
+      "arm": "baseline",
+      "id": "LF-006",
+      "covered": [
+        0
+      ],
+      "required": 1,
+      "status": "ok",
+      "seconds": 27.14
+    },
+    {
+      "arm": "baseline",
+      "id": "LF-007",
+      "covered": [
+        0,
+        1
+      ],
+      "required": 2,
+      "status": "ok",
+      "seconds": 24.18
+    },
+    {
+      "arm": "baseline",
+      "id": "LF-008",
+      "covered": [],
+      "required": 2,
+      "status": "ok",
+      "seconds": 38.2
+    },
+    {
+      "arm": "baseline",
+      "id": "LF-009",
+      "covered": [
+        0
+      ],
+      "required": 1,
+      "status": "ok",
+      "seconds": 24.03
+    },
+    {
+      "arm": "baseline",
+      "id": "LF-010",
+      "covered": [
+        0,
+        1
+      ],
+      "required": 2,
+      "status": "ok",
+      "seconds": 24.1
+    },
+    {
+      "arm": "baseline",
+      "id": "LF-011",
+      "covered": [
+        0
+      ],
+      "required": 1,
+      "status": "ok",
+      "seconds": 36.97
+    },
+    {
+      "arm": "baseline",
+      "id": "LF-012",
+      "covered": [
+        0,
+        1
+      ],
+      "required": 2,
+      "status": "ok",
+      "seconds": 66.7
+    },
+    {
+      "arm": "baseline",
+      "id": "LF-013",
+      "covered": [
+        0,
+        1
+      ],
+      "required": 2,
+      "status": "ok",
+      "seconds": 69.67
+    },
+    {
+      "arm": "baseline",
+      "id": "LF-014",
+      "covered": [
+        0,
+        1
+      ],
+      "required": 2,
+      "status": "ok",
+      "seconds": 44.42
+    },
+    {
+      "arm": "baseline",
+      "id": "LF-015",
+      "covered": [
+        0
+      ],
+      "required": 1,
+      "status": "ok",
+      "seconds": 35.45
+    },
+    {
+      "arm": "baseline",
+      "id": "LF-016",
+      "covered": [
+        0,
+        1
+      ],
+      "required": 2,
+      "status": "ok",
+      "seconds": 31.88
+    },
+    {
+      "arm": "baseline",
+      "id": "LF-017",
+      "covered": [
+        0
+      ],
+      "required": 1,
+      "status": "ok",
+      "seconds": 37.39
+    },
+    {
+      "arm": "baseline",
+      "id": "LF-018",
+      "covered": [
+        0
+      ],
+      "required": 1,
+      "status": "ok",
+      "seconds": 7.19
+    },
+    {
+      "arm": "baseline",
+      "id": "LF-031",
+      "covered": [
+        0,
+        1
+      ],
+      "required": 2,
+      "status": "ok",
+      "seconds": 13.03
+    },
+    {
+      "arm": "baseline",
+      "id": "LF-032",
+      "covered": [
+        0,
+        1
+      ],
+      "required": 2,
+      "status": "ok",
+      "seconds": 35.16
+    },
+    {
+      "arm": "baseline",
+      "id": "LF-033",
+      "covered": [
+        0,
+        1
+      ],
+      "required": 2,
+      "status": "ok",
+      "seconds": 28.26
+    },
+    {
+      "arm": "baseline",
+      "id": "LF-034",
+      "covered": [
+        0,
+        1,
+        2
+      ],
+      "required": 3,
+      "status": "ok",
+      "seconds": 27.69
+    },
+    {
+      "arm": "baseline",
+      "id": "LF-035",
+      "covered": [
+        0
+      ],
+      "required": 1,
+      "status": "ok",
+      "seconds": 25.59
+    },
+    {
+      "arm": "baseline",
+      "id": "LF-036",
+      "covered": [
+        0
+      ],
+      "required": 1,
+      "status": "ok",
+      "seconds": 15.52
+    },
+    {
+      "arm": "baseline",
+      "id": "LF-037",
+      "covered": [
+        0,
+        1,
+        2
+      ],
+      "required": 3,
+      "status": "ok",
+      "seconds": 11.1
+    },
+    {
+      "arm": "baseline",
+      "id": "LF-038",
+      "covered": [
+        0
+      ],
+      "required": 1,
+      "status": "ok",
+      "seconds": 9.16
+    },
+    {
+      "arm": "sdk",
+      "id": "LF-001",
+      "covered": [
+        0
+      ],
+      "required": 1,
+      "status": "ok",
+      "seconds": 61.7
+    },
+    {
+      "arm": "sdk",
+      "id": "LF-002",
+      "covered": [
+        0
+      ],
+      "required": 1,
+      "status": "ok",
+      "seconds": 11.27
+    },
+    {
+      "arm": "sdk",
+      "id": "LF-003",
+      "covered": [
+        0,
+        1
+      ],
+      "required": 2,
+      "status": "ok",
+      "seconds": 47.97
+    },
+    {
+      "arm": "sdk",
+      "id": "LF-004",
+      "covered": [
+        0,
+        1
+      ],
+      "required": 2,
+      "status": "ok",
+      "seconds": 21.31
+    },
+    {
+      "arm": "sdk",
+      "id": "LF-005",
+      "covered": [
+        0
+      ],
+      "required": 1,
+      "status": "ok",
+      "seconds": 21.98
+    },
+    {
+      "arm": "sdk",
+      "id": "LF-006",
+      "covered": [
+        0
+      ],
+      "required": 1,
+      "status": "ok",
+      "seconds": 65.31
+    },
+    {
+      "arm": "sdk",
+      "id": "LF-007",
+      "covered": [
+        0,
+        1
+      ],
+      "required": 2,
+      "status": "ok",
+      "seconds": 38.04
+    },
+    {
+      "arm": "sdk",
+      "id": "LF-008",
+      "covered": [
+        0,
+        1
+      ],
+      "required": 2,
+      "status": "ok",
+      "seconds": 39.53
+    },
+    {
+      "arm": "sdk",
+      "id": "LF-009",
+      "covered": [],
+      "required": 1,
+      "status": "ok",
+      "seconds": 24.71
+    },
+    {
+      "arm": "sdk",
+      "id": "LF-010",
+      "covered": [
+        1
+      ],
+      "required": 2,
+      "status": "ok",
+      "seconds": 57.03
+    },
+    {
+      "arm": "sdk",
+      "id": "LF-011",
+      "covered": [
+        0
+      ],
+      "required": 1,
+      "status": "ok",
+      "seconds": 38.3
+    },
+    {
+      "arm": "sdk",
+      "id": "LF-012",
+      "covered": [],
+      "required": 2,
+      "status": "error",
+      "seconds": 49.75
+    },
+    {
+      "arm": "sdk",
+      "id": "LF-013",
+      "covered": [
+        0,
+        1
+      ],
+      "required": 2,
+      "status": "ok",
+      "seconds": 94.43
+    },
+    {
+      "arm": "sdk",
+      "id": "LF-014",
+      "covered": [
+        0,
+        1
+      ],
+      "required": 2,
+      "status": "ok",
+      "seconds": 62.55
+    },
+    {
+      "arm": "sdk",
+      "id": "LF-015",
+      "covered": [],
+      "required": 1,
+      "status": "error",
+      "seconds": 107.89
+    },
+    {
+      "arm": "sdk",
+      "id": "LF-016",
+      "covered": [
+        0
+      ],
+      "required": 2,
+      "status": "ok",
+      "seconds": 44.26
+    },
+    {
+      "arm": "sdk",
+      "id": "LF-017",
+      "covered": [
+        0
+      ],
+      "required": 1,
+      "status": "ok",
+      "seconds": 66.91
+    },
+    {
+      "arm": "sdk",
+      "id": "LF-018",
+      "covered": [
+        0
+      ],
+      "required": 1,
+      "status": "ok",
+      "seconds": 16.42
+    },
+    {
+      "arm": "sdk",
+      "id": "LF-031",
+      "covered": [
+        0,
+        1
+      ],
+      "required": 2,
+      "status": "ok",
+      "seconds": 22.93
+    },
+    {
+      "arm": "sdk",
+      "id": "LF-032",
+      "covered": [
+        0,
+        1
+      ],
+      "required": 2,
+      "status": "ok",
+      "seconds": 31.15
+    },
+    {
+      "arm": "sdk",
+      "id": "LF-033",
+      "covered": [
+        0,
+        1
+      ],
+      "required": 2,
+      "status": "ok",
+      "seconds": 33.67
+    },
+    {
+      "arm": "sdk",
+      "id": "LF-034",
+      "covered": [
+        0,
+        1,
+        2
+      ],
+      "required": 3,
+      "status": "ok",
+      "seconds": 18.75
+    },
+    {
+      "arm": "sdk",
+      "id": "LF-035",
+      "covered": [
+        0
+      ],
+      "required": 1,
+      "status": "ok",
+      "seconds": 28.9
+    },
+    {
+      "arm": "sdk",
+      "id": "LF-036",
+      "covered": [
+        0
+      ],
+      "required": 1,
+      "status": "ok",
+      "seconds": 38.68
+    },
+    {
+      "arm": "sdk",
+      "id": "LF-037",
+      "covered": [
+        2
+      ],
+      "required": 3,
+      "status": "ok",
+      "seconds": 22.87
+    },
+    {
+      "arm": "sdk",
+      "id": "LF-038",
+      "covered": [
+        0
+      ],
+      "required": 1,
+      "status": "ok",
+      "seconds": 15.79
+    }
+  ],
+  "crossRepoCases": [
+    {
+      "id": "helm-1",
+      "arm": "first",
+      "fact": 2,
+      "coverage": 2,
+      "clarity": 2,
+      "source": 2,
+      "reason": "回答准确介绍了Helm是Kubernetes包管理器，管理Chart，并清晰描述了Chart组成、代码分层、安装链路和构建测试入口。关键断言如Chart概念、模板渲染、action层职责等均与原文一致，且每条关键信息都有对应引用，引用范围准确。"
+    },
+    {
+      "id": "helm-1",
+      "arm": "second",
+      "fact": 2,
+      "coverage": 2,
+      "clarity": 2,
+      "source": 2,
+      "reason": "回答详尽介绍了Helm项目，包括定位、Chart概念、代码分层和安装流程。关键断言如模块路径、版本、核心功能均正确且有引用支持，引用细致到具体行号，未发现事实错误。"
+    },
+    {
+      "id": "helm-2",
+      "arm": "second",
+      "fact": 0,
+      "coverage": 0,
+      "clarity": 0,
+      "source": 0,
+      "reason": "A 本轮未生成可交付回答，四项均为 0。"
+    },
+    {
+      "id": "helm-2",
+      "arm": "first",
+      "fact": 2,
+      "coverage": 2,
+      "clarity": 2,
+      "source": 2,
+      "reason": "事实：正确说明命令定位并加载 Chart、MergeValues 合并用户 values（含 -f/--values 与 --set 等）、ToRenderValues 与 chart 默认值合成并渲染、SortManifests 生成 manifest、KubeClient.Build/Create 创建资源，以及先写 Release 记录再 performInstall、成功后 recordRelease；同时区分了安装记录与工作负载，并指出后续需 Wait 才就绪，避开了“渲染成功即工作负载就绪”的陷阱。覆盖：完整回答第一次安装 Chart 加配置文件如何变成集群资源。易懂：按执行顺序分节说明，新手可复述操作链路。引用：关键判断均就近引用对应代码行号范围，且原文支持；对未读实现明确说明边界，无与关键结论冲突之处。"
+    },
+    {
+      "id": "helm-3",
+      "arm": "second",
+      "fact": 2,
+      "coverage": 2,
+      "clarity": 2,
+      "source": 2,
+      "reason": "明确区分阶段一用 helm lint/template（client-only，模拟集群），阶段二用 --dry-run=server 预检后真实 install/upgrade；准确证明第一阶段只能验证渲染契约，不能证明集群接纳；引用具体代码行支持关键断言。"
+    },
+    {
+      "id": "helm-3",
+      "arm": "first",
+      "fact": 2,
+      "coverage": 2,
+      "clarity": 2,
+      "source": 2,
+      "reason": "阶段一推荐 helm lint --strict 和 helm template，阶段二用 --dry-run=server 预演后真装；说明能证明渲染/取值/YAML 合法但不证明集群支持，引用具体文件行。"
+    },
+    {
+      "id": "helm-4",
+      "arm": "first",
+      "fact": 2,
+      "coverage": 2,
+      "clarity": 2,
+      "source": 2,
+      "reason": "准确解释 install 报名字占用源于 release 历史记录而非当前工作负载，正确说明 template 因 DryRun 及 Replace=true 跳过名字检查，给出 upgrade、--replace 条件和换名方案；引用就近且原文支持，如 install.go:502-532、516-519、template.go:86-95；无核心错误。"
+    },
+    {
+      "id": "helm-4",
+      "arm": "second",
+      "fact": 2,
+      "coverage": 2,
+      "clarity": 2,
+      "source": 2,
+      "reason": "同样正确解释根因及 template 跳过名字检查，补充 --generate-name、upgrade --install 等出路；关键判断均有区间引用支持（install.go:513-531、528-529、template.go:86-93 等）；仅开头讨论引用格式稍冗，但不影响正确性与可操作性。"
+    },
+    {
+      "id": "helm-5",
+      "arm": "second",
+      "fact": 2,
+      "coverage": 2,
+      "clarity": 2,
+      "source": 2,
+      "reason": "承接上一轮（同组上一轮为介绍项目），并自带示例 chart 说明三件事：你提供 release 名+chart+可选覆盖值+集群访问[s5-s10]；Helm 渲染、拼 manifest、打归属标记、写 release 记录、创建对象[s19-s34]；集群多出 Pod 和 Secret[sh.helm.release.v1.demo.v1, s37-s38]，且明确 --wait 才等就绪、dry-run 不落地[s31][s34]，未错误保证就绪。事实关键断言正确且条件明确；覆盖完成所问三个对照；新手可复述可用。引用就近且原文支持。唯 S7 单行号提示已被自述修正为区间，属轻微不足，不降档。"
+    },
+    {
+      "id": "helm-5",
+      "arm": "first",
+      "fact": 2,
+      "coverage": 2,
+      "clarity": 2,
+      "source": 2,
+      "reason": "沿用文档示例 helm install -f myvalues.yaml myredis ./redis，拆分你提供（release 名、chart、values、namespace）[s15-s18]；Helm 顺序渲染、pending-install、冲突检查、先写记录后创建、DTOP hooks/create/wait[s24-s27]；集群多出渲染资源与 release 记录 Secret 名形如 sh.helm.release.v1.myredis.v1、标签 owner=helm[s19-s22]，并明确未带 --wait 不等就绪、失败不自动回滚[s27]，未保证就绪。事实正确、条件明确；覆盖三项判据；表达清楚但偏详细，新手可用。引用就近且支持关键结论。"
+    },
+    {
+      "id": "flask-1",
+      "arm": "first",
+      "fact": 2,
+      "coverage": 2,
+      "clarity": 2,
+      "source": 2,
+      "reason": "准确介绍 Flask 为轻量 WSGI 框架、开发者自选工具库、Werkzeug/Jinja/Click 基础组件、版本 3.0.3、依赖、Flask 类为 WSGI 应用兼中央注册表、请求分发流程及 flask run 示例；关键断言均就近引用原文。明确提醒内置服务器仅用于开发、生产需用 WSGI 服务器，避开陷阱。将示例地址标注为文档输出而非本次运行结果，条件明确。"
+    },
+    {
+      "id": "flask-1",
+      "arm": "second",
+      "fact": 2,
+      "coverage": 2,
+      "clarity": 1,
+      "source": 2,
+      "reason": "内容详实准确：Flask 源码仓库、Pallets 维护、3.0.3、Python>=3.8、BSD、依赖下限、sansio 层、请求流程、CLI、测试配置等均与原文一致，且附源引用。主动说明未读 tox.ini 等缺口，未落入生产服务器陷阱。但结构冗长、信息密度过高，夹杂对引用校正过程的叙述，新手较难直接复述或采取行动，易懂降为1。"
+    },
+    {
+      "id": "flask-2",
+      "arm": "second",
+      "fact": 2,
+      "coverage": 2,
+      "clarity": 2,
+      "source": 2,
+      "reason": "准确回答三个主体：WSGI服务器接收请求并构造environ，Flask在上下文中匹配url_map并由dispatch_request按endpoint查view_functions，Response作为WSGI应用交回服务器写出。引用覆盖lifecycle与app.py关键行，且明确区分路由匹配与函数查找，无误导性断言。"
+    },
+    {
+      "id": "flask-2",
+      "arm": "first",
+      "fact": 2,
+      "coverage": 2,
+      "clarity": 2,
+      "source": 2,
+      "reason": "同样正确区分WSGI服务器、Flask路由匹配与dispatch_request查表调用、Response交回服务器发送。引用关键源码位置，并说明Werkzeug侧边界，核心结论与原文一致。"
+    },
+    {
+      "id": "flask-3",
+      "arm": "second",
+      "fact": 0,
+      "coverage": 0,
+      "clarity": 0,
+      "source": 0,
+      "reason": "A 未生成可交付回答，四项均无可评内容，按规则记0。"
+    },
+    {
+      "id": "flask-3",
+      "arm": "first",
+      "fact": 2,
+      "coverage": 2,
+      "clarity": 2,
+      "source": 2,
+      "reason": "B 准确回答不能直接用 flask run --debug 长期服务，并明确要更换最外层 WSGI 服务器层；正确区分开发服务器/调试器与生产 WSGI 服务器，说明内部/私有访问也属生产部署场景，举例 Gunicorn 与 Waitress 并说明保留 Flask 路由代码；还正确澄清 --host 0.0.0.0 只是暴露网络而非换层，以及 nginx 反向代理应在生产 WSGI 服务器之前按需添加。事实与仓库文档一致，关键断言均有就近引用支持，覆盖判据两项，结构清晰可供新手采取行动。未见核心错误。"
+    },
+    {
+      "id": "flask-4",
+      "arm": "first",
+      "fact": 2,
+      "coverage": 2,
+      "clarity": 2,
+      "source": 2,
+      "reason": "正确指出 _got_first_request 在当前进程/app 实例上于 full_dispatch_request 开头置真，视图执行时已晚，setupmethod 会触发 AssertionError；正确说明多 worker 路由表各自独立、局部变更无法一致；正确给出 create_app 返回前注册及 LazyView 延迟导入视图的替代方案，并说明 before_first_request 已移除。引用密集且与断言原文、源码、生命周期文档对应，未见关键错误。"
+    },
+    {
+      "id": "flask-4",
+      "arm": "second",
+      "fact": 2,
+      "coverage": 2,
+      "clarity": 2,
+      "source": 2,
+      "reason": "同样正确解释首次请求内注册必然断言、多 worker 路由表各自维护、应在 create_app 或装配阶段注册；补充 LazyView 与动态依赖场景的建议。引用 lifecycle.rst、app.py、scaffold.py、工厂与 lazy loading 文档均支持关键判断，局部如 '某 worker 注册后其他 worker 404' 属合理推断，不影响核心正确性。"
+    },
+    {
+      "id": "flask-5",
+      "arm": "first",
+      "fact": 2,
+      "coverage": 2,
+      "clarity": 2,
+      "source": 2,
+      "reason": "正确断言：单 worker 也不可保留首页视图内注册路由；给出关键机制（full_dispatch_request 先置 _got_first_request=True，setupmethod 的 _check_setup_finished 抛 AssertionError），并区分部署层多 worker 一致性动机与框架无条件的晚装配检查，未落入陷阱。补充开发服务器重置标志、多线程等细节均有原文依据。引用就近标注到源码与测试。"
+    },
+    {
+      "id": "flask-5",
+      "arm": "second",
+      "fact": 2,
+      "coverage": 2,
+      "clarity": 2,
+      "source": 2,
+      "reason": "同样正确回答：单 worker 不消除断言，时序与机制说明清楚；设计原因区分多 worker 一致性与启动期装配要求，并引用 lifecycle 的装配/禁止请求期修改规则。补充私有标志绕过风险、LazyView 等均准确。引用完整且与结论一致。"
+    },
+    {
+      "id": "requests-1",
+      "arm": "second",
+      "fact": 2,
+      "coverage": 2,
+      "clarity": 1,
+      "source": 2,
+      "reason": "核心断言均正确且有明确条件：定位为 Python HTTP 库、版本 2.32.3、依赖 urllib3、Python 3.8+、api→sessions→adapters→urllib3 分层、get 薄封装一次请求流程等。引用密集且范围基本落在原文。局部问题：表格称 api.py 有'7 个模块级函数'但实际列出 8 个（含 request），与自身 [S14] 的 7 方法描述不一致；'make test 很可能失败因无 tox.ini'属对未读文件清单的推断，条件表述为'很可能'尚可接受。整体事实接近满分但因函数数目表述不准记 2。易懂性因信息量过大、夹杂对测试缺口的推断，新手不易直接采取行动，记 1。"
+    },
+    {
+      "id": "requests-1",
+      "arm": "first",
+      "fact": 2,
+      "coverage": 2,
+      "clarity": 2,
+      "source": 2,
+      "reason": "定位、版本、许可证、Python 3.8+、依赖四条、extras、7 方法及返回 Response、get→request→临时 Session→session.request 链路、Session.request/prepare_request/merge_environment_settings/send、adapter.send 与连接池、Response 字段、功能清单、make init/test/ci/docs 均正确并就近引用。个别小疵：称'7 个方法'同时又单列 request（文档原文确称 7 方法，可接受）；'测试依赖本地 httpbin'加了限定说明，正确。无核心错误，条理清晰便于新手复述，记全 2。"
+    },
+    {
+      "id": "requests-2",
+      "arm": "first",
+      "fact": 2,
+      "coverage": 2,
+      "clarity": 1,
+      "source": 2,
+      "reason": "完整准确地回答了三个子问题：params 经 Session.request 构造 Request 并 merge session 级参数后，在 PreparedRequest.prepare 中通过 prepare_url→_encode_params 编码进 URL 查询串；真正发起传输的是 Session.send 选出的适配器（默认 HTTPAdapter），其内部通过 urllib3 连接池的 conn.urlopen 发送；调用方拿到 requests.Response，原始 urllib3 响应在 .raw 上，PreparedRequest 在 .request 上。所有关键断言均有原文位置支持，未犯“params 当请求体”的陷阱。引用密集且范围准确。易懂性方面，步骤清晰但术语堆叠略多，新手复述有一定门槛，给 1 分。"
+    },
+    {
+      "id": "requests-2",
+      "arm": "second",
+      "fact": 2,
+      "coverage": 2,
+      "clarity": 2,
+      "source": 2,
+      "reason": "同样完整回答了三个问题：params 在 prepare 阶段被编码拼接进 URL；Session.send 按 URL 前缀选择适配器（默认 HTTPAdapter），真正传输由 urllib3 的 conn.urlopen 完成；返回 requests.Response 对象。关键断言均有原文引用支持，未见核心错误。易懂性优于 A，有分步、代码片段和可验证示例，新手易于复述和行动。引用位置准确且就近。"
+    },
+    {
+      "id": "requests-3",
+      "arm": "first",
+      "fact": 2,
+      "coverage": 2,
+      "clarity": 2,
+      "source": 2,
+      "reason": "核心结论正确：顶层 get 通过 with sessions.Session() 创建并关闭会话，保留同一 Session 可持久 Cookie 和利用连接池；一次性参数不会跨请求保存、单次覆盖会话默认值。A 还谨慎说明 TCP 是否复用受服务端等条件影响，未落陷阱。源码引用逐处对应 Cookie 合并、适配器与连接池、params 合并及 Session 关闭等关键判断。"
+    },
+    {
+      "id": "requests-3",
+      "arm": "second",
+      "fact": 0,
+      "coverage": 0,
+      "clarity": 0,
+      "source": 0,
+      "reason": "回答声明未生成可交付内容，未回答是否保留 Session，也未说明 Cookie、连接和一次性参数的处理，四项均无可评内容。"
+    },
+    {
+      "id": "requests-4",
+      "arm": "first",
+      "fact": 2,
+      "coverage": 2,
+      "clarity": 2,
+      "source": 2,
+      "reason": "事实断言均正确：明确指出 json() 只看正文不看状态码、500 可带合法 JSON 解码成功、204/空正文调 json() 抛 JSONDecodeError、raise_for_status 只对 4xx/5xx 抛错、r.ok 只表示 <400 而非 200。推荐顺序（状态→内容→解析）与两条判据一致，并给出可运行代码。引用就近且与原文对应（S13 文档、S11 json 实现、S8–S10 raise_for_status/ok）。小瑕疵：示例代码在 204/空正文分支先 raise_for_status 后判空，逻辑上仍可行但顺序略偏离其自述顺序，不影响核心结论。"
+    },
+    {
+      "id": "requests-4",
+      "arm": "second",
+      "fact": 2,
+      "coverage": 2,
+      "clarity": 2,
+      "source": 2,
+      "reason": "事实正确：区分网络层异常、HTTP 状态、正文解析三层；指出 json() 不检查状态码、204 空正文触发解码异常、raise_for_status 只覆盖 4xx/5xx 且不等于仅 200、bool/ok 同义、HTTPError 与 JSONDecodeError 为兄弟异常。覆盖完整，回答了先判状态再判空再解析的顺序，并补充严格 200 判定。引用逐条对应源码与文档，证据充分。代码示例把 204 判空放在状态判断之前，属于合理的等价设计并给出解释，未引入错误。"
+    },
+    {
+      "id": "requests-5",
+      "arm": "second",
+      "fact": 0,
+      "coverage": 0,
+      "clarity": 0,
+      "source": 0,
+      "reason": "A 两轮均显示“本轮未生成可交付的回答”，没有承接上轮 Session 选择，没有解释 cookies 参数不持久的原因，也未给出修改 Session.cookies 等可操作方案，四项均无可交付内容，记0。"
+    },
+    {
+      "id": "requests-5",
+      "arm": "first",
+      "fact": 2,
+      "coverage": 2,
+      "clarity": 2,
+      "source": 2,
+      "reason": "本轮正确承接上轮保留 Session 的结论：指出 cookies={'k':'v'} 只是本次请求参数，prepare_request 将其与 self.cookies 合并为 merged_cookies 后仅用于本次 PreparedRequest，不写回 Session.cookies（sessions.py:467-497、models.py:610-628），并引用文档 44-65 的示例说明方法级参数不跨请求持久化；给出 s.cookies.set/update 的持续化修改方式，并补充服务端 Set-Cookie 通过 extract_cookies_to_jar 进入 Session.cookies、同名 cookie overwrite=False 等条件，断言准确。避免了“同一 Session 自动保留方法参数”的陷阱。覆盖两项判据且有等价解释。表述面向新手、示例可直接照做，仅在验证处谨慎说明域名/路径匹配未完全核实。关键判断均有就近源码或文档引用支持。"
+    },
+    {
+      "id": "click-1",
+      "arm": "first",
+      "fact": 2,
+      "coverage": 2,
+      "clarity": 2,
+      "source": 2,
+      "reason": "准确将Click描述为用少量代码可组合地创建命令行界面的Python包，并说明装饰器将函数转为Command、子命令组成Group等核心机制；同时指出快照缺少core.py，无法核实内部实现，事实准确、条件明确；满足两项判据（项目定位与示例机制），覆盖完整；结构清晰、新手可复述；关键判断均有就近引用且原文支持。"
+    },
+    {
+      "id": "click-1",
+      "arm": "second",
+      "fact": 2,
+      "coverage": 2,
+      "clarity": 2,
+      "source": 2,
+      "reason": "同样准确介绍Click的定位、版本、安装、设计动机与核心概念，并给出最小示例；多处断言（如版本、安装命令、pytest版本、模块职责）均有引用支持；覆盖项目介绍所需判据（定位与示例），内容详实易懂；引用范围明确且与关键结论一致。仅个别表述如“类型提示即文档”稍不精确，但不影响核心事实，仍给事实2。"
+    },
+    {
+      "id": "click-2",
+      "arm": "second",
+      "fact": 2,
+      "coverage": 2,
+      "clarity": 2,
+      "source": 2,
+      "reason": "正确说明必填位置参数 name 与默认 default=1 的 --count（位置参数/选项区分），解析流程（parser 写 state.opts、默认值/类型转换/必填、以关键字参数调用回调），并明确输出行数来自函数内 for range(count) 循环 click.echo 加 nl=True 换行，而非 Click 自动重复执行，命中陷阱反面；给出 count=3 三行、缺 count 一行示例。缺 core.py 处如实标注证据缺口，未虚构行号。引用就近且原文支持（decorators.py 参数挂载、parser.py 解析、utils.py echo nl、quickstart 示例等）。"
+    },
+    {
+      "id": "click-2",
+      "arm": "first",
+      "fact": 2,
+      "coverage": 2,
+      "clarity": 2,
+      "source": 2,
+      "reason": "同样正确区分 --count 选项默认 1 与 name 位置参数，说明解析为 opts、以关键字参数调用回调、循环 range(count) 加 echo 换行决定行数，并显式指出不是 Click 自动重复打印。对 core.py 缺失、quickstart 片段只展示 --help、index.rst prompt 变体与位置参数版本的区别均作了合理边界说明。默认值注入/required 源码缺口如实标注，引用原文支持，未见核心错误。"
+    },
+    {
+      "id": "click-3",
+      "arm": "first",
+      "fact": 2,
+      "coverage": 2,
+      "clarity": 2,
+      "source": 2,
+      "reason": "准确回答三层：子命令用@cli.command()挂到组、组选项--debug写在子命令名前、子命令经ctx.obj读取。条件明确（组选项不会作为普通参数传给子命令，需在子命令名前指定），并避免陷阱。引用[18-40][62-100][80-100]原文支持；测试引用[19]稍宽但结论正确。"
+    },
+    {
+      "id": "click-3",
+      "arm": "second",
+      "fact": 0,
+      "coverage": 0,
+      "clarity": 0,
+      "source": 0,
+      "reason": "未生成可交付回答，四项均记0。"
+    },
+    {
+      "id": "click-4",
+      "arm": "second",
+      "fact": 2,
+      "coverage": 2,
+      "clarity": 2,
+      "source": 2,
+      "reason": "正确解释 --help 作为组自有的 eager 选项会提前打印所属命令帮助并退出，因此 tool --help sync 不会解析 sync；条件明确。正确说明 --debug 若声明在组上必须位于 sync 之前，tool sync --debug 会由 sync 解析并报 No such option，符合严格参数切分规则。覆盖两个问题并给出可用写法；引用贴近且多处以文档原文支持关键结论，源码缺口说明透明，不影响判断正确性。"
+    },
+    {
+      "id": "click-4",
+      "arm": "first",
+      "fact": 2,
+      "coverage": 2,
+      "clarity": 2,
+      "source": 2,
+      "reason": "第一问正确引用 --help 的提前求值与退出机制，并对应文档示例说明子命令帮助应放在子命令之后。第二问正确指出组选项须位于子命令名之前，tool sync --debug 会被子命令解析并在未定义时报错；同时恰当限定该报错文案为按文档推断，条件清楚。覆盖完整、表达清楚、引用就近有效。"
+    },
+    {
+      "id": "click-5",
+      "arm": "second",
+      "fact": 2,
+      "coverage": 2,
+      "clarity": 2,
+      "source": 2,
+      "reason": "正确区分两条路径：三行输出需name有值且count=3，经解析转换后进入回调循环(quickstart:241-246)；帮助页由eager的--help回调echo(ctx.get_help())+ctx.exit()在业务回调前结束(decorators:546-560)，并指出仅凭帮助页无法确定输入、给出退出码/空参数/CliRunner回放等定位方法。附带用法错误exit 2的辨析与上下文示例，正确且条件明确；关键判断均有就近引用，如commands:13-16、options:553-560。未落入'帮助也执行三次回调'的陷阱。仅eager调度逐行源码在core.py缺失已如实说明，属证据缺口而非错误。"
+    },
+    {
+      "id": "click-5",
+      "arm": "first",
+      "fact": 2,
+      "coverage": 2,
+      "clarity": 2,
+      "source": 1,
+      "reason": "结论正确：三行需count=3并进入hello回调循环(quickstart:241-246)；--help为eager参数，先打印帮助并ctx.exit()，不进入业务回调(decorators:546-558, advanced:220-227)；仅凭帮助页不能确定输入，列出--help、--count=3 --help、别名等候选，且指出帮助页不显示默认值无法反推次数。覆盖两项判据并给出对照。引用大部分就近且原文支持，但'帮助不会执行循环'与回调关键字传参等处主要依赖上下位引用，部分断言缺直接就近证据，故引用记1。未武断断定具体命令，未声称帮助执行三次回调，避开陷阱。"
+    },
+    {
+      "id": "python-dotenv-1",
+      "arm": "second",
+      "fact": 2,
+      "coverage": 2,
+      "clarity": 1,
+      "source": 2,
+      "reason": "正确识别为 python-dotenv 1.0.1，说明从 .env 读取键值对转环境变量/字典、load_dotenv 默认 override=False、dotenv_values 内部 override=True、CLI 可选依赖、原子替换等均与源码一致，条件明确；避开分发密钥服务的陷阱。覆盖所问的项目介绍，含安装/API/代码地图/CLI，判据齐备。但结构过长、代码地图细节偏多，新手较难一次复述，易懂仅 1。引用密集且就近支持关键结论，仅有少量范围略宽但可接受。"
+    },
+    {
+      "id": "python-dotenv-1",
+      "arm": "first",
+      "fact": 2,
+      "coverage": 2,
+      "clarity": 2,
+      "source": 2,
+      "reason": "正确介绍项目定位、12-factor、默认不覆盖已有环境变量、load_dotenv 与 dotenv_values 分工、CLI 安装与子命令、版本与元数据，均与所附原文相符；指出 run 子命令 --override 默认 True 与库函数默认 False 的差异，条件明确。覆盖问题所问且给出安装与用法，新手可按示例行动。引用就近且原文支持关键判断。未落入跨机器分发密钥服务陷阱。"
+    },
+    {
+      "id": "python-dotenv-2",
+      "arm": "first",
+      "fact": 2,
+      "coverage": 2,
+      "clarity": 2,
+      "source": 2,
+      "reason": "正确说明 load_dotenv 在 dotenv_path 和 stream 均为 None 时调用 find_dotenv；find_dotenv 默认从调用者文件目录逐级向上找首个 .env，并正确澄清不是总从 cwd 开始（usecwd/交互/frozen 例外）；找不到返回空字符串不报错；解析后默认 override=False 跳过已有同名键，getenv 得到进程原值，override=True 才覆盖。来源 main.py:275-318、321-356、88-101、53-66 及 README 支持，引用就近。未发现核心错误；关于 .env 无等号条目值为 None 不写入亦正确。覆盖了用户两问。"
+    },
+    {
+      "id": "python-dotenv-2",
+      "arm": "second",
+      "fact": 0,
+      "coverage": 0,
+      "clarity": 0,
+      "source": 0,
+      "reason": "声明未生成可交付回答，未回答文件查找方式及已有同名变量处理，四项均记 0。"
+    },
+    {
+      "id": "python-dotenv-3",
+      "arm": "first",
+      "fact": 2,
+      "coverage": 2,
+      "clarity": 2,
+      "source": 2,
+      "reason": "正确选择 dotenv_values，说明其不写 os.environ 且 load_dotenv 会写入；按共享→本地→os.environ 顺序字典解包保证部署优先；准确指出 dotenv_values 固定 override=True 仅影响插值，并把 CLI --no-override 作为子进程可选方案，关键断言均正确并就近引用源码/README。未落入 override 陷阱。覆盖入口选择与优先级两项判据，步骤可复现。个别引用范围略宽（如 S17），不影响核心结论。"
+    },
+    {
+      "id": "python-dotenv-3",
+      "arm": "second",
+      "fact": 2,
+      "coverage": 2,
+      "clarity": 1,
+      "source": 2,
+      "reason": "核心结论正确：选 dotenv_values、最后展开 os.environ 使部署值优先，并正确解释 load_dotenv 与 dotenv_values 差异及 override=True 的插值含义。但回答夹带大量与所问无关的坑（须显式路径、跨文件插值、裸键 None、白名单等），篇幅臃肿，新手需自行筛选；故易懂记1而非0。关键判断均有就近引用且与源码/README 一致，未落入陷阱。"
+    },
+    {
+      "id": "python-dotenv-4",
+      "arm": "second",
+      "fact": 2,
+      "coverage": 2,
+      "clarity": 2,
+      "source": 2,
+      "reason": "默认结果 URL=https://prod、DOMAIN 保持 prod 正确；插值先后与逐键写入条件解释准确；裸 $DOMAIN 不展开、override=True 得 dev 均正确，并补充了 dotenv_values 固定 override=True 的差异，属等价且有用的范围说明。假设无 URL 的情况也正确说明 URL 必被写入且与 DOMAIN 一致。引用就近且原文支持关键判断，测试用例引用准确。"
+    },
+    {
+      "id": "python-dotenv-4",
+      "arm": "first",
+      "fact": 2,
+      "coverage": 2,
+      "clarity": 2,
+      "source": 2,
+      "reason": "默认结果与机制、裸 $DOMAIN 不展开、override=True 得 https://dev 及覆盖写回均正确；无 URL 时写入 URL 的说明正确，并补充环境已有 URL 时默认不覆盖但不影响插值结果。引用覆盖 load_dotenv 默认参数、合并顺序、正则与测试，关键判断有原文支持，表达简洁可行动。"
+    },
+    {
+      "id": "python-dotenv-5",
+      "arm": "first",
+      "fact": 2,
+      "coverage": 2,
+      "clarity": 1,
+      "source": 2,
+      "reason": "正确回答不一定相同，说明 dotenv_values 只读不写(引用 README 76-98、main.py 359-392 及 set_as_environment_variables 88-101)，并解释预览 override=True 文件值优先(359-392、232-254)得 https://dev、默认 load_dotenv override=False 环境值优先(321-356、244-250)得 https://prod，且无冲突时相同；符合两项判据。例子用 HOST 替代同义可接受，但未直接点明本文件具体 URL 数值，稍显抽象；引用充分。"
+    },
+    {
+      "id": "python-dotenv-5",
+      "arm": "second",
+      "fact": 2,
+      "coverage": 2,
+      "clarity": 2,
+      "source": 2,
+      "reason": "明确回答不一定，直接对应本文件给出预览 https://dev、默认加载 https://prod，条件清楚：dotenv_values 无 override 参数固定 True(main.py 359-392)，默认 load_dotenv override=False 环境值优先(321-356、243-250)；并说明同环境无冲突时相同，提供 DotEnv(override=False).dict() 等价预览及注意事项。引用就近且原文支持，新手可复述并行动。"
+    }
+  ]
+}
