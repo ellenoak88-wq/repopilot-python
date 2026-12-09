@@ -5,6 +5,7 @@ import httpx
 import pytest
 
 from repopilot.agent import ask_agent
+from repopilot.answer_writer import writing_packet
 from repopilot.models import MODEL_OPTIONS, select_model
 from repopilot.stream import consume_provider_stream, read_sse
 
@@ -72,6 +73,22 @@ async def test_text_only_reply_can_continue_search_or_submit(text_reply, after_r
     assert checked and "安装说明" in result["answer"]
 
 
+def test_writing_material_keeps_each_operation_with_its_own_proof():
+    facts = ["打包结果", "安装参数", "生产规模"]
+    rows = [
+        {"fact": 1, "finding": "生成归档", "evidence": [
+            {"source": "S8", "path": "pkg/cmd/package.go", "startLine": 35, "endLine": 35, "quote": "chart archive"}]},
+        {"fact": 2, "finding": "覆盖默认值", "evidence": [
+            {"source": "S4", "path": "pkg/cmd/install.go", "startLine": 55, "endLine": 55, "quote": "helm install -f"}]},
+        {"fact": 3, "finding": "内部工具错误", "evidence": []},
+    ]
+    _, packet = writing_packet("介绍项目", facts, rows, {"model": "deepseek-flash", "base": "https://test.invalid"}, 1024)
+    material = packet["messages"][-1]["content"]
+    assert material.index("生成归档") < material.index("[S8] pkg/cmd/package.go 第 35–35 行\nchart archive") < material.index("安装参数")
+    assert material.index("覆盖默认值") < material.index("[S4] pkg/cmd/install.go 第 55–55 行\nhelm install -f") < material.index("未核实：生产规模")
+    assert "内部工具错误" not in material
+
+
 @pytest.mark.parametrize("model", ["deepseek-flash", "gpt-6.2-sol"])
 @pytest.mark.parametrize("draft", ["### 先做什么\n\n运行程序。[S2]", "只写一段正文。", "编造的来源 [S1]"])
 async def test_writer_uses_checked_excerpts_and_only_checks_referenced_ids(model, draft):
@@ -93,7 +110,8 @@ async def test_writer_uses_checked_excerpts_and_only_checks_referenced_ids(model
         messages = packet["input" if responses else "messages"]
         assert len(messages) == 2 and question in messages[-1]["content"]
         assert "安装说明" in messages[-1]["content"] and "# Install" in messages[-1]["content"]
-        assert "[S2] README.md" in messages[-1]["content"] and "Run python" not in messages[-1]["content"]
+        assert "[S2] README.md 第 1–1 行\n# Install" in messages[-1]["content"]
+        assert "Run python" not in messages[-1]["content"]
         if responses:
             return sse_response([{"type": "response.completed", "response": {"status": "completed",
                                  "output": [{"type": "message", "content": [{"type": "output_text", "text": draft}]}],

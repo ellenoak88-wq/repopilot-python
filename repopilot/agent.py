@@ -651,7 +651,7 @@ async def ask_agent(*, repo, files, question, history=None, config=None, on_even
             await checkpoint()
         round_no += 1
         limits = context_policy or policy(config)
-        endpoint, packet = writing_packet(question, answer, [s for s in sources if s["id"] in cited],
+        endpoint, packet = writing_packet(question, inquiry.facts, inquiry.findings,
                                           config, limits["output"])
         key = "input" if responses_api else "messages"
         estimated = request_size(packet, key)
