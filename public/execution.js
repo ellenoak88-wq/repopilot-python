@@ -83,11 +83,11 @@ export function usageMeter(tokenMenu, contextMenu) {
   const contextLabel = contextMenu.querySelector('[data-context]');
   const lengthDetail = contextMenu.querySelector('[data-length]');
   const ring = contextMenu.querySelector('.context-ring');
-  let baseline, live, activeTurn, version = 0;
+  let baseline, live, activeTurn, sessionKey, sessionContext, version = 0;
 
   function render() {
     const current = activeTurn ? live : baseline?.lastTurn;
-    const ctx = current?.contextUsage;
+    const ctx = sessionContext;
     const turn = current?.usage;
     const count = usage => (usage?.input || 0) + (usage?.output || 0);
     const total = count(baseline?.usage) + count(live?.usage);
@@ -98,11 +98,11 @@ export function usageMeter(tokenMenu, contextMenu) {
     turnDetail.textContent = turn?.reportedRounds ? number.format(count(turn)) + ' tok' : empty && !activeTurn ? '0 tok' : '—';
 
     const measured = Number.isFinite(ctx?.used) && ctx.used >= 0;
-    const windowKnown = Number.isFinite(ctx?.window) && ctx.window > 0;
-    const percent = measured && windowKnown ? 100 * ctx.used / ctx.window : null;
-    const approx = ctx?.estimated ? '≈' : '';
+    const hasThreshold = Number.isFinite(ctx?.threshold) && ctx.threshold > 0;
+    const percent = measured && hasThreshold ? 100 * ctx.used / ctx.threshold : null;
+    const approx = ctx?.estimated && ctx.used > 0 ? '≈' : '';
     contextLabel.textContent = percent === null ? '—' : approx + Math.round(percent) + '%';
-    lengthDetail.textContent = (measured ? approx + number.format(ctx.used) : '—') + ' / ' + (windowKnown ? number.format(ctx.window) : '—');
+    lengthDetail.textContent = (measured ? approx + number.format(ctx.used) : '—') + ' / ' + (hasThreshold ? number.format(ctx.threshold) : '—');
     ring.style.setProperty('--used', Math.min(100, percent ?? 0) + '%');
     tokenMenu.querySelector('summary').setAttribute('aria-label', '查看 token 用量，累计 ' + totalLabel.textContent);
     contextMenu.querySelector('summary').setAttribute('aria-label', '查看上下文占用，' + contextLabel.textContent);
@@ -119,14 +119,19 @@ export function usageMeter(tokenMenu, contextMenu) {
     });
   }
   return {
-    async refresh(fetchBaseline, hasActiveRun) {
+    async refresh(fetchBaseline, key, runId) {
       const id = ++version;
-      activeTurn = hasActiveRun;
-      baseline = live = null;
+      if (key !== sessionKey) sessionContext = null;
+      if (key !== sessionKey || runId !== activeTurn) baseline = live = null;
+      sessionKey = key;
+      activeTurn = runId;
       render();
       try {
         const value = await fetchBaseline();
-        if (version === id) baseline = value;
+        if (version === id) {
+          baseline = value;
+          sessionContext = value.sessionContext;
+        }
       } catch { /* Retain the unknown value when the snapshot cannot be loaded. */ }
       if (version === id) render();
     },

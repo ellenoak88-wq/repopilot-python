@@ -10,5 +10,11 @@
     "version": "3.4.18",
     "source": "https://registry.npmjs.org/dompurify/-/dompurify-3.4.18.tgz",
     "integrity": "sha512-ofe3wI/uNm68HInABYFJYqQxRw1EaKAjNdrFVKqjUY+UZurvNd2L/HuQe097s/4RivWiZyP6tT7aoT8atjfhwg=="
+  },
+  {
+    "package": "@mermaid-js/tiny",
+    "version": "12.4.1",
+    "source": "https://registry.npmjs.org/@mermaid-js/tiny/-/tiny-12.4.1.tgz",
+    "integrity": "sha512-7J/PqHLNKM3ElSIHuhnmGXZ+Qca9OAQVubhKvAD+6Rd+9OM7mdCBPH6uw4/TcmTqRTThIcOxgwl8WEL/WLdDQA=="
   }
 ]

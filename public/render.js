@@ -1,5 +1,6 @@
 import { Marked } from './vendor/marked.js';
 import DOMPurify from './vendor/purify.js';
+import { renderDiagram } from './diagrams.js';
 const escapeHTML = value => value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 const markdownOptions = { gfm: true, breaks: true, renderer: {
   html: ({ text }) => escapeHTML(text),
@@ -60,10 +61,13 @@ export function renderAnswer(container, answer, sources = [], onCitation = () =>
     const fragment = DOMPurify.sanitize(parser.parse(text), {
       RETURN_DOM_FRAGMENT: true,
       ALLOWED_TAGS: ['p','br','h1','h2','h3','h4','h5','h6','strong','em','del','blockquote','ul','ol','li','pre','code','hr','a','table','thead','tbody','tr','th','td'],
-      ALLOWED_ATTR: ['href','title','start','align'],
+      ALLOWED_ATTR: ['href','title','start','align','class'],
       ALLOW_DATA_ATTR: false,
     });
     container.append(fragment);
+    for (const code of container.querySelectorAll('pre > code.language-mermaid')) {
+      void renderDiagram(code);
+    }
     for (const link of container.querySelectorAll('a')) {
       const href = link.getAttribute('href') || '';
       if (!/^https?:\/\//i.test(href)) link.removeAttribute('href');

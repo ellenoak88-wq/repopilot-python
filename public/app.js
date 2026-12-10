@@ -111,7 +111,12 @@ const meter = usageMeter($('token-menu'), $('context-menu'));
 function refreshUsage(exclude = '') {
   if (!active || !currentSession) return;
   const params = new URLSearchParams({repo: active.id, session: currentSession.id, exclude});
-  meter.refresh(() => api('/api/chat/usage?' + params), Boolean(exclude));
+  const model = selectedModel();
+  if (model && validModelId.test(model)) {
+    params.set('model', model);
+    params.set('effort', $('effort-choice').value || 'default');
+  }
+  meter.refresh(() => api('/api/chat/usage?' + params), JSON.stringify([active.id, currentSession.id]), exclude);
 }
 async function api(path, body, signal) {
   const response = await fetch(path, body === undefined ? {signal} : { signal, method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
@@ -271,20 +276,23 @@ function answerEvidence(item, content, execution) {
     control.append(el('span', 'evidence-action', current ? (cited.has(id) ? '查看依据' : '检索来源') : '查看摘录'),
       el('span', 'evidence-file', `[${id}] ${source.path}`), el('span', 'evidence-lines', `第 ${range} 行`));
     const parent = section.childElementCount ? more : section;
+    const entry = el('div', 'evidence-entry');
+    parent.append(entry);
     if (current) {
-      control.type = 'button'; control.onclick = () => readSource(item, source); parent.append(control);
+      control.type = 'button'; control.onclick = () => readSource(item, source); entry.append(control);
     } else {
       const snapshot = el('details', 'evidence-snapshot'); snapshot.dataset.snapshot = id;
-      snapshot.append(control); appendSnapshot(snapshot, source); parent.append(snapshot);
+      snapshot.append(control); appendSnapshot(snapshot, source); entry.append(snapshot);
     }
     const proofs = (item.investigationRecord?.facts || []).flatMap(f => f.evidence || []);
     const origin = proofs.find(p => p.source === id)?.readSource || id;
     const step = item.trace?.find(s => s.readSource === origin);
     if (step) {
-      const link = el('button', 'evidence-origin', '查看读取过程');
+      const link = el('button', 'evidence-origin', '读取过程');
       link.type = 'button';
+      link.setAttribute('aria-label', `查看 ${id} 的读取过程`);
       link.onclick = () => execution.reveal(step);
-      parent.append(link);
+      entry.append(link);
     }
   }
   if (ordered.size > 1) section.append(more);
@@ -417,7 +425,7 @@ async function openRepo(id, sessionId) {
     intro.type = 'button';
     const introPrompt =
       '请为第一次接触这个仓库的人介绍项目。先用一句话说明它做什么，再分成「业务场景」「解决的痛点」「整体架构」三个小节。' +
-      '用一个具体例子介绍使用者和使用场景，说明项目简化了哪项工作。讲整体架构时，选一次有源码依据的操作，沿着输入、处理模块、输出讲清楚。' +
+      '用一个具体例子介绍使用者和使用场景，说明项目简化了哪项工作。在「整体架构」小节先用 Mermaid 流程图画出一次有源码依据的操作，标出输入、处理模块和输出，再用正文解释并标注来源。材料不足以确定的连线不要画。' +
       '正文用新手能懂的中文。需要小标题时，用场景或功能的名称。关键判断就近引用仓库原文。';
     intro.onclick = () => {
       const input = $('question');
@@ -834,6 +842,7 @@ function renderModelChoices(selected = selectedModel()) {
   if (models.some(m => m.id === selected)) $('model-choice').value = selected;
   else { $('model-choice').value = '__custom__'; $('custom-model').value = selected; }
 }
+let meterModelChoice = '';
 function updateEfforts(reset = true) {
   const previous = reset ? 'default' : $('effort-choice').value;
   const model = selectedModel();
@@ -848,6 +857,11 @@ function updateEfforts(reset = true) {
   const name = model === 'deepseek-flash' ? 'DeepSeek-V4.1-Flash' : model || '自定义模型';
   $('model-list-toggle').textContent = $('model-choice').selectedOptions[0]?.textContent || name;
   const effort = $('effort-choice').value;
+  const choice = JSON.stringify([model, effort]);
+  if (meterModelChoice !== choice) {
+    meterModelChoice = choice;
+    if (validModelId.test(model) && !chatView) refreshUsage();
+  }
   $('model-name').textContent = name;
   $('effort-name').textContent = effort === 'default' ? '默认' : effort.charAt(0).toUpperCase() + effort.slice(1);
   $('model-toggle').setAttribute('aria-label', '选择模型与推理等级，' + name + '，' + $('effort-name').textContent);
