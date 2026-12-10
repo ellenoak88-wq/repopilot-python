@@ -1,0 +1,30 @@
+groups:
+  - name: repopilot-production
+    rules:
+      - alert: RepoPilotChatFailures
+        expr: sum(increase(repopilot_business_events_total{event="chat.finished",outcome="failed"}[15m])) >= 3 and sum(increase(repopilot_business_events_total{event="chat.finished",outcome="failed"}[15m])) / sum(increase(repopilot_business_events_total{event="chat.finished",outcome=~"failed|success"}[15m])) > 0.1
+        labels: {severity: warning}
+        annotations: {summary: "问答在 15 分钟内至少失败 3 次且失败率超过 10%"}
+      - alert: RepoPilotChecklistPartial
+        expr: sum(increase(repopilot_business_events_total{event="checklist.finished",outcome="partial"}[30m])) >= 2 and sum(increase(repopilot_business_events_total{event="checklist.finished",outcome="partial"}[30m])) / sum(increase(repopilot_business_events_total{event="checklist.finished"}[30m])) > 0.2
+        labels: {severity: warning}
+        annotations: {summary: "清单补写或回退后仍出现部分成功"}
+      - alert: RepoPilotQueueDelay
+        expr: histogram_quantile(0.95, sum by (le) (rate(repopilot_chat_queue_seconds_bucket[10m]))) > 30
+        for: 5m
+        labels: {severity: warning}
+        annotations: {summary: "问答排队 P95 超过 30 秒"}
+      - alert: RepoPilotRateLimited
+        expr: sum(increase(repopilot_business_events_total{event="model.rate_limited"}[10m])) >= 3
+        labels: {severity: warning}
+        annotations: {summary: "模型服务在十分钟内出现多次限流"}
+      - alert: RepoPilotIndexFailures
+        expr: sum(increase(repopilot_business_events_total{event="index.finished",outcome="failed"}[30m])) >= 2
+        labels: {severity: warning}
+        annotations: {summary: "文档索引在半小时内至少失败两次"}
+      - alert: RepoPilotDockerDiskHigh
+        expr: max(repopilot_docker_disk_percent) > 85
+        for: 5m
+        labels: {severity: critical}
+        annotations: {summary: "Docker 数据目录所在文件系统已用超过 85%"}
+

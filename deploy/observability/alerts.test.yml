@@ -1,0 +1,27 @@
+rule_files: [repopilot.rules.yml]
+evaluation_interval: 1m
+tests:
+  - name: checklist partial outcome triggers a warning
+    interval: 1m
+    input_series:
+      - series: 'repopilot_business_events_total{event="checklist.finished",outcome="partial"}'
+        values: '0+1x35'
+      - series: 'repopilot_business_events_total{event="checklist.finished",outcome="success"}'
+        values: '0+2x35'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: RepoPilotChecklistPartial
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations: {summary: "清单补写或回退后仍出现部分成功"}
+  - name: successful repair does not count as a partial checklist
+    interval: 1m
+    input_series:
+      - series: 'repopilot_business_events_total{event="checklist.validation_failed",outcome="ok"}'
+        values: '0+1x35'
+      - series: 'repopilot_business_events_total{event="checklist.finished",outcome="success"}'
+        values: '0+1x35'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: RepoPilotChecklistPartial
+        exp_alerts: []

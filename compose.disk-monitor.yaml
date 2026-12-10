@@ -1,0 +1,12 @@
+# Mount an empty probe directory on the same filesystem as DockerRootDir.
+services:
+  app:
+    environment:
+      REPOPILOT_DOCKER_DISK_PROBE: /run/repopilot-disk
+    volumes:
+      - type: bind
+        source: ${REPOPILOT_DISK_PROBE_DIR:?set an empty directory on the Docker data filesystem}
+        target: /run/repopilot-disk
+        read_only: true
+        bind: {create_host_path: false}
+

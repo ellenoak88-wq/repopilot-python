@@ -27,6 +27,7 @@ services:
     init: true
     command: ["celery", "-A", "repopilot.scheduled:app", "worker", "--loglevel=INFO", "--concurrency=1"]
     environment:
+      REPOPILOT_LOG_SERVICE: worker
       CELERY_BROKER_URL: redis://celery-redis:6379/0
       OPENAI_API_KEY: "${OPENAI_API_KEY:-}"
       LLM_BASE_URL: "${LLM_BASE_URL:-https://api.openai.com/v1}"
@@ -58,6 +59,7 @@ services:
       - path: .env
         required: false
     environment:
+      REPOPILOT_LOG_SERVICE: chat-worker
       CELERY_BROKER_URL: redis://celery-redis:6379/0
       OPENAI_API_KEY: "${OPENAI_API_KEY:-}"
       LLM_BASE_URL: "${LLM_BASE_URL:-https://api.openai.com/v1}"
@@ -92,6 +94,7 @@ services:
     restart: unless-stopped
     command: ["celery", "-A", "repopilot.scheduled:app", "beat", "--loglevel=INFO", "--schedule=/app/data/beat-schedule"]
     environment:
+      REPOPILOT_LOG_SERVICE: beat
       CELERY_BROKER_URL: redis://celery-redis:6379/0
     volumes:
       - beat-state:/app/data
@@ -142,6 +145,7 @@ services:
       - path: .env
         required: false
     environment:
+      REPOPILOT_LOG_SERVICE: app
       OPENAI_API_KEY: "${OPENAI_API_KEY:-}"
       LLM_BASE_URL: "${LLM_BASE_URL:-https://api.openai.com/v1}"
       LLM_MODEL: "${LLM_MODEL:-}"

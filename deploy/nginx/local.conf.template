@@ -1,4 +1,6 @@
+log_format rp_local escape=json '{"timestamp":"$time_iso8601","service":"nginx","event":"http.access","status":$status,"request_id":"$sent_http_x_request_id","duration_s":$request_time}';
 server {
+    access_log /dev/stdout rp_local;
     listen 80;
     server_name _;
     client_max_body_size 96k;

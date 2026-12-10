@@ -1,7 +1,25 @@
 # Combine with compose.yaml. The application, PostgreSQL and Redis services stay private.
+x-log-policy: &bounded-logs
+  driver: local
+  options:
+    max-size: "10m"
+    max-file: "5"
+
 services:
-  app:
+  db:
+    logging: *bounded-logs
+  redis:
+    logging: *bounded-logs
+  celery-redis:
+    logging: *bounded-logs
+  beat:
     environment:
+      REPOPILOT_ENVIRONMENT: production
+    logging: *bounded-logs
+  app:
+    logging: *bounded-logs
+    environment:
+      LANGFUSE_CAPTURE_CONTENT: "${PRODUCTION_CAPTURE_CONTENT:-false}"
       PUBLIC_ORIGIN: ${PUBLIC_ORIGIN:?set the canonical HTTPS origin}
       REPOPILOT_JWT_SECRET: ${REPOPILOT_JWT_SECRET:?set a random 64-character hex signing key}
       AUTH_REDIS_URL: redis://auth-redis:6379/0
@@ -15,12 +33,18 @@ services:
         read_only: true
         bind: {create_host_path: false}
   worker:
+    logging: *bounded-logs
     environment:
+      REPOPILOT_ENVIRONMENT: production
       REPOPILOT_PRIVATE_WORKSPACES: "1"
   chat-worker:
+    logging: *bounded-logs
     environment:
+      LANGFUSE_CAPTURE_CONTENT: "${PRODUCTION_CAPTURE_CONTENT:-false}"
+      REPOPILOT_ENVIRONMENT: production
       REPOPILOT_PRIVATE_WORKSPACES: "1"
   nginx:
+    logging: *bounded-logs
     ports: !override
       - "80:80"
       - "443:443"
@@ -35,6 +59,7 @@ services:
         read_only: true
         bind: {create_host_path: false}
   auth-redis:
+    logging: *bounded-logs
     image: redis:7.4-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
     restart: unless-stopped
     command: ["redis-server", "--appendonly", "yes", "--maxmemory-policy", "noeviction"]

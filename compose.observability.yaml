@@ -18,5 +18,7 @@ services:
       - "127.0.0.1:19091:9090"
     volumes:
       - metrics:/prometheus
+      - ./deploy/observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./deploy/observability/repopilot.rules.yml:/etc/prometheus/repopilot.rules.yml:ro
 volumes:
   metrics:

@@ -56,7 +56,7 @@ docker compose up -d app chat-worker
 
 Token 仅统计服务商返回的 usage。检索条数和引用数衡量线上行为，黄金证据召回率仍由离线评测计算。SSE 开始后，HTTP 可以返回 200，随后模型调用仍可能失败；排查此类问题查看 `chat.answer` 和 `llm.round` 的 outcome。
 
-本机 Compose 仅向回环地址发布端口。Jaeger 使用内存存储，重启会清空链路；Prometheus 的命名卷保留 7 天指标。埋点记录固定操作名、状态、耗时和计数，问题正文、模型回复、源码、密钥及异常消息不作为 span 属性。脱离前台的后台任务及 Celery 调度不在这版端到端覆盖范围内。
+本机 Compose 仅向回环地址发布端口。Jaeger 使用内存存储，重启会清空链路；Prometheus 的命名卷保留 7 天指标。埋点记录固定操作名、状态、耗时和计数，问题正文、模型回复、源码、密钥及异常消息不作为 span 属性。问答工作进程可通过操作编号关联原始请求。定时任务的调度日志也可通过对应容器查看。
 
 
 ## 查看一次回答的执行过程
@@ -64,3 +64,35 @@ Token 仅统计服务商返回的 usage。检索条数和引用数衡量线上�
 在回答上方展开「执行过程」，选中某一轮的模型请求、工具调用或校验步骤。模型请求的「输入」展示压缩后发出的消息，默认优先展示新增消息，可切换到完整输入。工具的「结果」显示执行返回值。「回填给模型」在结果经过加行号或追加纠正要求时出现。点击关联步骤可对照下一轮请求，点击回答来源旁的「查看读取过程」可回到原文读取记录。
 
 历史回放读取当前会话在运行时保存的快照。详情每页最多 6,000 字符，每个内容块最多保存 131,072 字符，界面会标明截断位置。相同内容块在同一任务内共享存储，删除会话会级联删除快照。旧版回答沿用原有的步骤和工具预览。展开详情不会发起模型请求。
+
+## 从用户反馈定位生产故障
+
+在用户的反馈窗口勾选「原操作编号」和「操作诊断记录」。维护者在反馈后台打开反馈详情即可看到提交时的诊断快照，也可以按操作编号查找关联反馈。快照最多包含最近 24 个里程碑。用户可以在提交前预览或取消勾选。
+
+| 编号 | 用法 |
+| --- | --- |
+| 原操作编号（operation_id） | 识别一次问答、导入、清单生成或按类型建索引。问答断线重连和工作进程接管沿用原编号。导入派生的任务可按 parent_operation_id 关联。 |
+| HTTP 请求编号（request_id） | 响应头 X-Request-ID 标识一次 HTTP 往返。新请求有新编号。Nginx 在收到上游响应时记录相同编号。 |
+| 追踪编号（trace_id） | 开启采集后，用它在 Jaeger 或 Langfuse 查看已导出的节点。没有采集器时，操作编号和工作区里的诊断记录仍可使用。 |
+| 反馈编号（number） | 用户提交后得到的工单号。查看反馈详情或按业务日志中的 feedback_number 找回原操作。 |
+
+例如用户反馈「清单安装部分显示待确认」。先按工单找到操作编号，在 ECS 的生产目录执行以下只读命令，把引号里的占位符换成实际编号。
+
+```bash
+cd /root/repopilot-prod
+./dc logs --since 24h --no-color app chat-worker nginx | grep -F '粘贴操作编号'
+```
+
+找到 `checklist.validation_failed` 后查看 task、reason_code 和来源行范围，再看同一编号的 `checklist.repair_finished` 和最后一条 `checklist.finished`。首次失败、补写成功、局部回退和整次失败有各自的记录。对于问答，先看 `chat.queued`、`chat.claimed` 和 `chat.finished`。浏览器断开时会产生 `stream.disconnected`，最终状态以工作进程提交的结果为准。
+
+在已登录的原工作区请求 `GET /api/operations?id=<操作编号>`，可取回最近 64 个持久化里程碑。后台按 30 天窗口清理活动工作区的记录。日常业务 JSON 日志只接收白名单字段，模型调用记录工具名、耗时和服务商报告的计数。查看原文使用用户授权的反馈附件或相应工作区的执行详情。生产 Compose 默认关闭 Langfuse 正文采集。确有需要时可显式设置 `PRODUCTION_CAPTURE_CONTENT=true` 并重新创建 app、chat-worker。
+
+## 告警、磁盘与保留期
+
+观测栈启动后，打开 [Prometheus 告警页](http://localhost:19091/alerts)。六条规则分别监测问答失败、清单部分成功、排队延迟、模型限流、索引构建失败和 Docker 所在文件系统容量。按上面的 OTLP 配置启用指标导出；仅启动 Prometheus 不会产生应用数据。若在 Linux ECS 部署采集器，应用容器须能访问采集器的私网地址或同一个 Docker 网络，回环绑定的宿主机端口仅供维护者访问。规则状态可在页面查看，外部通知渠道需在运维侧配置。
+
+生产 Compose 为每个业务栈容器设置 Docker local 日志轮转，每份 10 MB、最多 5 份。使用 `docker compose logs` 或部署包的 `./dc logs` 查询。重建容器会替换该容器的本地日志，需要跨实例或跨发布长期留存时，应在发布前配置集中日志接收端。工作区数据库中的业务里程碑独立于容器日志。
+
+磁盘告警需要额外挂载探测目录。在 ECS 用 `docker info --format '{{.DockerRootDir}}'` 找到数据目录，在同一文件系统上创建一个专用空目录，把绝对路径写入 `REPOPILOT_DISK_PROBE_DIR`。在现有生产 Compose 文件组合末尾加入 `-f compose.disk-monitor.yaml` 并重建 app。探针只读挂载该空目录，报告整个文件系统的使用百分比。可在 Prometheus 查询 `repopilot_docker_disk_percent` 验证。数据库备份、容器日志和指标各有独立保留期。
+
+部署前可在仓库根目录执行 `docker run --rm -v "${PWD}/deploy/observability:/checks:ro" -w /checks --entrypoint promtool prom/prometheus:v3.13.5 test rules alerts.test.yml`。夹具同时验证部分失败触发告警和修复成功不触发该告警。

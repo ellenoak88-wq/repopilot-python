@@ -4,13 +4,23 @@ map "$request_method:$uri" $login_client {
 }
 limit_req_zone $login_client zone=login_clients:1m rate=10r/m;
 
+# Never put raw URIs (which may contain a search query), addresses or credentials in access logs.
+map "$uri:$status" $rp_event {
+    default http.access;
+    "/login:429" auth.rate_limited;
+    "/login:401" auth.login_failed;
+}
+log_format rp_json escape=json '{"timestamp":"$time_iso8601","service":"nginx","event":"$rp_event","status":$status,"request_id":"$sent_http_x_request_id","edge_id":"$request_id","duration_s":$request_time}';
+
 server {
+    access_log /dev/stdout rp_json;
     listen 80;
     server_name _;
     return 308 ${PUBLIC_ORIGIN}$request_uri;
 }
 
 server {
+    access_log /dev/stdout rp_json;
     listen 443 ssl;
     server_name _;
     ssl_certificate /etc/nginx/tls/fullchain.pem;

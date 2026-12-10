@@ -32,6 +32,7 @@ jobs:
       - run: python -m pytest -q
       - if: matrix.python == '3.12'
         run: |
+          docker run --rm -v "$PWD/deploy/observability:/checks:ro" -w /checks --entrypoint promtool prom/prometheus:v3.13.5 test rules alerts.test.yml
           docker build --target evaluation -t repopilot-python:evaluation .
           docker run --rm repopilot-python:evaluation python -m eval.run_loopforge --help
           docker build -t repopilot-python:ci .
@@ -56,7 +57,7 @@ jobs:
           echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           docker push "$image"
           printf 'REPOPILOT_IMAGE=%s\n' "$image" > release.env
-          tar -czf repopilot-deploy.tar.gz compose.yaml compose.production.yaml compose.release.yaml deploy/nginx .env.example release.env
+          tar -czf repopilot-deploy.tar.gz compose.yaml compose.production.yaml compose.release.yaml compose.observability.yaml compose.disk-monitor.yaml deploy/observability deploy/nginx docs/observability.md .env.example release.env
       - uses: actions/upload-artifact@v4
         with:
           name: repopilot-deploy
