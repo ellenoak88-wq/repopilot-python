@@ -7,6 +7,7 @@ from datetime import datetime
 from .trajectory import DDL, Trajectory
 from .execution_view import USAGE_KEYS
 from .model_resilience import ModelCircuits
+from .graph_execution import DDL as GRAPH_DDL
 
 ACTIVE = ("queued", "running", "pausing", "paused")
 ACTIVE_SQL = "('queued','running','pausing','paused')"
@@ -56,6 +57,7 @@ class ChatRuns:
                     updated_at DOUBLE PRECISION NOT NULL, seq BIGINT NOT NULL DEFAULT 0
                 );
                 {DDL}
+                {GRAPH_DDL}
                 CREATE UNIQUE INDEX IF NOT EXISTS chat_runs_active_session
                     ON chat_runs(session_id) WHERE state IN {ACTIVE_SQL};
                 CREATE INDEX IF NOT EXISTS chat_runs_dispatch ON chat_runs(state,dispatch_after);
@@ -355,7 +357,7 @@ class ChatRuns:
             saved = self.store.add_chat(run["repo"], {**payload, "runId": run_id}, run["sessionId"], in_transaction=True)
             self.db.execute("UPDATE chat_runs SET state='done',lease_until=0 WHERE id=?", (run_id,))
             self._append(row, [*events, {"type": "done", "result": saved}])
-            self.db.execute("DELETE FROM chat_run_steps WHERE run_id=?", (run_id,))
+            self._clear_checkpoints(run_id)
             return saved
 
     def fail(self, run_id, epoch, message):
@@ -364,7 +366,12 @@ class ChatRuns:
             self.db.execute("UPDATE chat_runs SET state='failed',lease_until=0 WHERE id=?", (run_id,))
             changes = self.trajectory.interrupt(run_id, "failed", self.clock(), message)
             self._append(row, [*changes, {"type": "error", "error": message}])
-            self.db.execute("DELETE FROM chat_run_steps WHERE run_id=?", (run_id,))
+            self._clear_checkpoints(run_id)
+
+    def _clear_checkpoints(self, run_id):
+        """Release execution-only state after the terminal answer or failure is committed."""
+        for table in ("chat_run_steps", "chat_graph_snapshots", "chat_graph_writes"):
+            self.db.execute(f"DELETE FROM {table} WHERE run_id=?", (run_id,))
 
     def events(self, run_id, after, limit=100):
         return [{"seq": seq, **json.loads(payload)} for seq, payload in self.db.execute(
@@ -377,7 +384,7 @@ class ChatRuns:
             ids = [run_id for run_id, in self.db.execute(
                 f"SELECT id FROM chat_runs WHERE state NOT IN {ACTIVE_SQL} AND seq>0 AND updated_at<?", (cutoff,)).fetchall()]
             if ids:
-                for table in ("chat_run_steps", "chat_run_events"):
+                for table in ("chat_run_steps", "chat_graph_snapshots", "chat_graph_writes", "chat_run_events"):
                     self.db.executemany(f"DELETE FROM {table} WHERE run_id=?", [(run_id,) for run_id in ids])
                 self.db.executemany("UPDATE chat_runs SET seq=0 WHERE id=?", [(run_id,) for run_id in ids])
                 # Keep the original run identity for duplicate start requests.

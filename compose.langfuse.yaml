@@ -1,0 +1,112 @@
+name: repopilot-langfuse
+
+x-lf-env: &lf-env
+  NEXTAUTH_URL: http://localhost:3300
+  DATABASE_URL: postgresql://langfuse:${LF_DB_PASSWORD:?}@lf-postgres:5432/langfuse
+  SALT: ${LF_SALT:?}
+  ENCRYPTION_KEY: ${LF_ENCRYPTION_KEY:?}
+  CLICKHOUSE_MIGRATION_URL: clickhouse://lf-clickhouse:9000
+  CLICKHOUSE_URL: http://lf-clickhouse:8123
+  CLICKHOUSE_USER: langfuse
+  CLICKHOUSE_PASSWORD: ${LF_CH_PASSWORD:?}
+  CLICKHOUSE_CLUSTER_ENABLED: "false"
+  REDIS_HOST: lf-redis
+  REDIS_AUTH: ${LF_REDIS_PASSWORD:?}
+  LANGFUSE_S3_EVENT_UPLOAD_BUCKET: langfuse
+  LANGFUSE_S3_EVENT_UPLOAD_REGION: auto
+  LANGFUSE_S3_EVENT_UPLOAD_ACCESS_KEY_ID: langfuse
+  LANGFUSE_S3_EVENT_UPLOAD_SECRET_ACCESS_KEY: ${LF_OBJECT_PASSWORD:?}
+  LANGFUSE_S3_EVENT_UPLOAD_ENDPOINT: http://lf-objects:9000
+  LANGFUSE_S3_EVENT_UPLOAD_FORCE_PATH_STYLE: "true"
+  TELEMETRY_ENABLED: "false"
+
+x-deps: &deps
+  lf-postgres: {condition: service_healthy}
+  lf-redis: {condition: service_healthy}
+  lf-clickhouse: {condition: service_healthy}
+  lf-objects: {condition: service_healthy}
+
+services:
+  langfuse-web:
+    image: docker.langfuse.com/langfuse/langfuse:4@sha256:13e20ea705bd54449f8c43535618495a1ff6ad41dab0056ebda89485cbd7e32a
+    restart: unless-stopped
+    networks: [default, repopilot]
+    ports: ["127.0.0.1:3300:3000"]
+    depends_on: *deps
+    environment:
+      <<: *lf-env
+      HOSTNAME: 0.0.0.0
+      NEXTAUTH_SECRET: ${LF_AUTH_SECRET:?}
+      AUTH_DISABLE_SIGNUP: "true"
+      LANGFUSE_INIT_ORG_ID: repopilot-local
+      LANGFUSE_INIT_ORG_NAME: RepoPilot
+      LANGFUSE_INIT_PROJECT_ID: repopilot
+      LANGFUSE_INIT_PROJECT_NAME: RepoPilot
+      LANGFUSE_INIT_PROJECT_PUBLIC_KEY: ${LF_PUBLIC_KEY:?}
+      LANGFUSE_INIT_PROJECT_SECRET_KEY: ${LF_SECRET_KEY:?}
+      LANGFUSE_INIT_USER_NAME: RepoPilot
+      LANGFUSE_INIT_USER_EMAIL: admin@repopilot.local
+      LANGFUSE_INIT_USER_PASSWORD: ${LF_LOGIN_PASSWORD:?}
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/public/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+  langfuse-worker:
+    image: docker.langfuse.com/langfuse/langfuse-worker:4@sha256:9ef1e278d51ba2d348fea78965cb8bd7d13c078bff63026a2fe4a2644acd2dc1
+    restart: unless-stopped
+    depends_on: *deps
+    environment: *lf-env
+  lf-postgres:
+    image: public.ecr.aws/docker/library/postgres:17-bookworm@sha256:837bed18782820fe967067cb5328b02b0d9992c1be9a37ee0c9c492cfc03af3b
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: langfuse
+      POSTGRES_USER: langfuse
+      POSTGRES_PASSWORD: ${LF_DB_PASSWORD:?}
+    volumes: [postgres:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "langfuse"]
+      interval: 5s
+      retries: 20
+  lf-redis:
+    image: redis:7.4-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+    restart: unless-stopped
+    command: ["redis-server", "--requirepass", "${LF_REDIS_PASSWORD:?}", "--appendonly", "yes", "--maxmemory-policy", "noeviction"]
+    volumes: [redis:/data]
+    healthcheck:
+      test: ["CMD", "redis-cli", "--no-auth-warning", "-a", "${LF_REDIS_PASSWORD:?}", "ping"]
+      interval: 5s
+      retries: 20
+  lf-clickhouse:
+    image: clickhouse/clickhouse-server:26.3.62.3
+    restart: unless-stopped
+    environment:
+      CLICKHOUSE_USER: langfuse
+      CLICKHOUSE_PASSWORD: ${LF_CH_PASSWORD:?}
+    volumes: [clickhouse:/var/lib/clickhouse]
+    healthcheck:
+      test: ["CMD", "wget", "-qO", "/dev/null", "http://127.0.0.1:8123/ping"]
+      interval: 5s
+      retries: 20
+  lf-objects:
+    image: cgr.dev/chainguard/minio@sha256:f0c756e741c11dc1f85618403c28c39915cd5618ce41437aac80dfdfc4579d6d
+    restart: unless-stopped
+    entrypoint: ["/bin/sh", "-c"]
+    command: ["mkdir -p /data/langfuse && exec minio server /data"]
+    environment:
+      MINIO_ROOT_USER: langfuse
+      MINIO_ROOT_PASSWORD: ${LF_OBJECT_PASSWORD:?}
+    volumes: [objects:/data]
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 5s
+      retries: 20
+
+networks:
+  repopilot: {external: true, name: repopilot-python_default}
+volumes:
+  postgres:
+  redis:
+  clickhouse:
+  objects:

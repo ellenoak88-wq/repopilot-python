@@ -33,13 +33,14 @@ from .hybrid import HybridRetrieval
 from .site_access import allowed_request, public_site
 from .sections import SectionConflict, SectionService
 from .document_index import DocumentIndexes
+from .diagram_frame import diagram_frame
 from .explorer import search_files, validate_search
 from .github import import_github, import_limits, parse_repo
 from .models import MODEL_OPTIONS, discover_models, model_config, select_model, valid_model
 from .store import Store
 
 ROOT = Path(__file__).resolve().parent.parent
-ASSETS = {"/": "index.html", **{f"/{name}": name for name in ("app.js", "execution.js", "trajectory.js", "feedback.js", "style.css", "render.js", "sse.js", "reader.js", "model-order.js", "explorer.js", "checklist.js", "discovery.js", "document-index.js", "sections.js", "session-list.js", "session-sync.js", "sidebar.js", "vendor/marked.js", "vendor/purify.js")}}
+ASSETS = {"/": "index.html", **{f"/{name}": name for name in ("app.js", "execution.js", "trajectory.js", "feedback.js", "style.css", "render.js", "diagrams.js", "sse.js", "reader.js", "model-order.js", "explorer.js", "checklist.js", "discovery.js", "document-index.js", "sections.js", "session-list.js", "session-sync.js", "sidebar.js", "vendor/marked.js", "vendor/purify.js")}}
 SECURITY_HEADERS = {
     "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer", "Cache-Control": "no-store",
     "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
@@ -67,7 +68,11 @@ class SiteAccessMiddleware:
 
         async def secure_send(message):
             if message["type"] == "http.response.start":
-                message["headers"] = list(message.get("headers", [])) + [(k.lower().encode(), v.encode()) for k, v in SECURITY_HEADERS.items()]
+                headers = list(message.get("headers", []))
+                defaults = SECURITY_HEADERS
+                if scope["path"] == "/mermaid-frame.html" and message["status"] == 200:
+                    defaults = {k: v for k, v in defaults.items() if k != "Content-Security-Policy"}
+                message["headers"] = headers + [(k.lower().encode(), v.encode()) for k, v in defaults.items()]
             await send(message)
 
         if not allowed_request(host, origin, scope["method"], scope["path"], ports, self.public_host):
@@ -341,6 +346,8 @@ def _workspace_app(*, importer, agent, port, discovery_transport, embedder, comp
 
     async def handle_get(request: Request, path: str):
         q = request.query_params
+        if path == "/mermaid-frame.html":
+            return diagram_frame()
         if evaluation and path == "/retrieval.js":
             return FileResponse(ROOT / "eval/retrieval.js", media_type="text/javascript")
         if path in ASSETS:
@@ -422,7 +429,12 @@ def _workspace_app(*, importer, agent, port, discovery_transport, embedder, comp
             session = q.get("session", "")
             if not store.get_session(repo["id"], session):
                 raise ApiError(404, "会话不存在。")
-            return runs.session_usage(repo["id"], session, q.get("exclude", ""))
+            rid = repo["id"]
+            result = runs.session_usage(rid, session, q.get("exclude", ""))
+            active = runs.active(rid, session)
+            result["sessionContext"] = answers.session_context(
+                rid, session, q.get("model"), q.get("effort"), json.loads(active["request"]) if active else None)
+            return result
         if path == "/api/chat/run/execution":
             run = get_chat_run(q.get("repo"), q.get("session"), q.get("run"))
             if not q.get("step"):

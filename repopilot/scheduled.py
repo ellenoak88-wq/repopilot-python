@@ -149,7 +149,7 @@ def run_chat(run_id):
             updates = SessionUpdates(os.getenv("SESSION_REDIS_URL", "").strip())
             traces = os.getenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT")
             metrics = os.getenv("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT")
-            signals = telemetry.Signals("repopilot-chat-worker", traces, metrics) if traces or metrics else None
+            signals = telemetry.Signals("repopilot-chat-worker", traces, metrics) if traces or metrics or telemetry.langfuse_enabled() else None
             try:
                 await execute_run(ChatRuns(store, initialize=False), answers, updates, run_id,
                                   signals=signals)

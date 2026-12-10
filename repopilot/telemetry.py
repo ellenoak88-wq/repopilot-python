@@ -1,5 +1,6 @@
 """Opt-in OTLP traces and metrics, scoped to each application lifespan."""
 import asyncio
+import json
 import os
 import time
 import uuid
@@ -14,7 +15,7 @@ from opentelemetry.sdk.metrics import MeterProvider
 from opentelemetry.sdk.metrics.export import PeriodicExportingMetricReader
 from opentelemetry.sdk.metrics.view import ExplicitBucketHistogramAggregation, View
 from opentelemetry.sdk.resources import Resource
-from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace import ReadableSpan, TracerProvider
 from opentelemetry.sdk.trace.export import BatchSpanProcessor
 from opentelemetry.trace import SpanKind, StatusCode
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
@@ -22,11 +23,38 @@ from opentelemetry.exporter.otlp.proto.http.metric_exporter import OTLPMetricExp
 from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
 
 from .release import app_release
+from .execution_view import scrub
 
 current: ContextVar[Optional["Signals"]] = ContextVar("repopilot_telemetry", default=None)
 propagator = TraceContextTextMapPropagator()
+run_scope = ContextVar("repopilot_run_scope", default=None)
 ROUTES = frozenset(("/api/repos", "/api/repo", "/api/import", "/api/repo/sync",
     "/api/chat/runs", "/api/checklist/generate", "/api/feedback", "/admin/api/feedback"))
+
+
+class LangfuseProcessor(BatchSpanProcessor):
+    """Export only the worker's chat spans; attach optional content only to the Langfuse export."""
+    def on_end(self, span):
+        if "repopilot.run.id" not in (span.attributes or {}):
+            return
+        payload = observation_content.get()
+        extra = payload[1] if payload and span.context and payload[0] == span.context.span_id else {}
+        # The HTTP producer is exported to Jaeger only. Give Langfuse a visible root for this run.
+        if extra or span.name == "chat.run":
+            span = ReadableSpan(name=span.name, context=span.context, parent=None if span.name == "chat.run" else span.parent,
+                                resource=span.resource, attributes={**(span.attributes or {}), **extra},
+                                events=span.events, links=span.links, kind=span.kind, status=span.status,
+                                start_time=span.start_time, end_time=span.end_time,
+                                instrumentation_scope=span.instrumentation_scope)
+        super().on_end(span)
+
+
+observation_content = ContextVar("langfuse_observation_content", default=None)
+
+
+def langfuse_enabled():
+    """Enable OTLP export only with an explicitly configured host and project credentials."""
+    return all(os.getenv(k) for k in ("LANGFUSE_BASE_URL", "LANGFUSE_PROJECT_ID", "LANGFUSE_SECRET_KEY"))
 
 
 class Signals:
@@ -36,10 +64,19 @@ class Signals:
         self.traces = None
         self.metrics = None
         self.tracer = trace.NoOpTracerProvider().get_tracer("repopilot")
-        if traces_endpoint:
+        self.langfuse = langfuse_enabled()
+        self.capture = self.langfuse and os.getenv("LANGFUSE_CAPTURE_CONTENT", "false").lower() == "true"
+        if traces_endpoint or self.langfuse:
             self.traces = TracerProvider(resource=resource, shutdown_on_exit=False)
-            self.traces.add_span_processor(BatchSpanProcessor(OTLPSpanExporter(endpoint=traces_endpoint, timeout=3)))
             self.tracer = self.traces.get_tracer("repopilot")
+        if traces_endpoint and self.traces:
+            self.traces.add_span_processor(BatchSpanProcessor(OTLPSpanExporter(endpoint=traces_endpoint, timeout=3)))
+        if self.langfuse and self.traces:
+            exporter = OTLPSpanExporter(endpoint=os.environ["LANGFUSE_BASE_URL"].rstrip("/") + "/api/public/otel/v1/traces",
+                                        headers={"Authorization": "Bearer " + os.environ["LANGFUSE_SECRET_KEY"],
+                                                 "langfuse-project-id": os.environ["LANGFUSE_PROJECT_ID"],
+                                                 "x-langfuse-ingestion-version": "4"}, timeout=3)
+            self.traces.add_span_processor(LangfuseProcessor(exporter))
         meter = NoOpMeterProvider().get_meter("repopilot")
         if metrics_endpoint:
             reader = PeriodicExportingMetricReader(OTLPMetricExporter(endpoint=metrics_endpoint, timeout=3),
@@ -87,6 +124,10 @@ def operation(name, *, kind=SpanKind.INTERNAL, parent=None, result=None):
     outcome = "ok"
     with signals.tracer.start_as_current_span(name, kind=kind, context=parent,
             record_exception=False, set_status_on_exception=False) as span:
+        scope = run_scope.get()
+        if scope:
+            span.set_attribute("repopilot.run.id", scope[0])
+            span.set_attribute("session.id", scope[1])
         try:
             yield span
         except asyncio.CancelledError:
@@ -125,10 +166,54 @@ def record_hits(channel, count):
 def record_tokens(usage):
     signals = current.get()
     if signals:
+        details = {}
         for direction, legacy in (("input", "prompt_tokens"), ("output", "completion_tokens")):
             value = usage.get(direction+"_tokens", usage.get(legacy))
             if type(value) is int and value >= 0:
                 signals.tokens.add(value, {"direction": direction})
+                details[direction] = value
+        if details:
+            trace.get_current_span().set_attribute("langfuse.observation.usage_details", json.dumps(details))
+
+
+def capture(field, value):
+    """Attach bounded, scrubbed observation data to the opt-in Langfuse copy of this span."""
+    signals = current.get()
+    span = trace.get_current_span()
+    if not signals or not signals.capture or not run_scope.get() or not span.is_recording():
+        return
+    sid = span.get_span_context().span_id
+    payload = observation_content.get()
+    fields = dict(payload[1]) if payload and payload[0] == sid else {}
+    text = json.dumps(scrub(value), ensure_ascii=False)
+    encoded = (text if len(text) <= 16000 else
+        json.dumps({"preview": text[:16000], "truncated": True, "characters": len(text)}, ensure_ascii=False))
+    fields["langfuse.observation." + field] = encoded
+    if getattr(span, "name", None) == "chat.run":
+        fields["langfuse.trace." + field] = encoded
+    observation_content.set((sid, fields))
+
+
+@contextmanager
+def observation(name, kind, inputs, model=None):
+    """Trace a real tool or generation inside the current run, scoped to this attempt."""
+    token = observation_content.set(None)
+    try:
+        with operation(name) as span:
+            span.set_attribute("langfuse.observation.type", kind)
+            if model:
+                span.set_attribute("langfuse.observation.model.name", model)
+            capture("input", inputs)
+            yield span
+    finally:
+        observation_content.reset(token)
+
+
+def record_replay(name):
+    """Identify a reused graph task without reporting another generation or charging tokens."""
+    with operation("checkpoint.replay") as span:
+        span.set_attribute("repopilot.checkpoint.step", name)
+        span.set_attribute("langfuse.observation.type", "event")
 
 
 def record_citations(count):
@@ -138,12 +223,17 @@ def record_citations(count):
 
 
 @contextmanager
-def chat_run(signals, carrier):
+def chat_run(signals, carrier, *, run_id="", session_id=None):
+    """Group worker observations under the submitting trace and the application's chat session."""
     token = current.set(signals) if signals is not None else None
+    scope = run_scope.set((run_id, session_id or run_id))
     try:
-        with operation("chat.run", kind=SpanKind.CONSUMER, parent=propagator.extract(carrier)):
+        with operation("chat.run", kind=SpanKind.CONSUMER, parent=propagator.extract(carrier)) as span:
+            span.set_attribute("langfuse.observation.type", "agent")
+            span.set_attribute("langfuse.trace.name", "chat.run")
             yield
     finally:
+        run_scope.reset(scope)
         if token is not None:
             current.reset(token)
 
@@ -193,7 +283,7 @@ def install(app, service):
     async def lifespan(owner):
         traces = os.getenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT")
         metrics = os.getenv("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT")
-        signals = Signals(service, traces, metrics) if traces or metrics else None
+        signals = Signals(service, traces, metrics) if traces or metrics or langfuse_enabled() else None
         owner.state.signals = signals
         try:
             async with previous(owner) as state:

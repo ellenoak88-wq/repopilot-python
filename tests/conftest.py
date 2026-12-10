@@ -13,6 +13,7 @@ DEMO = json.loads(Path(__file__).with_name("demo.json").read_text(encoding="utf8
 @pytest.fixture(autouse=True)
 def isolate_model_credentials(monkeypatch):
     # Unit tests supply their own mock provider when exercising authenticated calls.
+    monkeypatch.setenv("LANGFUSE_BASE_URL", "")
     for name in ("OPENAI_API_KEY", "DEEPSEEK_API_KEY"):
         monkeypatch.delenv(name, raising=False)
 
@@ -78,3 +79,13 @@ def investigation_transport(handler):
             return httpx.Response(422)
         return handler(request)
     return httpx.MockTransport(dispatch)
+
+def checklist_proof(ref, line=None):
+    """Select one absolute excerpt line using the model's checklist wire format."""
+    line = ref["start"] if line is None else line
+    return {"source": ref["id"], "startLine": line, "endLine": line}
+
+
+def checklist_intro(packet):
+    """Build the introduction citations when the modeled request includes its sources."""
+    return [checklist_proof(ref) for ref in packet.get("introductionSources", [])[:1]]

@@ -23,6 +23,30 @@ class ChatHistory:
                       f"coalesce({store.array_length('memoriesUsed')},0)=0 AND "
                       f"coalesce({store.array_length('contextMemoryRefs')},0)=0")
 
+    @classmethod
+    def current(cls, store, repo, session):
+        """Freeze the completed dialogue at the latest turn in this session."""
+        until = store.db.execute("SELECT coalesce(max(id),0) FROM chats WHERE repo=? AND session_id=?",
+                                 (repo, session)).fetchone()[0]
+        return cls(store, repo, session, until)
+
+    @property
+    def previous(self):
+        """Latest committed summary applicable to this frozen history."""
+        prior = self.store.db.execute(
+            "SELECT last_turn,summary FROM session_compactions WHERE repo=? AND session_id=? AND last_turn<=? "
+            "ORDER BY last_turn DESC LIMIT 1", self.params).fetchone()
+        return dict(end=prior[0], summary=prior[1]) if prior else {"end": 0, "summary": ""}
+
+    def context_usage(self, limits, question=""):
+        """Estimate retained dialogue tokens, counting the summary, unarchived Q&A and pending question once."""
+        previous = self.previous
+        used = tokens(previous["summary"]) + tokens(question)
+        for _, q, a, _, _ in self.rows(previous["end"]):
+            used += tokens(q or "") + tokens(a or "")
+        threshold = limits["input"] * limits["trigger"] // 100 if limits else None
+        return dict(used=used, threshold=threshold, estimated=True)
+
     def rows(self, after=0, *, descending=False):
         """Stream complete Q&A text in order; never load tool traces or source bodies here."""
         f = self.store.field
@@ -43,7 +67,7 @@ class ChatHistory:
     def recent(self, budget, latest_max=None):
         """Keep contiguous recent turns; an oversized latest answer remains addressable by cursor."""
         recent = []
-        for tid, q, a, sha, version in self.rows(descending=True):
+        for tid, q, a, sha, version in self.rows(self.previous["end"], descending=True):
             item = dict(id=tid, question=q or "", answer=a or "", repoSha=sha, indexVersion=version)
             cost = tokens(packed(item))
             if not recent and latest_max and cost > budget:
@@ -58,27 +82,26 @@ class ChatHistory:
             budget -= cost
         return recent[::-1]
 
-    def archive(self, recent, limits):
+    def archive(self, recent, limits, question=""):
         """Freeze one unarchived prefix only after accumulated dialogue reaches the pressure threshold."""
-        repo, session, until = self.params
-        prior = self.store.db.execute(
-            "SELECT last_turn,summary FROM session_compactions WHERE repo=? AND session_id=? AND last_turn<=? "
-            "ORDER BY last_turn DESC LIMIT 1", (repo, session, until)).fetchone()
-        previous = dict(end=prior[0], summary=prior[1]) if prior else {"end": 0, "summary": ""}
-        threshold = limits["input"] * limits["trigger"] // 100
+        previous = self.previous
+        usage = self.context_usage(limits, question)
+        threshold = usage["threshold"]
+        if usage["used"] < threshold:
+            return previous, None
         size = tokens(packed(recent))
         parts = []
         end = previous["end"]
         for tid, q, a, _, _ in self.rows(previous["end"]):
-            if recent and tid >= recent[0]["id"]:
+            if recent and tid >= recent[0]["id"] and "answerCursor" not in recent[0]:
                 break
             part = packed({"turn": tid, "question": q, "answer": a})
             parts.append(page(part, 0, max(512, threshold - size))[0])
             end = tid
             size += tokens(part)
             if size >= threshold:
-                return previous, {"start": previous["end"], "end": end, "material": "\n".join(parts)}
-        return previous, None
+                break
+        return previous, ({"start": previous["end"], "end": end, "material": "\n".join(parts)} if parts else None)
 
     def search(self, args):
         """Rank eligible user and assistant messages independently with BM25 and return short previews."""

@@ -247,8 +247,9 @@ async def ask_agent(*, repo, files, question, history=None, config=None, on_even
 
                 async def recover_source():
                     try:
-                        with telemetry.operation("agent.read_file"):
+                        with telemetry.observation("agent.read_file", "tool", args):
                             value = await inquiry.run("read_file", args)
+                            telemetry.capture("output", value)
                     except ValueError as exc:
                         return {"error": str(exc)}
                     remember("读取原文", [value])
@@ -363,7 +364,7 @@ async def ask_agent(*, repo, files, question, history=None, config=None, on_even
 
             async def request_round():
                 started = perf_counter()
-                with telemetry.operation("llm.round") as span:
+                with telemetry.observation("llm.round", "generation", body, config["model"]) as span:
                     streaming = False
                     try:
                         async with asyncio.timeout(120):
@@ -391,6 +392,7 @@ async def ask_agent(*, repo, files, question, history=None, config=None, on_even
                     span.set_attribute("repopilot.round", round_index + 1)
                     usage = result.get("usage") or {}
                     telemetry.record_tokens(usage)
+                    telemetry.capture("output", result.get("output", result.get("choices")))
                     if result.get("status") == "incomplete":
                         raise ValueError("模型推理或输出达到预算上限，请降低思考强度或缩小问题范围。")
                     if result.get("error") or result.get("status") == "failed":
@@ -543,7 +545,7 @@ async def ask_agent(*, repo, files, question, history=None, config=None, on_even
                             fact = args.get("fact")
                             if type(fact) is int and (fact in inquiry.checked or fact in inquiry.closed_gaps):
                                 raise ValueError(f"第 {fact} 项已处理，请仅补查仍需修正的事实编号")
-                        with telemetry.operation("agent." + name):
+                        with telemetry.observation("agent." + name, "tool", args):
                             if name in ("search_history", "read_history") and history_view:
                                 output = history_view.read(args) if name == "read_history" else history_view.search(args)
                                 if name == "read_history" and "answer_quote" in args:
@@ -554,6 +556,7 @@ async def ask_agent(*, repo, files, question, history=None, config=None, on_even
                                     output["quotedHistory"] = excerpt
                             else:
                                 output = await inquiry.run(name,args)
+                            telemetry.capture("output", output)
                         if name == "plan_search" and isinstance(output, list):
                             for group in output:
                                 if isinstance(group, dict) and isinstance(hits := group.get("hits"), dict):

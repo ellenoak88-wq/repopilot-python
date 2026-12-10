@@ -13,9 +13,15 @@ from repopilot.store import Store
 from test_postgres import pg  # Conditional PostgreSQL integration fixture.
 
 
-async def test_postgres_takeover_reuses_model_and_tools(pg, monkeypatch):
+@pytest.mark.parametrize("backend", ["sqlite", "postgres"])
+async def test_takeover_reuses_model_and_tools(backend, request, tmp_path, monkeypatch):
+    """Resume the graph on another worker after it loses a model request in flight."""
+    filename = tmp_path / "takeover.db"
+    if backend == "postgres":
+        request.getfixturevalue("pg")
+        filename = None
     monkeypatch.setenv("OPENAI_API_KEY", "fixture")
-    first, second = Store(), Store()
+    first, second = Store(filename), Store(filename)
     first.save_repository(DEMO["meta"], DEMO["files"])
     repo = DEMO["meta"]["id"]
     sid = first.default_session(repo)["id"]
@@ -66,8 +72,9 @@ async def test_postgres_takeover_reuses_model_and_tools(pg, monkeypatch):
                 assert (await client.post("/api/chat/runs", json=payload)).status_code == 202
                 await asyncio.wait_for(reviewing.wait(), 6)
         old = runs.row(uid)
-        assert [name for name, _ in runs.steps(uid)] == ["context:0", "model:0", "tool:0:plan_search",
-                                                       "context:1", "model:1", "tool:1:read_file", "context:2"]
+        assert runs.steps(uid) == []
+        assert second.db.execute("SELECT count(*) FROM chat_graph_writes WHERE run_id=? AND channel='__return__'",
+                                 (uid,)).fetchone()[0] == 7
         # Accelerate lease expiry without waiting for the real timeout.
         second.db.execute("UPDATE chat_runs SET lease_until=0,dispatch_after=0 WHERE id=?", (uid,))
         async with b.router.lifespan_context(b), httpx.AsyncClient(
@@ -86,6 +93,36 @@ async def test_postgres_takeover_reuses_model_and_tools(pg, monkeypatch):
         first.close()
         second.close()
 
+
+
+async def test_completed_graph_resumes_before_chat_commit(tmp_path):
+    """A worker lost after the last graph checkpoint must not regenerate the final answer."""
+    from repopilot.chat_execution import Progress
+    from repopilot.graph_execution import run_graph
+
+    store = Store(tmp_path / "finished.db")
+    try:
+        repo = store.save_repository(DEMO["meta"], DEMO["files"])
+        sid = store.default_session(repo["id"])["id"]
+        uid = str(uuid.uuid4())
+        runs = ChatRuns(store)
+        runs.start(uid, repo["id"], sid, {"mode": "investigate", "question": "启动", "repoSha": repo["sha"],
+                   "indexVersion": repo["indexVersion"], "model": "fixture", "effort": "default"})
+        claim = runs.claim(uid)
+        assert claim is not None
+        progress = Progress(runs, uid, claim[0], None, graph=True)
+        calls = []
+
+        async def answer():
+            calls.append(True)
+            return {"answer": "readme"}
+
+        result = await run_graph(progress, answer)
+        assert result["answer"] == {"answer": "readme"}
+        assert await run_graph(Progress(runs, uid, claim[0], None, graph=True), answer) == result
+        assert calls == [True]
+    finally:
+        store.close()
 
 
 async def test_expired_owner_cannot_write_to_the_reclaimed_run(pg):

@@ -74,3 +74,38 @@ async def test_disabled_telemetry(monkeypatch):
     ) as client:
         response = await client.post("/api/chat/runs")
         assert response.text == "off" and "x-trace-id" not in response.headers
+
+
+def test_langfuse_only_receives_run_content(monkeypatch):
+    """Keep generation content out of Jaeger and correlate the sanitized Langfuse copy."""
+    jaeger, langfuse = InMemorySpanExporter(), InMemorySpanExporter()
+    monkeypatch.setenv("LANGFUSE_BASE_URL", "http://langfuse-web:3000")
+    monkeypatch.setenv("LANGFUSE_PROJECT_ID", "fixture")
+    monkeypatch.setenv("LANGFUSE_SECRET_KEY", "fixture-secret")
+    monkeypatch.setenv("LANGFUSE_CAPTURE_CONTENT", "true")
+    monkeypatch.setattr(telemetry, "OTLPSpanExporter", lambda endpoint, **_: jaeger if endpoint == "jaeger" else langfuse)
+    signals = telemetry.Signals("test", "jaeger", None)
+    try:
+        with signals.tracer.start_as_current_span("outside.chat"):
+            pass
+        carrier = {"traceparent": f"00-{'1' * 32}-{'2' * 16}-01"}
+        with telemetry.chat_run(signals, carrier, run_id="run-1", session_id="session-1"):
+            with telemetry.observation("llm.round", "generation", {"question": "sample", "api_key": "secret-value"}, "fixture"):
+                telemetry.record_tokens({"input_tokens": 10, "output_tokens": 2})
+                telemetry.capture("output", {"content": "visible", "reasoning_content": "private-value"})
+            telemetry.record_replay("model:0")
+    finally:
+        signals.close()
+    local = {s.name: s for s in langfuse.get_finished_spans()}
+    assert set(local) == {"llm.round", "chat.run", "checkpoint.replay"}
+    assert local["chat.run"].parent is None
+    assert next(s for s in jaeger.get_finished_spans() if s.name == "chat.run").parent is not None
+    observed = local["llm.round"]
+    assert observed.parent == local["chat.run"].context
+    attributes = observed.attributes or {}
+    assert attributes["session.id"] == "session-1" and attributes["repopilot.run.id"] == "run-1"
+    assert "sample" in str(attributes["langfuse.observation.input"])
+    assert "visible" in str(attributes["langfuse.observation.output"])
+    assert not any(s in str(attributes) for s in ("secret-value", "private-value"))
+    assert all("langfuse.observation.input" not in (s.attributes or {}) for s in jaeger.get_finished_spans())
+    assert "langfuse.observation.usage_details" not in (local["checkpoint.replay"].attributes or {})

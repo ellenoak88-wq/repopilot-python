@@ -74,7 +74,7 @@ services:
       HTTP_PROXY: "${DOCKER_HTTP_PROXY:-}"
       HTTPS_PROXY: "${DOCKER_HTTPS_PROXY:-}"
       ALL_PROXY: ""
-      NO_PROXY: "localhost,127.0.0.1,::1,host.docker.internal,redis,celery-redis,db"
+      NO_PROXY: "localhost,127.0.0.1,::1,host.docker.internal,redis,celery-redis,db,langfuse-web"
     volumes:
       - "${REPOPILOT_DATA_DIR:-./data}:/app/data"
     extra_hosts:
@@ -168,7 +168,7 @@ services:
       HTTP_PROXY: "${DOCKER_HTTP_PROXY:-}"
       HTTPS_PROXY: "${DOCKER_HTTPS_PROXY:-}"
       ALL_PROXY: ""
-      NO_PROXY: "localhost,127.0.0.1,::1,host.docker.internal"
+      NO_PROXY: "localhost,127.0.0.1,::1,host.docker.internal,langfuse-web"
     volumes:
       - "${REPOPILOT_DATA_DIR:-./data}:/app/data"
     extra_hosts:

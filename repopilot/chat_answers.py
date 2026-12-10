@@ -22,17 +22,27 @@ class ChatAnswers:
         self.agent, self.compaction_transport = agent, compaction_transport
         self.circuits = ModelCircuits(store)
 
+    def session_context(self, repo, session, model, effort, active_request=None):
+        """Size retained session text against the live run's frozen threshold or the next selected model's policy."""
+        if active_request and "historyUntil" in active_request:
+            view = ChatHistory(self.store, repo, session, active_request["historyUntil"])
+            return view.context_usage(active_request.get("budget"), active_request["question"])
+        view = ChatHistory.current(self.store, repo, session)
+        if active_request:  # Historical runs without v2 budgeting.
+            return view.context_usage(None, active_request["question"])
+        limits = policy(select_model(model, effort)) if os.getenv("REPOPILOT_CONTEXT_POLICY", "v2") == "v2" else None
+        return view.context_usage(limits)
+
     def freeze(self, repo, session_id, question, config):
         """Capture conversation hints and version identifiers without persisting provider credentials."""
         original = question
         version = os.getenv("REPOPILOT_CONTEXT_POLICY", "v2")
         if version == "v2":
-            until = self.store.db.execute("SELECT coalesce(max(id),0) FROM chats WHERE repo=? AND session_id=?",
-                                          (repo["id"], session_id)).fetchone()[0]
-            history_view = ChatHistory(self.store, repo["id"], session_id, until)
+            history_view = ChatHistory.current(self.store, repo["id"], session_id)
+            until = history_view.params[2]
             limits = policy(config)
             recent = history_view.recent(min(8192, limits["input"] // 3), min(16384, limits["input"] // 2))
-            prior, archive = history_view.archive(recent, limits)
+            prior, archive = history_view.archive(recent, limits, original)
             latest = recent[-1]["id"] if recent else None
             record = history_view.read({"turn_id": latest, "section": "investigation"}) if latest else None
             context = dict(contextPolicy="v2", historyUntil=until, budget=limits, recent=recent,
@@ -51,6 +61,7 @@ class ChatAnswers:
             raise ValueError("REPOPILOT_CONTEXT_POLICY 应为 v1 或 v2")
         return {
             "repo": repo["id"], "sessionId": session_id, "question": original, "effectiveQuestion": question,
+            "executor": "langgraph-v1",
             "repoSha": repo["sha"], "indexVersion": repo["indexVersion"], "mode": "investigate", "composeFinal": True,
             "model": config["model"], "effort": config.get("effort", "default"),
             "provider": hashlib.sha256(config["base"].encode()).hexdigest(), "trace": telemetry.outgoing_headers(),

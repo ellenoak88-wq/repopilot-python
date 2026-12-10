@@ -4,6 +4,7 @@ import logging
 
 from . import telemetry
 from .chat_runs import RunUnavailable
+from .graph_execution import graph_step, run_graph
 
 
 PREVIEW_LENGTH = 160
@@ -12,9 +13,11 @@ PREVIEW_INCREMENT = 40
 
 class Progress:
     """Replay committed steps and publish a bounded answer prefix while the model is working."""
-    def __init__(self, runs, run_id, epoch, updates):
+    def __init__(self, runs, run_id, epoch, updates, *, graph=False):
         self.runs, self.run_id, self.epoch, self.updates = runs, run_id, epoch, updates
-        self.saved = runs.steps(run_id)
+        self.graph = graph
+        self.saved = [] if graph else runs.steps(run_id)
+        self.replay_limit = len(self.saved)
         self.retry_history = runs.retry_events(run_id)
         self.position = 0
         self.events = []
@@ -24,12 +27,12 @@ class Progress:
 
     def observe(self, event, parts=()):
         """Publish observable step changes immediately; completed checkpoints are never executed twice."""
-        if self.position >= len(self.saved):
+        if self.position >= self.replay_limit:
             self.runs.observe(self.run_id, self.epoch, event, parts)
             self.preview_changed.set()
 
     def emit(self, event):
-        if self.position < len(self.saved):
+        if self.position < self.replay_limit:
             return
         if event["type"] in {"retry-wait", "retry-start", "retry-end", "usage"}:
             self.runs.retry_event(self.run_id, self.epoch, event)
@@ -52,7 +55,7 @@ class Progress:
 
     def show_preview(self, text):
         """Publish an absolute preview so redelivery or a revised finding cannot duplicate text."""
-        if self.position >= len(self.saved) and text:
+        if self.position >= self.replay_limit and text:
             self.runs.preview(self.run_id, self.epoch, text[:PREVIEW_LENGTH])
             self.preview_changed.set()
 
@@ -61,6 +64,8 @@ class Progress:
 
     async def step(self, name, operation):
         """Return (result, replayed), storing a fresh result and its events within the same checkpoint."""
+        if self.graph:
+            return await graph_step(self, name, operation)
         await self.boundary()
         position = self.position
         if position < len(self.saved):
@@ -84,13 +89,21 @@ async def execute_run(runs, answers, updates, run_id, *, signals=None):
         if not claim:
             return
         epoch, request = claim
-        with telemetry.chat_run(signals, request.get("trace", {})):
-            progress = Progress(runs, run_id, epoch, updates)
+        with telemetry.chat_run(signals, request.get("trace", {}), run_id=run_id, session_id=request.get("sessionId")):
+            telemetry.capture("input", request["question"])
+            progress = Progress(runs, run_id, epoch, updates, graph=request.get("executor") == "langgraph-v1")
 
             progress.original_question = request["question"]
 
+            async def investigate():
+                return await answers.answer(request, on_event=progress.emit, progress=progress)
+
             async def answer():
-                result = await answers.answer(request, on_event=progress.emit, progress=progress)
+                if progress.graph:
+                    saved = await run_graph(progress, investigate)
+                    result, progress.events = saved["answer"], saved["events"]
+                else:
+                    result = await investigate()
                 await progress.boundary()
                 return runs.complete(run_id, epoch, answers.payload(request, result), progress.events)
 
@@ -128,6 +141,7 @@ async def execute_run(runs, answers, updates, run_id, *, signals=None):
                     pending.cancel()
                 await asyncio.gather(watcher, task, return_exceptions=True)
             if saved:
+                telemetry.capture("output", saved["answer"])
                 await updates.publish(saved["sessionId"])
     finally:
         await updates.publish("run:" + run_id)

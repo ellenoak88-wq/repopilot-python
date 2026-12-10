@@ -24,6 +24,23 @@
 3. 运行 `docker compose up -d --build app` ，并在 expense-review-agent 目录运行 `docker compose --profile feedback up -d --build api feedback-worker`。本机直接运行 Python 时将上述两个采集地址的主机改为 `127.0.0.1`。
 4. 完成一次问答或提交反馈。Jaeger 批量接收已结束的节点，Prometheus 通常在约 10 秒后收到首批指标。清空对应 endpoint 再重建服务可单独关闭某项导出。
 
+## 本机查看 Langfuse 问答追踪
+
+在仓库根目录执行以下命令。第一次启动 RepoPilot 时，先在项目的 `.env` 中设置 `POSTGRES_PASSWORD`。初始化脚本将本机 Langfuse 的连接信息写入该文件，重复运行会沿用已有凭据。
+
+```powershell
+docker compose up -d --build app chat-worker
+python deploy/init_local_langfuse.py
+docker compose --env-file .env.langfuse -f compose.langfuse.yaml up -d --wait
+docker compose up -d app chat-worker
+```
+
+打开 [本机 Langfuse](http://localhost:3300)，使用 `admin@repopilot.local` 和仓库根目录 `.env.langfuse` 中的 `LF_LOGIN_PASSWORD` 登录。进入 RepoPilot 项目的 **Tracing**，在网页发起一次新问答，再按问答的 Trace ID 查找。展开 `chat.run → chat.answer`，查看 `llm.round` 的输入、输出和用量，或打开 `agent.read_file` 查看模型读了哪个文件、哪些行。最近结束的问答可能需要等待一次批量写入。
+
+新问答以 run ID 作为 LangGraph 的执行标识。工作进程接管时复用已写入数据库的步骤结果，追踪中以 `checkpoint.replay` 标识；中断时尚未保存的调用可以再次执行。Redis 负责投递与通知，PostgreSQL 保存执行检查点。提交最终回答后清理临时检查点，历史回答的执行详情仍可查看。升级前已经创建的任务使用其原有执行器完成。
+
+两个导出器复用同一套 OpenTelemetry 埋点。本机初始化默认开启 Langfuse 内容记录，会保存经过字段脱敏的用户问题、模型公开输出和工具结果，单字段超过 16,000 字符时标记截断。若只想记录耗时和用量，把 `LANGFUSE_CAPTURE_CONTENT` 改为 `false` 并重建 app、chat-worker 容器。Jaeger 导出器不附加这些内容。Langfuse 数据保存在独立 Docker 命名卷中，浏览器入口仅绑定本机回环地址。
+
 ## 指标查询
 
 打开 [Prometheus 查询页](http://localhost:19091/query)，输入 PromQL 并选择 Graph。下表的频率和分位数需要时间窗口内有请求及足够的采样点。单次验收可直接查 `repopilot_operations_total`。
