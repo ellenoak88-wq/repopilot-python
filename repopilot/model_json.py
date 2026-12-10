@@ -37,8 +37,17 @@ def text_packet(messages, config, max_tokens, *, use_effort=False):
     return endpoint, packet
 
 
-async def request_text(endpoint, packet, config, transport=None, *, timeout=90, on_usage=None, retry=None, on_exchange=None):
+async def request_text(endpoint, packet, config, transport=None, *, timeout=90, on_usage=None, retry=None, on_exchange=None,
+                       observation_name="llm.text"):
     """Return complete public text, preserving Markdown and reporting usage before content validation."""
+    with telemetry.observation(observation_name, "generation", packet, config["model"]):
+        text = await _read_text(endpoint, packet, config, transport, timeout, on_usage, retry, on_exchange)
+        telemetry.capture("output", text)
+        return text
+
+
+async def _read_text(endpoint, packet, config, transport, timeout, on_usage, retry, on_exchange):
+    """Read one provider response and account for usage even when validation rejects the text."""
     responses = endpoint == "responses"
     if on_exchange:
         on_exchange("running", packet)

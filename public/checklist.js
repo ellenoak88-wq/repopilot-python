@@ -8,23 +8,26 @@ export function checklistMarkdown(data) {
   const lines = [`# ${escapeMarkdown(plan.repo)} · 项目上手清单`, '', `Commit: ${escapeMarkdown(plan.sha)}`, '',
     `手动完成：${plan.tasks.filter(t => t.completed).length}/${plan.tasks.length}。${data.stale ? '此清单对应旧索引，请重新核对依据。' : ''}`, '',
     '任务由已索引文件中的证据生成；勾选表示手动记录，不代表系统执行或验证了命令。', ''];
+  function appendSources(refs) {
+    for (const ref of refs) {
+      lines.push(`${ref.role || '依据'}：${escapeMarkdown(ref.path)} · L${ref.start}–${ref.end}`, '');
+      const fence = '`'.repeat(Math.max(3, ...[...ref.text.matchAll(/`+/g)].map(m => m[0].length + 1)));
+      lines.push(fence + 'text', ref.text, fence, '');
+      if (ref.truncated) lines.push('（以上为截取的证据片段，完整内容请打开源码。）', '');
+    }
+  }
   if (plan.introduction) lines.push(plan.introduction, '');
+  appendSources(plan.introductionSources ?? []);
   for (const stage of data.stages) {
     lines.push(`## ${stage.title}`, '');
     for (const task of plan.tasks.filter(t => t.stage === stage.id)) {
       lines.push(`- [${task.completed ? 'x' : ' '}] ${escapeMarkdown(task.title)}`, '', task.description, '');
-      for (const ref of task.sources ?? [task.source]) {
-        lines.push(`${ref.role || '依据'}：${escapeMarkdown(ref.path)} · L${ref.start}–${ref.end}`, '');
-        const fence = '`'.repeat(Math.max(3, ...[...ref.text.matchAll(/`+/g)].map(m => m[0].length + 1)));
-        lines.push(fence + 'text', ref.text, fence, '');
-        if (ref.truncated) lines.push('（以上为截取的证据片段，完整内容请打开源码。）', '');
-      }
+      appendSources(task.sources ?? [task.source]);
       if (task.note) lines.push('备注：', ...task.note.split('\n').map(line => '> ' + escapeMarkdown(line)), '');
     }
-  }
-  if (plan.gaps.length) {
-    lines.push('## 待确认', '');
-    for (const gap of plan.gaps) lines.push('- ' + gap.title + '：' + gap.message);
+    for (const gap of plan.gaps.filter(g => g.stage === stage.id)) {
+      lines.push('- ' + gap.title + '：' + gap.message, '');
+    }
   }
   return lines.join('\n');
 }
@@ -110,6 +113,22 @@ export function createChecklist(openFile, revealTool, selectedModel) {
     return button;
   }
 
+  function sourceLinks(refs) {
+    const sources = document.createDocumentFragment();
+    for (const ref of refs) {
+      const source = make('button', 'checklist-source', `${ref.role ? ref.role + " · " : ""}${ref.path}:L${ref.start}–${ref.end}`); source.type = 'button';
+      source.disabled = data.stale; source.onclick = () => openFile(repo.id, ref.path, ref.start, ref.end, repo.indexVersion, {excerpt:true});
+      const evidence = make('details', 'checklist-evidence'); const excerpt = make('div', 'checklist-excerpt');
+      evidence.append(make('summary', '', '查看依据原文'), excerpt);
+      evidence.addEventListener('toggle', () => {
+        if (evidence.open && !excerpt.hasChildNodes()) renderExcerpt(excerpt, ref.path, ref.text);
+      });
+      if (ref.truncated) evidence.append(make('small', '', '此处为截取片段，可打开源码查看完整内容。'));
+      sources.append(source, evidence);
+    }
+    return sources;
+  }
+
   function render() {
     actions();
     const plan = data?.plan, next = nextTask();
@@ -121,11 +140,12 @@ export function createChecklist(openFile, revealTool, selectedModel) {
 
     const warning = $('checklist-warning');
     warning.replaceChildren();
-    if (data?.stale || data?.generationError || failedAction) {
+    const legacy = plan && (!plan.checklistVersion || (plan.method === "model" && plan.checklistVersion < 3));
+    if (data?.stale || data?.generationError || failedAction || legacy) {
       const reason = data?.stale ? '仓库索引已变化，更新清单后可继续记录进度和跳转源码。'
-        : (failedAction ? message : data?.generationError);
+        : (failedAction ? message : data?.generationError) || '此清单沿用旧版生成内容。重新生成可按引用行号核对原文。';
       const refresh = failedAction === 'load';
-      warning.append(make('span', '', reason), actionButton(refresh ? '重新加载' : data?.stale ? '重新生成' : '重试生成',
+      warning.append(make('span', '', reason), actionButton(refresh ? '重新加载' : data?.stale || legacy ? '重新生成' : '重试生成',
         () => refresh ? load() : $('checklist-generate').click()));
       if (!plan && (data?.generationError || failedAction === 'generate'))
         warning.append(actionButton('用源码生成', () => mutate('/api/checklist/generate', {generation:'local'})));
@@ -145,7 +165,7 @@ export function createChecklist(openFile, revealTool, selectedModel) {
       : '当前索引还没有可定位到原文的上手任务。'].filter(Boolean).join(' ');
     const introduction = make('div', 'checklist-introduction');
     renderAnswer(introduction, plan.introduction || localIntro);
-    content.append(introduction);
+    content.append(introduction, sourceLinks(plan.introductionSources ?? []));
     const currentStage = selectedStage === undefined ? (next || first)?.stage : selectedStage;
     for (const stage of data.stages) {
       const tasks = plan.tasks.filter(t => t.stage === stage.id);
@@ -156,7 +176,11 @@ export function createChecklist(openFile, revealTool, selectedModel) {
       heading.append(control);
       section.append(heading);
       content.append(section);
-      if (!tasks.length) continue;
+      const gaps = plan.gaps.filter(g => g.stage === stage.id);
+      if (!tasks.length) {
+        for (const gap of gaps) section.append(make('p', 'checklist-description', gap.title + '：' + gap.message));
+        continue;
+      }
       control.type = 'button'; control.id = 'stage-toggle-' + stage.id;
       control.setAttribute('aria-expanded', String(stage.id === currentStage));
       const rows = make('div'); rows.id = 'stage-tasks-' + stage.id;
@@ -177,18 +201,7 @@ export function createChecklist(openFile, revealTool, selectedModel) {
         check.disabled = working || data.stale;
         check.onchange = () => mutate('/api/checklist/update', { taskId: task.id, completed: check.checked }, check.id);
         label.append(check, make('span', '', task.title));
-        const sources = document.createDocumentFragment();
-        for (const ref of task.sources ?? [task.source]) {
-          const source = make('button', 'checklist-source', `${ref.role ? ref.role + " · " : ""}${ref.path}:L${ref.start}–${ref.end}`); source.type = 'button';
-          source.disabled = data.stale; source.onclick = () => openFile(repo.id, ref.path, ref.start, ref.end, repo.indexVersion, {excerpt:true});
-          const evidence = make('details', 'checklist-evidence'); const excerpt = make('div', 'checklist-excerpt');
-          evidence.append(make('summary', '', '查看依据原文'), excerpt);
-          evidence.addEventListener('toggle', () => {
-            if (evidence.open && !excerpt.hasChildNodes()) renderExcerpt(excerpt, ref.path, ref.text);
-          });
-          if (ref.truncated) evidence.append(make('small', '', '此处为截取片段，可打开源码查看完整内容。'));
-          sources.append(source, evidence);
-        }
+        const sources = sourceLinks(task.sources ?? [task.source]);
         const notes = make('details', 'checklist-notes'); notes.open = notesOpen.has(task.id);
         const summary = make('summary', '', drafts.has(task.id) ? '备注 · 未保存' : task.note ? '备注 · 已保存' : '添加备注');
         notes.addEventListener('toggle', () => { if (notes.isConnected) { if (notes.open) notesOpen.add(task.id); else notesOpen.delete(task.id); } });
@@ -213,13 +226,7 @@ export function createChecklist(openFile, revealTool, selectedModel) {
         card.append(detail, sources, notes);
         rows.append(card);
       }
-    }
-    if (plan.gaps.length) {
-      const gaps = make('details', 'checklist-gaps');
-      gaps.append(make('summary', '', '待确认（' + plan.gaps.length + '）'));
-      const list = make('ul');
-      for (const gap of plan.gaps) list.append(make('li', '', gap.title + '：' + gap.message));
-      gaps.append(list); content.append(gaps);
+      for (const gap of gaps) rows.append(make('p', 'checklist-description', gap.title + '：' + gap.message));
     }
   }
 

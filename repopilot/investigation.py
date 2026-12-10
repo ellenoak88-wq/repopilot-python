@@ -93,6 +93,38 @@ class LineProof(TypedDict):
     endLine: int
 
 
+def resolve_line_proof(proof, opened, label, *, visible_lines=None, checks=None) -> LineProof:
+    """Extract a nonblank inclusive range from the allowed excerpts, optionally recording review checks."""
+    if checks is None:
+        checks = []
+    if not isinstance(proof, dict):
+        raise ValueError("证据无效")
+    sid = short_text(proof.get("source"), 80)
+    source = opened.get(sid)
+    if source is None:
+        if not opened:
+            raise ValueError(f"{label}：请先用 read_file 读取当前仓库原文，再引用返回的来源编号")
+        raise CitationRangeError(f"{label}：来源编号 {sid} 未读，请先读取文件或选择已读编号 {list(opened)}")
+    checks.append(f"{label} · {sid} 是本次调查已读取的来源")
+    start, end = proof.get("startLine"), proof.get("endLine")
+    if (type(start) is not int or type(end) is not int or
+            not source["start"] <= start <= end <= source["end"]):
+        raise CitationRangeError(f"{label}：{sid} 范围为 {source['start']}–{source['end']} 行，请重选起止行号")
+    checks.append(f"{label} · 第 {start}–{end} 行位于 {sid} 的读取范围内")
+    if visible_lines is not None and not all(
+        n in visible_lines.get(sid, set()) for n in range(start, end + 1)
+    ):
+        raise ValueError(f"{label}：{sid} 所选行尚未全部展示，请用 read_file 补读")
+    if visible_lines is not None:
+        checks.append(f"{label} · 选中的全部行已在模型请求中展示过")
+    lines = source["text"].split("\n")
+    quote = "\n".join(lines[start-source["start"]:end-source["start"]+1])
+    if not quote.strip():
+        raise CitationRangeError(f"{label}：{sid} 所选行只有空白，请重选行号")
+    checks.append(f"{label} · 从原文提取的引文非空")
+    return LineProof(source=sid, readSource=sid, path=source["path"], startLine=start, endLine=end, quote=quote)
+
+
 class ReviewedFact(TypedDict):
     fact: int
     finding: str
@@ -268,33 +300,9 @@ class Investigation:
         return {**source, "nextStart": source["end"] + 1} if source["end"] < len(lines) else source
 
     def resolve_proof(self, proof, fact) -> LineProof:
-        """Extract inclusive repository lines from the source actually delivered to the model."""
-        if not isinstance(proof, dict):
-            raise ValueError("证据无效")
-        sid = short_text(proof.get("source"), 80)
-        source = self.opened.get(sid)
-        if source is None:
-            if not self.opened:
-                raise ValueError(f"事实 {fact}：请先用 read_file 读取当前仓库原文，再引用返回的来源编号")
-            raise CitationRangeError(f"事实 {fact}：来源编号 {sid} 未读，请先读取文件或选择已读编号 {list(self.opened)}")
-        self.review_checks.append(f"事实 {fact} · {sid} 是本次调查已读取的来源")
-        start, end = proof.get("startLine"), proof.get("endLine")
-        if (type(start) is not int or type(end) is not int or
-                not source["start"] <= start <= end <= source["end"]):
-            raise CitationRangeError(f"事实 {fact}：{sid} 范围为 {source['start']}–{source['end']} 行，请重选起止行号")
-        self.review_checks.append(f"事实 {fact} · 第 {start}–{end} 行位于 {sid} 的读取范围内")
-        if self.visible_lines is not None and not all(
-            n in self.visible_lines.get(sid, set()) for n in range(start, end + 1)
-        ):
-            raise ValueError(f"事实 {fact}：{sid} 所选行尚未全部展示，请用 read_file 补读")
-        if self.visible_lines is not None:
-            self.review_checks.append(f"事实 {fact} · 选中的全部行已在模型请求中展示过")
-        lines = source["text"].split("\n")
-        quote = "\n".join(lines[start-source["start"]:end-source["start"]+1])
-        if not quote.strip():
-            raise CitationRangeError(f"事实 {fact}：{sid} 所选行只有空白，请重选行号")
-        self.review_checks.append(f"事实 {fact} · 从原文提取的引文非空")
-        return LineProof(source=sid, readSource=sid, path=source["path"], startLine=start, endLine=end, quote=quote)
+        """Resolve a chat citation against the source lines delivered in this investigation."""
+        return resolve_line_proof(proof, self.opened, f"事实 {fact}",
+                                  visible_lines=self.visible_lines, checks=self.review_checks)
 
     def review(self, rows):
         """Keep verified siblings and close a repeated explicit gap after no new source lines were seen."""

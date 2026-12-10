@@ -6,6 +6,7 @@ from fastapi.testclient import TestClient
 from eval.release_acceptance import grade, replay
 from repopilot.server import create_app
 from repopilot.store import Store
+from conftest import checklist_proof, checklist_intro
 from conftest import DEMO
 from test_hybrid import FakeEmbedder
 
@@ -43,6 +44,7 @@ async def compact(*args, **kwargs):
 
 async def checklist_reply(messages, config, **kwargs):
     import json
-    tasks = json.loads(messages[1]["content"])["tasks"]
-    return {"introduction":"先了解项目。", "descriptions":{
-        task["id"]: {"summary":"查看入口。","detail":"从文件开始阅读。"} for task in tasks}}
+    packet = json.loads(messages[1]["content"])
+    tasks = packet["tasks"]
+    return {"introductionEvidence":checklist_intro(packet), "introduction":"先了解项目。", "descriptions":{
+        task["id"]: {"summary":"查看入口。","detail":"从文件开始阅读。","evidence":[checklist_proof(task["sources"][0])]} for task in tasks}}

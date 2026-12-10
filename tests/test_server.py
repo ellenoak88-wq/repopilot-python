@@ -1,6 +1,10 @@
+from conftest import checklist_proof, checklist_intro
 from conftest import running_client, run_chat
 import asyncio
+import base64
+import hashlib
 import json
+import re
 import uuid
 
 import httpx
@@ -8,6 +12,9 @@ import pytest
 
 from conftest import DEMO
 from test_hybrid import FakeEmbedder
+from repopilot.chat_history import ChatHistory
+from repopilot.chat_runs import ChatRuns
+from repopilot.context_budget import tokens
 from repopilot.server import create_app
 from repopilot.store import Store
 
@@ -21,6 +28,60 @@ def store():
     s.save_repository(DEMO["meta"], DEMO["files"])
     yield s
     s.close()
+
+
+async def test_offline_diagram_frame_policy(store, offline_agent):
+    """Both bundled renderer scripts must load inside the sandbox without relaxing the chat page policy."""
+    app = create_app(store=store, agent=offline_agent, port=3211)
+    async with running_client(transport=httpx.ASGITransport(app=app), base_url=BASE) as client:
+        page = await client.get("/")
+        frame = await client.get("/mermaid-frame.html")
+        assert frame.status_code == 200
+        assert "frame-ancestors 'none'" in page.headers["content-security-policy"]
+        policy, = frame.headers.get_list("content-security-policy")
+        assert "sandbox allow-scripts;" in policy and "default-src 'none'" in policy
+        scripts = re.findall(r"<script>(.*?)</script>", frame.text, flags=re.S)
+        assert len(scripts) == 2
+        for script in scripts:
+            digest = base64.b64encode(hashlib.sha256(script.encode()).digest()).decode()
+            assert f"'sha256-{digest}'" in policy
+
+
+async def test_session_context_tracks_dialogue_and_compaction(store, offline_agent, monkeypatch):
+    """The meter and archive agree at the threshold, including the pending question exactly once."""
+    monkeypatch.setenv("REPOPILOT_CONTEXT_INPUT_CAP", "5000")
+    monkeypatch.setenv("REPOPILOT_CONTEXT_POLICY", "v2")
+    session = store.default_session(REPO)["id"]
+    other = store.create_session(REPO, "other")["id"]
+    app = create_app(store=store, agent=offline_agent, port=3211)
+    async with running_client(transport=httpx.ASGITransport(app=app), base_url=BASE) as client:
+        async def measure(sid):
+            response = await client.get("/api/chat/usage", params={"repo": REPO, "session": sid})
+            assert response.status_code == 200
+            return response.json()["sessionContext"]
+
+        assert await measure(session) == {"used": 0, "threshold": 4250, "estimated": True}
+        text = "a " * 2124
+        first = store.add_chat(REPO, {"question": "a", "answer": text}, session)["id"]
+        before = tokens("a") + tokens(text)
+        assert (await measure(session))["used"] == before == 4249
+        limits = {"input": 5000, "trigger": 85}
+        view = ChatHistory.current(store, REPO, session)
+        recent = view.recent(100, 200)
+        assert view.archive(recent, limits)[1] is None
+        assert view.archive(recent, limits, "b")[1]["end"] == first
+        runs = ChatRuns(store)
+        repo = store.get(REPO)
+        runs.start("live", REPO, session, {"question": "b", "budget": limits, "historyUntil": first,
+                   "model": "model", "effort": "default", "repoSha": repo["sha"], "indexVersion": repo["indexVersion"]})
+        monkeypatch.setenv("REPOPILOT_CONTEXT_INPUT_CAP", "10000")
+        assert await measure(session) == {"used": 4250, "threshold": 4250, "estimated": True}
+        assert await measure(other) == {"used": 0, "threshold": 8500, "estimated": True}
+        claim = runs.claim("live")
+        runs.complete("live", claim[0], {"question": "b", "answer": "ok", "historyCompaction":
+                      {"start": 0, "end": first, "summary": "摘要"}}, [])
+        assert await measure(session) == {"used": tokens("摘要") + tokens("b") + tokens("ok"),
+                                          "threshold": 8500, "estimated": True}
 
 
 async def test_api_reader_sessions_and_stream(store, offline_agent):
@@ -175,9 +236,11 @@ async def test_import_uses_configured_model_and_indexes_even_on_generation_error
     async def generate(messages, config, **kwargs):
         assert "简体中文" in messages[0]["content"] and config["key"] == "fixture"
         assert config["model"] == "gpt-5.4-mini"
-        tasks = json.loads(messages[1]["content"])["tasks"]
-        return {"introduction": "先阅读项目说明，再查看测试。" if valid else "Intro",
-                "descriptions": {t["id"]: {"summary": "核对入口。", "detail": "阅读文件并核对实现。"} for t in tasks}}
+        packet = json.loads(messages[1]["content"])
+        tasks = packet["tasks"]
+        return {"introductionEvidence":checklist_intro(packet), "introduction": "先阅读项目说明，再查看测试。" if valid else "Intro",
+                "descriptions": {t["id"]: {"summary": "核对入口。", "detail": "阅读文件并核对实现。",
+                                 "evidence":[checklist_proof(t["sources"][0])]} for t in tasks}}
 
     monkeypatch.setenv("OPENAI_API_KEY", "fixture")
     monkeypatch.setattr("repopilot.checklist.request_json", generate)
