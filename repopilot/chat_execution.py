@@ -1,8 +1,7 @@
 """Execute a fenced run and replay completed calls without repeating their side effects."""
 import asyncio
-import logging
 
-from . import telemetry
+from . import operations, telemetry
 from .chat_runs import RunUnavailable
 from .graph_execution import graph_step, run_graph
 
@@ -23,6 +22,8 @@ class Progress:
         self.events = []
         self.prefix = ""
         self.sent_length = 0
+        self.first_output = False
+        self.submitted_at = runs.clock()
         self.preview_changed = asyncio.Event()
 
     def observe(self, event, parts=()):
@@ -57,6 +58,9 @@ class Progress:
         """Publish an absolute preview so redelivery or a revised finding cannot duplicate text."""
         if self.position >= self.replay_limit and text:
             self.runs.preview(self.run_id, self.epoch, text[:PREVIEW_LENGTH])
+            if not self.first_output:
+                self.first_output = True
+                operations.event("chat.first_output", attempt=self.epoch, first_output_ms=int((self.runs.clock()-self.submitted_at)*1000))
             self.preview_changed.set()
 
     async def boundary(self):
@@ -89,10 +93,12 @@ async def execute_run(runs, answers, updates, run_id, *, signals=None):
         if not claim:
             return
         epoch, request = claim
-        with telemetry.chat_run(signals, request.get("trace", {}), run_id=run_id, session_id=request.get("sessionId")):
+        with operations.scope(run_id, request=request.get("requestId")), telemetry.chat_run(signals, request.get("trace", {}), run_id=run_id, session_id=request.get("sessionId")):
+            operations.event("chat.claimed", db=runs.db, attempt=epoch, stage=request["claimStage"], queue_ms=request["queueMs"])
             telemetry.capture("input", request["question"])
             progress = Progress(runs, run_id, epoch, updates, graph=request.get("executor") == "langgraph-v1")
 
+            progress.submitted_at = request.get("submittedAt", progress.submitted_at)
             progress.original_question = request["question"]
 
             async def investigate():
@@ -131,7 +137,7 @@ async def execute_run(runs, answers, updates, run_id, *, signals=None):
                 pass
             except Exception as error:
                 if not isinstance(error, ValueError):
-                    logging.getLogger(__name__).exception("Chat worker failed")
+                    operations.event("chat.worker_error", reason_code=type(error).__name__, outcome="failed")
                 try:
                     runs.fail(run_id, epoch, str(error) if isinstance(error, ValueError) else "问答任务失败，请重试。")
                 except RunUnavailable:

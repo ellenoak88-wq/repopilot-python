@@ -12,7 +12,7 @@ from opentelemetry.trace import SpanKind
 
 MAX_BYTES = 96000
 CATEGORIES = ("checklist", "retrieval", "answer", "interface", "other")
-FIELDS = {"reviewRef", "traceId", "appRelease", "project", "version", "task", "question", "answer", "sentence", "retrieved", "citations", "excerpt", "expected"}
+FIELDS = {"operationId", "operationSummary", "reviewRef", "traceId", "appRelease", "project", "version", "task", "question", "answer", "sentence", "retrieved", "citations", "excerpt", "expected"}
 
 
 def review_authorized(value):
@@ -53,6 +53,14 @@ def validate_submission(data):
             raise ValueError("未绑定对象时不能授权回放。")
     if "reviewRef" in fields and not re.fullmatch(r"[1-9][0-9]{0,17}\.[a-f0-9]{64}", fields["reviewRef"]):
         raise ValueError("复现授权编号无效。")
+    if "operationId" in fields:
+        try:
+            if str(UUID(fields["operationId"])) != fields["operationId"]:
+                raise ValueError
+        except ValueError:
+            raise ValueError("操作编号格式无效。") from None
+    if "operationSummary" in fields and "operationId" not in fields:
+        raise ValueError("操作摘要缺少关联编号。")
     if "traceId" in fields and not re.fullmatch(r"[0-9a-f]{32}", fields["traceId"]):
         raise ValueError("追踪编号需为 32 位小写十六进制字符。")
     if len(fields.get("appRelease", "")) > 160:

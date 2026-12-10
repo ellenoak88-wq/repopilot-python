@@ -10,6 +10,7 @@ from fastapi import FastAPI, Request
 from redis.exceptions import RedisError
 from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse
 
+from . import operations
 from .browser_sessions import BrowserSessions, COOKIE, LIFETIME
 from .database import Postgres
 from .site_access import public_site
@@ -81,8 +82,10 @@ def private_app(make_app, *, port):
             return login_form(True)
         token = await sessions.login(username, password)
         if not token:
+            operations.event("auth.login_failed", outcome="failed", reason_code="invalid_credentials")
             return login_form(True)
         await sessions.revoke(request.cookies.get(COOKIE))
+        operations.event("auth.login_succeeded", outcome="success")
         response = RedirectResponse("/", status_code=303, headers={"Cache-Control": "no-store"})
         response.set_cookie(COOKIE, token, max_age=LIFETIME, secure=True, httponly=True, samesite="lax", path="/")
         return response
@@ -140,4 +143,5 @@ def private_app(make_app, *, port):
                 await child(scope, receive, send)
 
     app.add_middleware(Router)
+    app.add_middleware(operations.RequestIds)
     return app

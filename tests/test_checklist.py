@@ -354,6 +354,13 @@ async def test_only_unverified_first_use_is_repaired_with_project_guide(state, m
     monkeypatch.setattr("repopilot.checklist.request_json", model)
     plan = (await service.generate_model(repo,None,0,{"model":"fixture"}))["plan"]
     steps = {t["role"]: t for t in plan["tasks"] if t.get("role")}
+    from repopilot.operations import timeline
+    rows = timeline(store.db, plan["operationId"])
+    failure = next(e for e in rows if e["event"] == "checklist.validation_failed")
+    assert failure["reason_code"] == "line_out_of_range" and failure["start_line"] > failure["allowed_end"]
+    assert rows[-1]["event"] == "checklist.finished" and rows[-1]["outcome"] == ("success" if repair=="valid" else "partial")
+    assert rows[-1]["failed_tasks"] == int(repair != "valid")
+    assert service.view(repo)["lastAttempt"]["operationId"] == plan["operationId"]
     assert sum("准备环境与安装" in batch for batch in calls) == 1
     assert steps["安装与准备"]["description"] == steps["预期结果"]["description"] == "按照文档操作。"
     assert ("待确认" in steps["首次操作"]["description"]) == (repair != "valid")

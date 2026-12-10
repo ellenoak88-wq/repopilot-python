@@ -3,6 +3,7 @@ import asyncio
 import json
 import logging
 import os
+import time
 import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -17,7 +18,7 @@ from .chat_runs import ACTIVE, ChatRuns, RunCapacity, RunConflict
 from .model_resilience import ChatRetry, ModelUnavailable
 from .agent import ask_agent
 from .release import app_release
-from . import telemetry
+from . import operations, telemetry
 from .workspace import data_directory
 from .feedback_regression import blind_run, freeze
 from .feedback_replay import measure
@@ -86,8 +87,9 @@ async def disconnected(receive):
 
 
 class CancellableStream(StreamingResponse):
-    """Cancel provider even when it is waiting for its first token (ASGI 2.3/2.4)."""
-    def __init__(self, content: AsyncGenerator[str, None], release: Callable[[], None]):
+    """Release this SSE subscription on disconnect while the durable chat run continues."""
+    def __init__(self, content: AsyncGenerator[str, None], release: Callable[[], None], run_id=None):
+        self.run_id = run_id
         self.events = content
         super().__init__(content, media_type="text/event-stream", headers={"X-Accel-Buffering": "no"})
         self.release = release
@@ -95,13 +97,16 @@ class CancellableStream(StreamingResponse):
     async def __call__(self, scope, receive, send):
         sender = asyncio.create_task(self.stream_response(send))
         watcher = asyncio.create_task(disconnected(receive))
+        done = set()
         try:
             done, _ = await asyncio.wait({sender, watcher}, return_when=asyncio.FIRST_COMPLETED)
             if sender in done:
                 await sender
         except OSError:
-            pass  # Client closed its socket.
+            operations.event("stream.disconnected", identifier=self.run_id, outcome="disconnected")
         finally:
+            if watcher in done and sender not in done:
+                operations.event("stream.disconnected", identifier=self.run_id, outcome="disconnected")
             sender.cancel()
             watcher.cancel()
             await asyncio.gather(sender, watcher, return_exceptions=True)
@@ -155,6 +160,8 @@ def _workspace_app(*, importer, agent, port, discovery_transport, embedder, comp
             try:
                 if (tick := asyncio.get_running_loop().time()) - last_prune >= 600 or not last_prune:
                     runs.prune()
+                    with store.db:
+                        store.db.execute("DELETE FROM operation_events WHERE created<?", (time.time()-30*86400,))
                     last_prune = tick
                 dispatch_limit = runs.limit if broker else max(0, runs.limit - len(local_chat_tasks))
                 if dispatch_limit:
@@ -170,8 +177,8 @@ def _workspace_app(*, importer, agent, port, discovery_transport, embedder, comp
                             local_chat_tasks.add(task)
                             task.add_done_callback(tasks.discard)
                             task.add_done_callback(local_chat_tasks.discard)
-            except Exception:
-                logging.getLogger(__name__).exception("Could not dispatch chat runs")
+            except Exception as exc:
+                operations.event("chat.dispatch_failed", outcome="failed", reason_code=type(exc).__name__)
             try:
                 await asyncio.wait_for(chat_available.wait(), 1)
             except TimeoutError:
@@ -195,6 +202,12 @@ def _workspace_app(*, importer, agent, port, discovery_transport, embedder, comp
 
     @asynccontextmanager
     async def lifespan(app):
+        with store.db:
+            for oid, in store.db.execute("SELECT operation_id FROM checklist_attempts WHERE outcome='running'").fetchall():
+                operations.event("checklist.finished", db=store.db, identifier=oid, outcome="failed", reason_code="process_interrupted")
+            store.db.execute("UPDATE checklist_attempts SET outcome='failed' WHERE outcome='running'")
+        operations.audit_runtime_settings(store.db)
+        operations.event("service.ready", stage="workspace", outcome="success")
         for rid, in store.db.execute("SELECT DISTINCT repo FROM document_permissions").fetchall():
             if existing := store.get(rid):
                 documents.prepare(existing)
@@ -259,7 +272,15 @@ def _workspace_app(*, importer, agent, port, discovery_transport, embedder, comp
 
     async def import_job(value, job, model=None):
         """Index a repository and use the importing client's model for its first checklist."""
+        with operations.scope(job["id"]):
+            return await import_scoped(value, job, model)
+
+    async def import_scoped(value, job, model):
         nonlocal importing_repo
+        job["operationId"] = job["id"]
+        started = time.monotonic()
+        stage = "fetch"
+        operations.event("import.started", db=store.db, repo_id=operations.object_id(value))
         try:
             existing = next((r for r in store.list() if r["id"].lower() == value.lower()), None)
             options = {"existing": store.files(existing["id"])} if importer is import_github and existing else {}
@@ -267,9 +288,13 @@ def _workspace_app(*, importer, agent, port, discovery_transport, embedder, comp
                 result = await importer(value, lambda message, progress: job.update(message=message, progress=int(progress * .65)), **options)
             if existing:
                 result = {**result, "meta": {**result["meta"], "id": existing["id"]}}
+            operations.event("import.fetched", db=store.db, files=len(result["files"]))
+            stage = "persist"
             job.update(message="正在保存项目快照", progress=70)
             with telemetry.operation("import.persist"):
                 repo = await store.save_import_repository(result["meta"], result["files"])
+            operations.event("import.persisted", db=store.db, revision=repo["sha"], files=len(result["files"]))
+            stage = "schedule"
             warnings = []
             plan = checklists.view(repo)["plan"]
             choice = False
@@ -291,7 +316,12 @@ def _workspace_app(*, importer, agent, port, discovery_transport, embedder, comp
             documents.prepare(repo)
             job.update(state="done", progress=100, message="导入完成", repo=repo,
                        firstImport=existing is None, checklistChoice=choice, warnings=warnings)
+            operations.event("import.finished", db=store.db, outcome="success", duration_ms=int(1000*(time.monotonic()-started)))
+        except asyncio.CancelledError:
+            operations.event("import.finished", db=store.db, outcome="cancelled", stage=stage)
+            raise
         except Exception as e:
+            operations.event("import.finished", db=store.db, outcome="failed", stage=stage, reason_code=type(e).__name__)
             job.update(state="error", error=str(e) if isinstance(e, ValueError) else "仓库导入失败，请重试。")
         finally:
             importing_repo = None
@@ -388,8 +418,22 @@ def _workspace_app(*, importer, agent, port, discovery_transport, embedder, comp
             return FileResponse(report, media_type="application/json", filename=report.name)
         if path == "/api/checklist":
             repo = get_repo(q.get("repo"))
-            return {**checklists.view(repo), "generating": repo["id"] in checklist_jobs,
-                    "generationError": checklist_errors.get(repo["id"])}
+            view = checklists.view(repo)
+            error = checklist_errors.get(repo["id"])
+            if not error and (view.get("lastAttempt") or {}).get("outcome") == "failed":
+                error = "上次清单生成失败，可查看操作记录或重试生成。"
+            return {**view, "generating": repo["id"] in checklist_jobs, "generationError": error}
+        if path == "/api/operations":
+            oid = q.get("id", "")
+            try:
+                if str(uuid.UUID(oid)) != oid:
+                    raise ValueError
+            except ValueError:
+                raise ApiError(400, "操作编号格式无效。")
+            entries = operations.timeline(store.db, oid)
+            if not entries:
+                raise ApiError(404, "当前工作区没有这项操作记录。")
+            return {"operationId":oid, "events":entries, "summary":operations.feedback_summary(entries)}
         if path == "/api/document-index":
             repo = get_repo(q.get("repo"))
             documents.prepare(repo)
@@ -492,7 +536,7 @@ def _workspace_app(*, importer, agent, port, discovery_transport, embedder, comp
                     if terminal and not batch:
                         return
 
-            return CancellableStream(events(), lambda: None)
+            return CancellableStream(events(), lambda: None, run_id)
         if path == "/api/chat/run":
             repo = get_repo(q.get("repo"))
             session_id = q.get("session", "")
@@ -627,7 +671,22 @@ def _workspace_app(*, importer, agent, port, discovery_transport, embedder, comp
                     return await measure(store, body)
                 if path == "/api/feedback":
                     try:
-                        return await forward_feedback(body)
+                        fields = body.get("attachments")
+                        if isinstance(fields, dict) and "operationId" in fields:
+                            oid = fields["operationId"]
+                            entries = operations.timeline(store.db, oid) if isinstance(oid, str) else []
+                            if not entries:
+                                # Old completed operations may outlive the diagnostic retention window.
+                                known = isinstance(oid, str) and (runs.row(oid) or store.db.execute(
+                                    f"SELECT 1 FROM checklists WHERE {store.field('payload','operationId')}=?", (oid,)).fetchone())
+                                if not known:
+                                    raise ApiError(404, "当前工作区没有这项操作记录。")
+                            if "operationSummary" in fields and fields["operationSummary"] != operations.feedback_summary(entries):
+                                raise ApiError(409, "操作记录已更新，请重新打开反馈预览。")
+                        receipt = await forward_feedback(body)
+                        operations.event("feedback.accepted", identifier=(fields or {}).get("operationId"),
+                                         feedback_number=receipt["number"], outcome="success")
+                        return receipt
                     except ConnectionError as exc:
                         raise ApiError(503, str(exc)) from exc
                 if path == "/api/session/update-note/dismiss":
@@ -694,6 +753,7 @@ def _workspace_app(*, importer, agent, port, discovery_transport, embedder, comp
                             return {"state": "done", "progress": 100, "message": "仓库已导入", "repo": existing}
                     trim_jobs()
                     job = {"id": str(uuid.uuid4()), "state": "running", "progress": 0, "message": "准备导入"}
+                    job["operationId"] = job["id"]
                     jobs[job["id"]] = job
                     importing_repo = value.casefold()
                     task = asyncio.create_task(import_job(value, job, body.get("model")))
@@ -718,9 +778,10 @@ def _workspace_app(*, importer, agent, port, discovery_transport, embedder, comp
             return JSONResponse({"error": str(e)}, status_code=409)
         except ValueError as e:
             return JSONResponse({"error": str(e)}, status_code=400)
-        except Exception:
-            logging.getLogger(__name__).exception("Request failed")
+        except Exception as exc:
+            operations.event("http.error", outcome="failed", reason_code=type(exc).__name__)
             return JSONResponse({"error": "请求处理失败，请查看服务端日志。"}, status_code=500)
 
     telemetry.install(app, "repopilot")
+    app.add_middleware(operations.RequestIds)
     return app

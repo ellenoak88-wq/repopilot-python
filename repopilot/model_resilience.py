@@ -99,7 +99,10 @@ def retry_after(value):
 
 async def check_response(response):
     """Classify HTTP errors without exposing credentials or provider response text."""
+    from . import operations
     status = response.status_code
+    if status == 429:
+        operations.event("model.rate_limited", status=status, outcome="failed")
     if response.is_success:
         return
     if status == 402:
@@ -278,6 +281,9 @@ class ChatRetry:
                     emit({"type": "retry-end"})
                 return result
             except TransientFailure as exc:
+                from . import operations
+                operations.event("model.attempt_failed", outcome="failed", attempt=self.count+1,
+                                 reason_code="rate_limited" if exc.limited else type(exc.__cause__ or exc).__name__)
                 if exc.stream_started:
                     raise
                 if self.count >= MAX_RETRIES:
@@ -293,4 +299,5 @@ class ChatRetry:
                 self.waited += delay
                 self.pending = {"type": "retry-wait", "attempt": self.count, "limit": MAX_RETRIES, "delay": delay,
                                 "until": time.time() + delay, "reason": str(exc)}
+                operations.event("model.retry", attempt=self.count)
                 emit(self.pending)

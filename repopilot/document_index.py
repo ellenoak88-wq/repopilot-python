@@ -1,6 +1,8 @@
 """Background document indexes for the single-worker web application."""
 import asyncio
-import logging
+import time
+from uuid import uuid4
+from . import operations
 from collections import Counter
 
 from .chunking import CHUNKER_VERSION
@@ -13,6 +15,7 @@ class DocumentIndexes:
         self.store = engine.store
         self.db = self.store.db
         self.tasks = {}
+        self.started_tasks = set()
         self.progress = {}
         self.ensure_schema(self.db)
 
@@ -58,12 +61,18 @@ class DocumentIndexes:
         key = repo["id"], kind
         if key in self.tasks:
             return
-        self.progress[key] = {"message": "等待构建"}
+        oid = str(uuid4())
+        self.progress[key] = {"message": "等待构建", "operationId": oid}
+        operations.event("index.queued", db=self.db, identifier=oid, kind=kind, repo_id=operations.object_id(key[0]))
         self.tasks[key] = asyncio.create_task(self.build(repo, kind))
 
     def stop(self, key):
         task = self.tasks.pop(key, None)
         if task:
+            if task not in self.started_tasks:
+                progress = self.progress[key]
+                operations.event("index.finished", db=self.db, identifier=progress["operationId"],
+                                 kind=key[1], outcome="cancelled")
             task.cancel()
         self.progress.pop(key, None)
 
@@ -74,8 +83,8 @@ class DocumentIndexes:
 
     async def close(self):
         pending = list(self.tasks.values())
-        for task in pending:
-            task.cancel()
+        for key in list(self.tasks):
+            self.stop(key)
         await asyncio.gather(*pending, return_exceptions=True)
 
     async def build(self, repo, kind):
@@ -83,20 +92,39 @@ class DocumentIndexes:
         key = rid, kind
         task = asyncio.current_task()
         progress = self.progress[key]
+        self.started_tasks.add(task)
+        try:
+            with operations.scope(progress["operationId"]):
+                return await self._build(repo, kind, key, task, progress)
+        finally:
+            self.started_tasks.discard(task)
+
+    async def _build(self, repo, kind, key, task, progress):
+        rid = repo["id"]
+        started = time.monotonic()
+        last_progress = started
+        operations.event("index.started", db=self.db, kind=kind)
+        def windows(written, total):
+            nonlocal last_progress
+            progress.update(written=written, total=total)
+            if time.monotonic() - last_progress >= 30:
+                operations.event("index.progress", chunks=written, total=total, kind=kind)
+                last_progress = time.monotonic()
         def guard():
             row = self.db.execute("SELECT enabled,state,version FROM document_permissions WHERE repo=? AND kind=?", key).fetchone()
             if not row or tuple(row) != (1, "queued", repo["indexVersion"]) or self.tasks.get(key) is not task:
                 raise asyncio.CancelledError()
         try:
             info = await self.engine.build(repo, lambda message, _: progress.update(message=message), scope=kind,
-                on_windows=lambda written, total: progress.update(written=written, total=total), before_publish=guard)
+                on_windows=windows, before_publish=guard)
             guard()
             progress.update(written=info["vectorCount"], total=info["vectorCount"], message="已就绪")
             state = "ready"
         except asyncio.CancelledError:
+            operations.event("index.finished", db=self.db, kind=kind, outcome="cancelled")
             raise
         except Exception as exc:
-            logging.getLogger(__name__).exception("Document index failed for %s/%s", rid, kind)
+            operations.event("index.error", db=self.db, reason_code=type(exc).__name__, kind=kind)
             progress.update(message=str(exc) if isinstance(exc, ValueError) else "建立失败，请检查模型缓存与服务日志")
             state = "error"
         finally:
@@ -105,6 +133,8 @@ class DocumentIndexes:
         with self.db:
             self.db.execute("UPDATE document_permissions SET state=? WHERE repo=? AND kind=? AND version=? AND enabled=1",
                             (state, *key, repo["indexVersion"]))
+            operations.event("index.finished", db=self.db, kind=kind, outcome="success" if state=="ready" else "failed",
+                             chunks=progress.get("written",0), duration_ms=int((time.monotonic()-started)*1000))
 
     def view(self, repo):
         rows = self.db.execute("SELECT kind,files,enabled,state FROM document_permissions WHERE repo=? AND files>0 ORDER BY kind", (repo["id"],))

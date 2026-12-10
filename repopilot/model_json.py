@@ -5,7 +5,7 @@ from contextlib import nullcontext
 
 import httpx
 
-from . import telemetry
+from . import operations, telemetry
 from .models import DEEPSEEK_FLASH, uses_responses
 from .model_resilience import check_response, TransientFailure
 from .stream import IncompleteModelOutput, check_finish_reason, consume_provider_stream
@@ -40,7 +40,7 @@ def text_packet(messages, config, max_tokens, *, use_effort=False):
 async def request_text(endpoint, packet, config, transport=None, *, timeout=90, on_usage=None, retry=None, on_exchange=None,
                        observation_name="llm.text"):
     """Return complete public text, preserving Markdown and reporting usage before content validation."""
-    with telemetry.observation(observation_name, "generation", packet, config["model"]):
+    with telemetry.observation(observation_name, "generation", packet, config["model"], provider=operations.provider_label(config["base"])):
         text = await _read_text(endpoint, packet, config, transport, timeout, on_usage, retry, on_exchange)
         telemetry.capture("output", text)
         return text
@@ -57,6 +57,8 @@ async def _read_text(endpoint, packet, config, transport, timeout, on_usage, ret
                 async with client.stream("POST", config["base"] + "/" + endpoint,
                                          headers={"Authorization": "Bearer " + config["key"]},
                                          json=packet) as response:
+                    if not retry and response.status_code == 429:
+                        operations.event("model.rate_limited", status=429, outcome="failed")
                     if retry:
                         await check_response(response)
                     else:

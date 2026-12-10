@@ -84,6 +84,12 @@ async def test_takeover_reuses_model_and_tools(backend, request, tmp_path, monke
             assert [event["seq"] for event in frames] == list(range(1, len(frames) + 1))
             assert sum(event["type"] == "source" for event in frames) == 1
             assert frames[-1]["type"] == "done"
+            diag = await client.get("/api/operations", params={"id":uid})
+            events = diag.json()["events"]
+            assert [e["stage"] for e in events if e["event"] == "chat.claimed"] == ["start","takeover"]
+            assert [e["outcome"] for e in events if e["event"] == "chat.finished"] == ["success"]
+            assert frames[-1]["result"]["operationId"] == uid
+            assert len({e["request_id"] for e in events if e["event"] in ("chat.queued","chat.claimed","chat.finished")}) == 1
             assert "已核对启动源码" in frames[-1]["result"]["answer"]
             with pytest.raises(RunUnavailable):
                 runs.checkpoint(uid, old["epoch"], 4, "late", {}, [])

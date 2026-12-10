@@ -336,7 +336,12 @@ export function createChecklist(openFile, revealTool, selectedModel) {
   };
   return {
     reveal() { if (body.hidden) expand(true); },
-    currentPlan(id) { return repo?.id === id ? data?.plan : null; },
+    currentPlan(id) {
+      if (repo?.id !== id) return null;
+      const last = data?.lastAttempt;
+      if (last?.outcome === 'failed') return {...last, sha:data.currentSha, tasks:[], gaps:[], failedAttempt:true};
+      return data?.plan;
+    },
     async setRepository(next, {prompt=false, entering=false, firstVisit=false} = {}) {
       if (entering || firstVisit) expand(firstVisit);
       if (firstVisit) revealTool();

@@ -4,11 +4,13 @@ import json
 import logging
 import re
 import uuid
+import time
+import asyncio
 from pathlib import PurePosixPath
 import httpx
 
 from .store import now
-from . import telemetry
+from . import operations, telemetry
 from .investigation import resolve_line_proof
 from .release import app_release
 from .model_json import request_json
@@ -30,6 +32,11 @@ class ChecklistFormatError(ValueError):
 
 class ChecklistEvidenceError(ChecklistFormatError):
     """A specific claim cannot be grounded in the cited snapshot."""
+
+    def __init__(self, message, *, reason="missing_evidence", **details):
+        super().__init__(message)
+        self.details = dict(reason_code=reason, **details)
+
 
 
 BATCH_SIZE = 3
@@ -62,7 +69,17 @@ def _cited_sources(evidence, refs, label):
         try:
             proof = resolve_line_proof(selection, opened, label)
         except ValueError as exc:
-            raise ChecklistEvidenceError(str(exc)) from exc
+            picked = selection if isinstance(selection, dict) else {}
+            sid = picked.get("source")
+            ref = opened.get(sid) if isinstance(sid, str) else None
+            start, end = picked.get("startLine"), picked.get("endLine")
+            bounds = ref or {}
+            reason = "unknown_source" if not ref else "line_out_of_range"
+            if ref and type(start) is int and type(end) is int and ref["start"] <= start <= end <= ref["end"]:
+                reason = "blank_lines"
+            raise ChecklistEvidenceError(str(exc), reason=reason, source=sid if ref else None,
+                                         start_line=start, end_line=end, allowed_start=bounds.get("start"),
+                                         allowed_end=bounds.get("end")) from exc
         ref = opened[proof["source"]]
         sources.append({**ref, "start": proof["startLine"], "end": proof["endLine"],
                         "text": proof["quote"], "truncated": False})
@@ -264,6 +281,8 @@ def build_tasks(files, *, alternatives=None):
 class ChecklistService:
     def __init__(self, store):
         self.store = store
+        self.store.db.execute("""CREATE TABLE IF NOT EXISTS checklist_attempts
+            (repo TEXT PRIMARY KEY, operation_id TEXT NOT NULL, outcome TEXT NOT NULL, release TEXT NOT NULL)""")
         self.store.db.execute("CREATE TABLE IF NOT EXISTS checklists (repo TEXT PRIMARY KEY, payload TEXT NOT NULL)")
 
     def _read(self, repo):
@@ -280,7 +299,9 @@ class ChecklistService:
         """Read progress against the current snapshot without reloading the indexed files."""
         plan = self._read(repo["id"])
         stale = self._stale(repo, plan) if plan else False
-        return {"plan": plan, "stale": stale,
+        row = self.store.db.execute("SELECT operation_id,outcome,release FROM checklist_attempts WHERE repo=?", (repo["id"],)).fetchone()
+        attempt = dict(operationId=row[0], outcome=row[1], appRelease=row[2]) if row else None
+        return {"plan": plan, "stale": stale, "lastAttempt": attempt,
                 "repo": repo["id"], "currentSha": repo["sha"], "stages": [{"id": key, "title": title} for key, title in STAGES]}
 
     def _stale(self, repo, plan):
@@ -302,7 +323,27 @@ class ChecklistService:
     @telemetry.measured("checklist.generate")
     async def generate_model(self, repo, plan_id, revision, config, *, transport=None):
         """Publish checked model descriptions, using snapshot copy for individually exhausted outputs."""
+        with operations.scope():
+            started = time.monotonic()
+            with self.store.db:
+                self.store.db.execute("""INSERT INTO checklist_attempts(repo,operation_id,outcome,release) VALUES(?,?,?,?)
+                    ON CONFLICT(repo) DO UPDATE SET operation_id=excluded.operation_id,outcome=excluded.outcome,release=excluded.release""",
+                    (repo["id"],operations.operation_id.get(),"running",app_release()))
+            operations.event("checklist.started", db=self.store.db, model=config.get("model"), repo_id=operations.object_id(repo["id"]))
+            try:
+                return await self._generate_model(repo, plan_id, revision, config, transport=transport, started=started)
+            except (Exception, asyncio.CancelledError) as exc:
+                outcome = "cancelled" if isinstance(exc, asyncio.CancelledError) else "failed"
+                with self.store.db:
+                    self.store.db.execute("UPDATE checklist_attempts SET outcome=? WHERE repo=? AND operation_id=?",
+                                          (outcome, repo["id"], operations.operation_id.get()))
+                operations.event("checklist.finished", db=self.store.db, outcome=outcome, reason_code=type(exc).__name__,
+                                 duration_ms=int((time.monotonic()-started)*1000))
+                raise
+
+    async def _generate_model(self, repo, plan_id, revision, config, *, transport, started):
         files = self.store.files(repo["id"])
+        repaired, unconfirmed, fallback_keys = set(), set(), set()
         alternatives = {}
         tasks, gaps = build_tasks(files, alternatives=alternatives)
         self._expect(self._read(repo["id"]), plan_id, revision)
@@ -343,6 +384,7 @@ class ChecklistService:
                 result = await request_json(messages, config, max_tokens=BATCH_TOKENS,
                                             **({"transport": transport} if transport is not None else {}))
             except ModelOutputLimit:
+                operations.event("checklist.truncated", db=self.store.db, stage="compact" if compact else "initial", total=len(batch))
                 if len(batch) > 1:
                     mid = len(batch) // 2
                     intro, left = await batch_copy(batch[:mid], include_intro, issues)
@@ -350,10 +392,14 @@ class ChecklistService:
                     return intro, left + right
                 if not compact:
                     return await batch_copy(batch, include_intro, issues, compact=True)
+                if include_intro:
+                    fallback_keys.add("introduction")
                 intro = (repo.get("description") or f"以下是 {repo['id']} 的上手清单。") if include_intro else ""
                 fallback = []
                 for packet_task in batch:
                     local = local_tasks[packet_task["id"]]
+                    fallback_keys.add(packet_task["id"])
+                    operations.event("checklist.fallback", db=self.store.db, task=packet_task["id"], reason_code="output_limit")
                     local["copySource"] = "repository"
                     fallback.append(("", local["description"], packet_task["sources"][:1]))
                 return intro, fallback
@@ -380,6 +426,14 @@ class ChecklistService:
                     accepted[key] = _task_copy(items.get(key) if isinstance(items, dict) else None, task)
                 except ChecklistFormatError as exc:
                     failed[key] = exc
+            for key, issue in failed.items():
+                operations.event("checklist.validation_failed", db=self.store.db, task=key, attempt=2 if retry else 1,
+                                 **getattr(issue, "details", {"reason_code":"invalid_format"}))
+            if retry:
+                for key in issues:
+                    if key not in failed and (key in accepted or key == "introduction" and include_intro):
+                        repaired.add(key)
+                        operations.event("checklist.repair_finished", db=self.store.db, task=key, outcome="success")
             if failed and not retry:
                 pending = [task for task in batch if task["id"] in failed]
                 for task in pending:
@@ -396,6 +450,8 @@ class ChecklistService:
                     failed.clear()
             if failed:
                 for key, reason in failed.items():
+                    unconfirmed.add(key)
+                    operations.event("checklist.repair_finished", db=self.store.db, task=key, outcome="failed")
                     if not isinstance(reason, ChecklistEvidenceError) and issues and isinstance(issues.get(key), ChecklistEvidenceError):
                         reason = issues[key]
                     if key == "introduction":
@@ -438,16 +494,20 @@ class ChecklistService:
             task.update(summary=summary, description=detail)
             task["sources"] = [{k: v for k, v in ref.items() if k != "id"} for ref in refs]
             task["source"] = task["sources"][0]
-        return self._save(repo, plan_id, revision, files, tasks, gaps, "model", intro, intro_refs)
+        result = {"outcome":"partial" if unconfirmed or fallback_keys else "success",
+                  "unconfirmed":sorted(unconfirmed), "fallback":sorted(fallback_keys), "repaired":sorted(repaired)}
+        return self._save(repo, plan_id, revision, files, tasks, gaps, "model", intro, intro_refs,
+                          result=result, started=started)
 
     def generate(self, repo, plan_id, revision):
         """Save a local checklist with repository metadata and excerpts from the current snapshot."""
         files = self.store.files(repo["id"])
         tasks, gaps = build_tasks(files)
         intro = repo.get("description") or f"以下清单整理了 {repo['id']} 的项目说明与安装依据。"
-        return self._save(repo, plan_id, revision, files, tasks, gaps, "evidence", intro)
+        with operations.scope():
+            return self._save(repo, plan_id, revision, files, tasks, gaps, "evidence", intro)
 
-    def _save(self, repo, plan_id, revision, files, tasks, gaps, method, intro, intro_refs=()):
+    def _save(self, repo, plan_id, revision, files, tasks, gaps, method, intro, intro_refs=(), *, result=None, started=None):
         signature = index_signature(repo, files)
         with self.store.db:
             previous = self._read(repo["id"])
@@ -460,11 +520,23 @@ class ChecklistService:
             plan = {"id": str(uuid.uuid4()), "checklistVersion": 3, "appRelease": app_release(), "repo": repo["id"], "sha": repo["sha"], "indexSignature": signature, "indexVersion": repo["indexVersion"],
                     "revision": 1, "createdAt": now(), "updatedAt": now(), "tasks": tasks, "gaps": gaps,
                     "partial": repo.get("partial", False), "fileCount": len(files), "method": method, "introduction": intro}
+            plan["operationId"] = operations.operation_id.get()
+            plan["generationResult"] = result or {"outcome":"success","unconfirmed":[],"fallback":[],"repaired":[]}
+            counts = plan["generationResult"]
+            if method == "model":
+                self.store.db.execute("UPDATE checklist_attempts SET outcome=? WHERE repo=? AND operation_id=?",
+                                      (counts["outcome"],repo["id"],plan["operationId"]))
+            else:
+                self.store.db.execute("DELETE FROM checklist_attempts WHERE repo=?", (repo["id"],))
+            finished = operations.event("checklist.finished", db=self.store.db, after_commit=True, outcome=counts["outcome"], stage=method,
+                             failed_tasks=len(counts["unconfirmed"]), fallback_tasks=len(counts["fallback"]),
+                             repaired_tasks=len(counts["repaired"]), duration_ms=int(1000*(time.monotonic()-started)) if started else 0)
             if intro_refs:
                 plan["introductionSources"] = [{k: v for k, v in r.items() if k != "id"} for r in intro_refs]
             if tid := telemetry.trace_id():
                 plan["traceId"] = tid
             self.store.db.execute("INSERT INTO checklists VALUES (?,?) ON CONFLICT(repo) DO UPDATE SET payload=excluded.payload", (repo["id"], json.dumps(plan, ensure_ascii=False)))
+        operations.publish(finished)
         return self.view(repo)
 
     def update(self, repo, body):

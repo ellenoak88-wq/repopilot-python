@@ -16,7 +16,7 @@ from .document_index import DocumentIndexes
 
 TABLES = ('repositories','files','sessions','chats','project_sections','repo_sections','repo_preferences',
           'upstream_checks','update_notes','update_dismissals','session_compactions',
-          'checklists','discovery_cache','vector_indexes','vector_batches','routed_vector_indexes','routed_vector_batches',
+          'checklists','checklist_attempts','operation_events','runtime_settings','discovery_cache','vector_indexes','vector_batches','routed_vector_indexes','routed_vector_batches',
           'document_permissions', *(table for kind in DOCUMENT_TYPES for table in index_tables(kind)))
 ORDERED = {'repositories','sessions','project_sections'}
 MARK = 'sqlite-import-v1'
@@ -75,8 +75,8 @@ def migrate(source):
                 if not total or count != total[0]:
                     raise ValueError(f'{table} 行数校验失败。')
                 counts[table] = count
-                if table in ORDERED or table == 'chats':
-                    col = 'id' if table == 'chats' else 'rowid'
+                if table in ORDERED or table in ('chats','operation_events'):
+                    col = {'chats':'id','operation_events':'seq'}.get(table,'rowid')
                     pg.execute(f"SELECT setval(pg_get_serial_sequence('{table}','{col}'),coalesce(max({col}),1),count(*)>0) FROM {table}")
         pg.execute('INSERT INTO storage_migrations(name) VALUES (?)', (MARK,))
         return counts

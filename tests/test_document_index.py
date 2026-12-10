@@ -116,8 +116,13 @@ async def test_cancel_persists_across_restart_and_clear_survives_sync(tmp_path):
     repo = store.save_repository(META, FILES)
     service = DocumentIndexes(HybridRetrieval(store, FakeEmbedder()))
     service.prepare(repo)
+    oid = service.view(repo)["types"]
+    oid = next(t["operationId"] for t in oid if t["kind"] == "markdown")
     service.change(repo,"cancel","markdown")
     await service.close()
+    from repopilot.operations import timeline
+    events = timeline(store.db, oid)
+    assert [(e["event"], e.get("outcome")) for e in events] == [("index.queued", None), ("index.finished", "cancelled")]
     restarted = DocumentIndexes(HybridRetrieval(store, FakeEmbedder()))
     restarted.prepare(repo)
     restarted.resume(repo)

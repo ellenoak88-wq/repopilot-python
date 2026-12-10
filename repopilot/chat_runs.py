@@ -4,6 +4,7 @@ import os
 import time
 from datetime import datetime
 
+from . import operations
 from .trajectory import DDL, Trajectory
 from .execution_view import USAGE_KEYS
 from .model_resilience import ModelCircuits
@@ -133,8 +134,10 @@ class ChatRuns:
             if self.active(repo, session):
                 raise RunConflict("此会话已有问答任务，请继续或停止该任务。")
             self.require_capacity(foreground)
+            request = {**request, "requestId": operations.request_id.get(), "submittedAt": self.clock()}
             self.db.execute("INSERT INTO chat_runs(id,repo,session_id,request,state,updated_at) VALUES (?,?,?,?,'queued',?)",
                             (run_id, repo, session, dumps(request), self.clock()))
+            operations.event("chat.queued", db=self.db, identifier=run_id, model=request.get("model"))
             return self.view(self.row(run_id))
 
     def _append(self, row, events):
@@ -245,6 +248,7 @@ class ChatRuns:
                 self._transition(row, "queued")
             elif action == "stop" and state in ACTIVE:
                 self._transition(row, "cancelled")
+                operations.event("chat.finished", db=self.db, identifier=run_id, outcome="cancelled")
             elif (action == "pause" and state in {"paused", "pausing"}
                   or action == "resume" and state in {"queued", "running"}
                   or action == "stop" and state == "cancelled"):
@@ -288,7 +292,10 @@ class ChatRuns:
             epoch = row["epoch"] + 1
             self.db.execute("UPDATE chat_runs SET epoch=? WHERE id=?", (epoch, run_id))
             self._transition(row, "running", lease=now + LEASE_SECONDS)
-            return epoch, json.loads(row["request"])
+            request = json.loads(row["request"])
+            request["queueMs"] = max(0, int((now-row["updated_at"])*1000))
+            request["claimStage"] = "takeover" if row["state"] == "running" else "start"
+            return epoch, request
 
     def _owned(self, run_id, epoch):
         row = self.row(run_id, locked=True)
@@ -354,11 +361,14 @@ class ChatRuns:
             ledger = self.trajectory.steps(run_id)
             if ledger:
                 payload = {**payload, "executionVersion": 1, "executionSteps": ledger}
-            saved = self.store.add_chat(run["repo"], {**payload, "runId": run_id}, run["sessionId"], in_transaction=True)
+            saved = self.store.add_chat(run["repo"], {**payload, "runId": run_id, "operationId":run_id}, run["sessionId"], in_transaction=True)
             self.db.execute("UPDATE chat_runs SET state='done',lease_until=0 WHERE id=?", (run_id,))
             self._append(row, [*events, {"type": "done", "result": saved}])
             self._clear_checkpoints(run_id)
-            return saved
+            finished = operations.event("chat.finished", db=self.db, identifier=run_id, after_commit=True, outcome="success", attempt=epoch,
+                             duration_ms=int(1000*(self.clock()-json.loads(row["request"]).get("submittedAt",row["updated_at"]))))
+        operations.publish(finished)
+        return saved
 
     def fail(self, run_id, epoch, message):
         with self.db:
@@ -366,7 +376,10 @@ class ChatRuns:
             self.db.execute("UPDATE chat_runs SET state='failed',lease_until=0 WHERE id=?", (run_id,))
             changes = self.trajectory.interrupt(run_id, "failed", self.clock(), message)
             self._append(row, [*changes, {"type": "error", "error": message}])
+            finished = operations.event("chat.finished", db=self.db, identifier=run_id, after_commit=True, outcome="failed", attempt=epoch)
             self._clear_checkpoints(run_id)
+
+        operations.publish(finished)
 
     def _clear_checkpoints(self, run_id):
         """Release execution-only state after the terminal answer or failure is committed."""

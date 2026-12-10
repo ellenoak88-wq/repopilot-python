@@ -84,8 +84,22 @@ class Signals:
             buckets = (.005, .025, .1, .25, .5, 1, 2, 5, 10, 30, 60, 120, 300)
             self.metrics = MeterProvider(resource=resource, metric_readers=[reader], shutdown_on_exit=False,
                 views=[View(instrument_name="repopilot.operation.duration",
-                            aggregation=ExplicitBucketHistogramAggregation(boundaries=buckets))])
+                            aggregation=ExplicitBucketHistogramAggregation(boundaries=buckets)),
+                       View(instrument_name="repopilot.chat.queue", aggregation=ExplicitBucketHistogramAggregation(boundaries=buckets))])
             meter = self.metrics.get_meter("repopilot")
+        disk_probe = os.getenv("REPOPILOT_DOCKER_DISK_PROBE")
+        if disk_probe and metrics_endpoint and service == "repopilot":
+            from shutil import disk_usage
+            from opentelemetry.metrics import Observation
+            def disk_percent(options):
+                try:
+                    capacity = disk_usage(disk_probe)
+                except OSError:
+                    return []
+                return [Observation(100 * capacity.used / capacity.total)]
+            meter.create_observable_gauge("repopilot.docker.disk.percent", callbacks=[disk_percent])
+        self.business = meter.create_counter("repopilot.business.events")
+        self.queue_duration = meter.create_histogram("repopilot.chat.queue", unit="s")
         self.operations = meter.create_counter("repopilot.operations", description="Completed operations by outcome")
         self.duration = meter.create_histogram("repopilot.operation.duration", unit="s")
         self.hits = meter.create_histogram("repopilot.retrieval.results", description="Results per returned retrieval batch")
@@ -164,6 +178,15 @@ def record_hits(channel, count):
 
 
 def record_tokens(usage):
+    """Record token counts when the provider supplies usage for a model call."""
+    if not isinstance(usage, dict):
+        return
+    from . import operations
+    if operations.operation_id.get():
+        counts = [usage.get(k, usage.get(legacy)) for k, legacy in
+                  (("input_tokens","prompt_tokens"),("output_tokens","completion_tokens"))]
+        if all(type(n) is int and n >= 0 for n in counts):
+            operations.event("model.usage", tokens=sum(counts))
     signals = current.get()
     if signals:
         details = {}
@@ -195,8 +218,11 @@ def capture(field, value):
 
 
 @contextmanager
-def observation(name, kind, inputs, model=None):
+def observation(name, kind, inputs, model=None, *, provider=None):
     """Trace a real tool or generation inside the current run, scoped to this attempt."""
+    from . import operations
+    started = time.monotonic()
+    outcome = "success"
     token = observation_content.set(None)
     try:
         with operation(name) as span:
@@ -205,7 +231,13 @@ def observation(name, kind, inputs, model=None):
                 span.set_attribute("langfuse.observation.model.name", model)
             capture("input", inputs)
             yield span
+    except (Exception, asyncio.CancelledError) as exc:
+        outcome = "cancelled" if isinstance(exc, asyncio.CancelledError) else "failed"
+        raise
     finally:
+        if operations.operation_id.get():
+            operations.event("tool.finished" if kind == "tool" else "model.finished", tool=name if kind=="tool" else None,
+                             model=model, provider=provider, outcome=outcome, duration_ms=int(1000*(time.monotonic()-started)))
         observation_content.reset(token)
 
 
@@ -251,7 +283,11 @@ class RequestSpans:
         if path.startswith("/admin/api/feedback/") and path.rsplit("/", 1)[-1].isdigit():
             path = "/admin/api/feedback/{number}"
         elif path not in ROUTES:
-            return await self.app(scope, receive, send)
+            token = current.set(signals)
+            try:
+                return await self.app(scope, receive, send)
+            finally:
+                current.reset(token)
         method = scope["method"] if scope["method"] in ("GET", "POST") else "OTHER"
         token = current.set(signals)
         try:

@@ -9,7 +9,7 @@ from urllib.parse import quote
 import httpx
 
 from .execution_view import usage_snapshot, tool_preview, line_ranges
-from . import telemetry
+from . import operations, telemetry
 from .answer_writer import compose_answer, writing_packet
 from .chat_history import TOOLS as HISTORY_TOOLS
 from .context_budget import RECOVERY_EXCERPT, handoff, packed, policy, prepare_round, request_size
@@ -364,7 +364,7 @@ async def ask_agent(*, repo, files, question, history=None, config=None, on_even
 
             async def request_round():
                 started = perf_counter()
-                with telemetry.observation("llm.round", "generation", body, config["model"]) as span:
+                with telemetry.observation("llm.round", "generation", body, config["model"], provider=operations.provider_label(config["base"])) as span:
                     streaming = False
                     try:
                         async with asyncio.timeout(120):
@@ -525,6 +525,7 @@ async def ask_agent(*, repo, files, question, history=None, config=None, on_even
                     if name == "review_facts":
                         inquiry.review_checks.clear()
                     started = perf_counter()
+                    invoked = False
                     try:
                         args = json.loads(call["function"].get("arguments") or "{}")
                         if not isinstance(args, dict):
@@ -545,6 +546,7 @@ async def ask_agent(*, repo, files, question, history=None, config=None, on_even
                             fact = args.get("fact")
                             if type(fact) is int and (fact in inquiry.checked or fact in inquiry.closed_gaps):
                                 raise ValueError(f"第 {fact} 项已处理，请仅补查仍需修正的事实编号")
+                        invoked = True
                         with telemetry.observation("agent." + name, "tool", args):
                             if name in ("search_history", "read_history") and history_view:
                                 output = history_view.read(args) if name == "read_history" else history_view.search(args)
@@ -568,6 +570,10 @@ async def ask_agent(*, repo, files, question, history=None, config=None, on_even
                         elif name == "read_file":
                             remember("读取原文", [output])
                     except (ValueError, KeyError, TypeError) as e:
+                        if not invoked:
+                            known = {t["function"]["name"] for t in available}
+                            operations.event("tool.rejected", tool=name if name in known else "unavailable",
+                                             outcome="failed", reason_code=type(e).__name__)
                         record("工具参数需修正", str(e))
                         output = {"error": str(e), "requireLookup": not isinstance(e, CitationRangeError)}
                     return {"toolResult": output, "durationMs": round((perf_counter() - started) * 1000),
