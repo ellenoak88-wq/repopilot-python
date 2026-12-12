@@ -671,7 +671,7 @@ def _workspace_app(*, importer, agent, port, discovery_transport, embedder, comp
                         return freeze(store, body)
                     if path.endswith("/blind-run"):
                         return await blind_run(store, body, agent, documents)
-                    return await measure(store, body)
+                    return await measure(store, body, documents=documents)
                 if path == "/api/feedback":
                     try:
                         fields = body.get("attachments")

@@ -76,7 +76,13 @@ def validate_submission(data):
 
 async def forward_feedback(data):
     """Freeze authorized evidence pending delivery and confirm it only on a valid receipt."""
+    local_request = data
+    if "includeContext" in data:
+        data = {k:v for k,v in data.items() if k != "includeContext"}
     validate_submission(data)
+    if "includeContext" in local_request and (local_request["includeContext"] is not True
+            or data.get("consent", {}).get("target") != "turn" or not data["consent"]["model"]):
+        raise ValueError("历史复现需要单独授权模型核对回答。")
     endpoint = os.getenv("FEEDBACK_SERVICE_URL", "").strip().rstrip("/")
     if not endpoint:
         raise ValueError("尚未配置反馈中心，请联系此实例的维护者。")
@@ -95,7 +101,7 @@ async def forward_feedback(data):
                 if received:
                     delivered(local, data["requestId"])
                 else:
-                    capture(local, data)
+                    capture(local, local_request)
             finally:
                 local.db.close()
         await run_in_threadpool(update_capture)

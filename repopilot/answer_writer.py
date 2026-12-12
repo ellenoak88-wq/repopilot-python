@@ -1,6 +1,7 @@
 """Compose Markdown from the user's question and the investigation's checked material."""
 import asyncio
 import re
+from dataclasses import dataclass
 from time import perf_counter
 
 import httpx
@@ -21,7 +22,33 @@ INSTRUCTIONS = (
 )
 
 
-def writing_packet(question, facts, findings, config, output_limit):
+@dataclass(frozen=True)
+class AnswerRequirements:
+    """Carry explicit user preferences across follow-ups without treating older answers as evidence."""
+    context: str
+    citations: bool
+
+    @classmethod
+    def from_dialogue(cls, question, history):
+        """Extract bounded formatting hints, honoring the latest explicit citation preference."""
+        prior = []
+        if history and re.search(r"沿用|继续|接着|刚才|上[一轮次]|相同格式|照旧|如上|同样|之前|同上|as before|continue|same format", question, re.I):
+            for turn in history[-3:]:
+                prior.append(turn.get("question", "")[:600])
+            headings = re.findall(r"^#{1,6}\s+(.{1,100})$", history[-1].get("answer", ""), re.M)
+            if headings:
+                prior.append("上轮小标题 " + " / ".join(headings[:8]))
+        hints = re.sub(r"\[S\d+\]", "", "\n".join(prior))
+        citations = False
+        for text in [*prior[:min(3, len(history or []))], question]:
+            if re.search(r"(?:不需要|不要|不用|无需|不必|取消|省略|去掉|不加).{0,6}(?:引用|出处|来源)|without citations", text, re.I):
+                citations = False
+            elif re.search(r"引用|标注.{0,5}(?:出处|来源)|附上.{0,5}(?:出处|来源)|cite\b|citations?", text, re.I):
+                citations = True
+        return cls(hints, citations)
+
+
+def writing_packet(question, facts, findings, config, output_limit, requirements=None, correction=""):
     """Group checked excerpts with their file and finding. For gaps send only the fact being investigated."""
     sections = []
     for row in findings:
@@ -36,16 +63,23 @@ def writing_packet(question, facts, findings, config, output_limit):
                          f"{proof['quote']}")
         sections.append("\n\n".join(lines))
     material = "\n\n".join(sections)
+    hints = ""
+    if requirements and requirements.context:
+        hints = ("以下历史内容仅供衔接指代和格式，不作事实依据。本轮明确要求优先。\n"
+                 + requirements.context + "\n\n")
+    if correction:
+        hints += f"上次撰写未通过校验。{correction}。请用下列材料的有效编号就近标注来源。\n"
     messages = [{"role": "system", "content": INSTRUCTIONS},
-                {"role": "user", "content": f"用户原问题\n{question}\n\n调查材料\n{material}"}]
+                {"role": "user", "content": f"{hints}用户原问题\n{question}\n\n调查材料\n{material}"}]
     return text_packet(messages, config, output_limit, use_effort=True)
 
 
-async def compose_answer(endpoint, packet, config, transport, retry, allowed):
+async def compose_answer(endpoint, packet, config, transport, retry, allowed, require_citations=False):
     """Make one tool-free call. Return a replayable outcome and usage even when its draft is rejected."""
     usage = {}
     draft = ""
     reason = ""
+    repairable = False
     started = perf_counter()
     try:
         async with asyncio.timeout(120):
@@ -54,9 +88,14 @@ async def compose_answer(endpoint, packet, config, transport, retry, allowed):
         ids = list(dict.fromkeys(re.findall(r"\[(S\d+)\]", draft)))
         unknown = [sid for sid in ids if sid not in allowed]
         if unknown:
-            reason = "回答引用了未提供的来源：" + "、".join(unknown)
+            reason = "回答引用了未提供的来源：" + "、".join(unknown)[:240]
+            repairable = True
+        elif allowed and require_citations and not ids:
+            reason = "用户要求引用，但正文缺少来源编号"
+            repairable = True
     except ProviderRequestError as exc:
         reason = str(exc)
     except (TimeoutError, httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError, IndexError) as exc:
         reason = f"未取得完整的撰写结果（{type(exc).__name__}）"
-    return {"draft": draft, "reason": reason, "usage": usage, "elapsedMs": round((perf_counter() - started) * 1000)}
+    return {"draft": draft, "reason": reason, "repairable": repairable,
+            "usage": usage, "elapsedMs": round((perf_counter() - started) * 1000)}

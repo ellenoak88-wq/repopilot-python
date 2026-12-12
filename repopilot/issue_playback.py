@@ -81,7 +81,8 @@ def replay_citations(obj):
     return {"verdict": "unknown", "reason": "各项引文均与已读原文一致，语义正确性仍需结合反馈判断。"}
 
 
-async def playback(action, repo, obj, files, spec):
+async def playback(action, repo, obj, files, spec, *, documents=None):
+    """Keep contextual replay distinct from independent blind evaluation in each result."""
     if action == "issue-stage" and captured_facts(obj):
         return replay_citations(obj)
     config = {"base":os.getenv("ISSUE_MODEL_BASE","").rstrip("/"), "key":os.getenv("ISSUE_MODEL_KEY",""),
@@ -90,7 +91,10 @@ async def playback(action, repo, obj, files, spec):
         return {"verdict":"unknown","reason":"维护者评审模型未配置。"}
     transport = Budget()
     try:
-        return await run(action, repo, obj, files, spec, config, transport)
+        result = await run(action, repo, obj, files, spec, config, transport, documents=documents)
+        if action == "issue-run" and obj.get("kind") == "turn":
+            result["mode"] = "contextual" if "replayContext" in obj else "blind"
+        return result
     except httpx.HTTPError:
         return {"verdict":"unknown","reason":"模型服务不可用。"}
     finally:
@@ -109,7 +113,49 @@ def checklist_verdict(previous, measured):
     return "unknown"
 
 
-async def run(action, repo, obj, files, spec, config, transport):
+async def contextual_answer(repo, files, context, config, transport, documents):
+    """Restore only authorized pre-turn messages and require the original semantic index contract."""
+    from .chat_history import ChatHistory
+    from .store import Store
+    if context is None:
+        return None
+    kinds = context.get("documentTypes", [])
+
+    def available():
+        if not kinds:
+            return True
+        if documents is None or context.get("documentContract") != documents.contract:
+            return False
+        live = documents.store.get(repo["id"])
+        return bool(live and live["indexVersion"] == repo["indexVersion"]
+                    and set(kinds).issubset(documents.ready(live)))
+
+    if not available():
+        return None
+    local = Store(":memory:")
+    try:
+        kwargs = dict(history=context.get("recent"), summary=context.get("summary"),
+                      continuation=context.get("handoff"), compose_final=context.get("composeFinal", False))
+        if context.get("contextPolicy") == "v2":
+            local.db.executemany("INSERT INTO chats(id,repo,payload,session_id) VALUES (?,?,?,'snapshot')",
+                                 [(tid,repo["id"],json.dumps(turn)) for tid,turn in context["turns"]])
+            kwargs.update(context_policy=context["budget"], previous_summary=context["previousSummary"],
+                          history_archive=context["archive"], last_investigation=context["lastInvestigation"],
+                          history_view=ChatHistory(local, repo["id"], "snapshot", context["historyUntil"]))
+        if kinds:
+            async def search(query, limit=6, path_filter=""):
+                if not available():
+                    raise ValueError("原始语义索引已变化。")
+                return await documents.search(repo, query, limit, path_filter, permitted=kinds)
+            kwargs.update(document_search=search, document_types=kinds)
+        result = await ask_agent(repo=repo, files=files, question=context["effectiveQuestion"],
+                                 config=config, transport=transport, **kwargs)
+        return result if available() else None
+    finally:
+        local.close()
+
+
+async def run(action, repo, obj, files, spec, config, transport, *, documents=None):
     """Run an isolated investigation with the original object scope and a separate provider budget."""
     question = obj.get("question", "")
     if action == "issue-stage":
@@ -154,8 +200,13 @@ async def run(action, repo, obj, files, spec, config, transport):
         if not files or obj.get("kind") != "turn":
             return {"verdict":"unknown","reason":"此对象没有可用于对话盲测的固定仓库和原问题。"}
         # No report, gold, original sources, feedback description or previous answer in the blind input.
-        result = await ask_agent(repo=repo, files=files, question=question,
-                                 config=config, transport=transport)
+        if "replayContext" in obj:
+            result = await contextual_answer(repo, files, obj["replayContext"], config, transport, documents)
+            if result is None:
+                return {"verdict":"unknown","reason":"缺少原始上下文或同版本语义索引，无法复现。"}
+        else:
+            result = await ask_agent(repo=repo, files=files, question=question,
+                                     config=config, transport=transport)
         answer = result["answer"]
         report = check(repo, {**result,"question":question}, files, spec)
         if report.get("expected") or report["stage"] == "回答引用":

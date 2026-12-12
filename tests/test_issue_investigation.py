@@ -115,6 +115,23 @@ async def test_stage_rechecks_frozen_reads_without_model_credentials():
     assert result["verdict"] == "fail" and "逐字" in result["reason"]
 
 
+async def test_contextual_replay_restores_only_prior_history_and_rejects_missing_index(monkeypatch):
+    async def agent(**kwargs):
+        assert kwargs["history_view"].read({"turn_id":1})["text"] == "上轮回答"
+        assert kwargs["previous_summary"] == "早期摘要"
+        assert kwargs["question"] == "按上轮格式继续"
+        assert kwargs["context_policy"]["input"] == 8000
+        return {"answer":"ok"}
+    monkeypatch.setattr(issue_playback, "ask_agent", agent)
+    context = dict(effectiveQuestion="按上轮格式继续",contextPolicy="v2",budget={"input":8000},previousSummary="早期摘要",
+                   archive=None,lastInvestigation=None,historyUntil=1,turns=[[1,{"answer":"上轮回答"}]])
+    async def answer():
+        return await issue_playback.contextual_answer({"id":"a/b"}, [], context, {}, None, None)
+    assert (await answer())["answer"] == "ok"
+    context["documentTypes"] = ["markdown"]
+    assert await answer() is None
+
+
 def test_catalog_unordered_duplicates_and_extra():
     gold={"技能":{"alpha-one","beta-two"},"命令":{"/first","/second"}}
     result=score_catalog(gold,"**斜杠命令**\n/second、/first、/first、/third\n**技能**\n\x60beta-two\x60、alpha-one、banana")

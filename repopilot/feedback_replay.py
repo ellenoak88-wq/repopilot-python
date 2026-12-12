@@ -32,10 +32,11 @@ def authorized_turn(store, ref):
     return row["repo"], turn
 
 
-async def measure(store, spec):
+async def measure(store, spec, *, documents=None):
+    """Measure a frozen turn, supplying live indexes only for version-checked contextual replay."""
     if str(spec.get("action", "")).startswith("issue-"):
         from .issue_capture import inspect_issue
-        return await inspect_issue(store, spec)
+        return await inspect_issue(store, spec, documents)
     item = authorized_turn(store, spec.get("ref"))
     if not item:
         return {"missing": "缺少已授权的原始回答，或该回答已删除。"}

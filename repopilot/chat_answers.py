@@ -67,6 +67,7 @@ class ChatAnswers:
             "provider": hashlib.sha256(config["base"].encode()).hexdigest(), "trace": telemetry.outgoing_headers(),
             **context,
             "documentTypes": self.documents.ready(repo),
+            "documentContract": getattr(self.documents, "contract", None),
         }
 
     @telemetry.measured("chat.answer")
@@ -90,7 +91,7 @@ class ChatAnswers:
                 raise ValueError("源码版本已变化，请重新提问。")
             indexed_files = store.files(repo["id"])
         async def document_search(query, limit=6, path_filter=""):
-            return await self.documents.search(repo, query, limit, path_filter)
+            return await self.documents.search(repo, query, limit, path_filter, permitted=request["documentTypes"])
         retry = ChatRetry(config, self.circuits, prior=progress.retry_history if progress else ())
         kwargs: dict[str, Any] = dict(repo=repo, files=indexed_files, question=question, retry=retry,
                       history=recent, summary=summary, config=config)

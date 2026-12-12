@@ -61,6 +61,40 @@ def get_turn(store, ref):
     return {**repo, "sha": obj.get("repoSha")}, obj, files
 
 
+def freeze_context(store, ref, obj):
+    """Copy only pre-turn input and eligible history on explicit opt-in. Never freeze provider credentials."""
+    from .chat_history import ChatHistory
+    chat = store._one("SELECT repo,session_id,payload FROM chats WHERE id=?", (int(ref.split(".")[0]),))
+    if not chat:
+        return None
+    run = store._one("SELECT request FROM chat_runs WHERE id=? AND repo=? AND session_id=?",
+                     (json.loads(chat["payload"]).get("runId"), chat["repo"], chat["session_id"]))
+    if not run:
+        return None
+    req = json.loads(run["request"])
+    if req.get("indexVersion") != obj.get("indexVersion") or req.get("historyUntil", 0) >= int(ref.split(".")[0]):
+        return None
+    keys = ("effectiveQuestion", "recent", "summary", "handoff", "contextPolicy", "budget", "previousSummary",
+            "lastInvestigation", "archive", "historyUntil", "documentTypes", "documentContract", "composeFinal")
+    context = {k:req[k] for k in keys if k in req}
+    history = ChatHistory(store, chat["repo"], chat["session_id"], req.get("historyUntil", 0))
+    turns = []
+    size = 0
+    for tid, q, a, sha, version in history.rows():
+        raw = store.db.execute(f"SELECT payload FROM chats WHERE {history.where} AND id=?", (*history.params, tid)).fetchone()
+        if not raw:
+            return None
+        record = json.loads(raw[0])
+        turn = dict(question=q, answer=a, repoSha=sha, indexVersion=version,
+                    investigationRecord=record.get("investigationRecord"), continuationState=record.get("continuationState"),
+                    sources=[{k:s.get(k) for k in ("id","path","start","end")} for s in record.get("sources",[])])
+        size += len(json.dumps(turn, ensure_ascii=False).encode())
+        if size > 2_000_000:
+            raise ValueError("历史记录超过 2 MB，请取消历史复现后使用单题盲测。")
+        turns.append((tid, turn))
+    return {**context, "turns": turns}
+
+
 def capture(store, data):
     """Freeze the authorized scope. Identical retries extend only a pending delivery window."""
     policy = data["consent"]
@@ -80,6 +114,8 @@ def capture(store, data):
             return
         if spec.get("reviewRef"):
             repo, obj, files = get_turn(store, spec["reviewRef"])
+            if data.get("includeContext") and policy["model"]:
+                obj["replayContext"] = freeze_context(store, spec["reviewRef"], obj)
         elif policy["target"] == "checklist":
             repo = store.get(spec.get("project"))
             if not repo:
@@ -143,7 +179,8 @@ def _remove(store, ref, *, released):
             (SELECT 1 FROM issue_captures WHERE digest=?)""", (row["digest"], row["digest"]))
 
 
-async def inspect_issue(store, body):
+async def inspect_issue(store, body, documents=None):
+    """Return a local diagnosis or spend a single authorized run slot for the selected replay mode."""
     action = body["action"]
     if action == "issue-history":
         repo, obj, files = get_turn(store, body.get("ref"))
@@ -176,7 +213,7 @@ async def inspect_issue(store, body):
     from .issue_playback import playback
     try:
         async with asyncio.timeout(150):
-            result = await playback(action, repo, obj, files, spec)
+            result = await playback(action, repo, obj, files, spec, documents=documents)
     except (TimeoutError, ValueError, KeyError, TypeError, IndexError, OSError) as exc:
         result = {"verdict":"unknown", "reason": "回放无法完成：" + type(exc).__name__}
     result["release"] = app_release()

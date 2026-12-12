@@ -14,6 +14,7 @@ export function openFeedback(host, {repo,appRelease,session,turns,plan,api}) {
     <label>问题说明<textarea data-description required maxlength="4000" rows="3" placeholder="你遇到了什么？原本预期是什么？"></textarea></label>
     <fieldset><legend>调查授权</legend><label><input type="checkbox" data-bound>冻结所选回答或清单、当时的证据和仓库版本供本机核对。清单需附仓库名和定位信息。</label>
     <label><input type="checkbox" data-model disabled>允许维护者的模型服务读取本次问题、回答及相关仓库片段，运行一次诊断和一次端到端验证</label>
+    <label><input type="checkbox" data-context disabled>复现追问时，允许本机冻结此前会话及摘要，并向评审模型提供相关历史内容。未勾选时仅单题盲测。</label>
     <label><input type="checkbox" data-keep disabled>保存为长期回归用例，允许维护者再次运行已授权的验证</label></fieldset>
     <fieldset><legend>发送到维护者后台的附件</legend><p>勾选要发送的内容，可在预览前编辑或删减。</p><div data-fields></div></fieldset></section>
     <section data-review hidden><h3>发送预览</h3><div data-preview></div></section>
@@ -36,7 +37,8 @@ export function openFeedback(host, {repo,appRelease,session,turns,plan,api}) {
     get('picker').hidden=!target.length;fields();
   }
   function fields(){
-    for(const key of ['bound','model','keep'])get(key).checked=false;
+    for(const key of ['bound','model','keep','context'])get(key).checked=false;
+    get('context').disabled=true;
     get('model').disabled=get('keep').disabled=true;
     const root=get('fields');root.replaceChildren();
     function add(key,value='',editable=false){
@@ -125,12 +127,17 @@ export function openFeedback(host, {repo,appRelease,session,turns,plan,api}) {
     const bound=get('bound').checked;
     const kind=bound && category.value==='checklist' && plan && !plan.failedAttempt && attachments.project && attachments.version?'checklist':bound && attachments.reviewRef?'turn':'none';
     if(kind==='none')delete attachments.reviewRef;
-    return {consent:{target:kind,model:kind!=='none' && get('model').checked,regression:kind!=='none' && get('keep').checked},category:category.value,description:get('description').value.trim(),attachments};
+    const includeContext=kind==='turn' && get('model').checked && get('context').checked;
+    return {...(includeContext?{includeContext}:{}),consent:{target:kind,model:kind!=='none' && get('model').checked,regression:kind!=='none' && get('keep').checked},category:category.value,description:get('description').value.trim(),attachments};
   }
   function review(show){
     step=show?'review':'edit';get('compose').hidden=show;get('review').hidden=!show;
     get('back').hidden=!show;get('submit').textContent=show?'确认发送':'预览反馈';get('status').textContent='';
   }
+  get('model').onchange=()=>{
+    get('context').disabled=!get('model').checked || !['answer','retrieval'].includes(category.value);
+    if(get('context').disabled)get('context').checked=false;
+  };
   get('bound').onchange=()=>{
     const ref=get('fields').querySelector('[data-field="reviewRef"]');if(ref)ref.checked=get('bound').checked;
     if(!get('bound').checked)get('model').checked=get('keep').checked=false;
@@ -141,6 +148,7 @@ export function openFeedback(host, {repo,appRelease,session,turns,plan,api}) {
       }
     }
     get('model').disabled=get('keep').disabled=!get('bound').checked;
+    get('model').onchange();
   };
   category.onchange=options;target.onchange=fields;get('back').onclick=()=>review(false);
   let dirty=false;
@@ -156,6 +164,7 @@ export function openFeedback(host, {repo,appRelease,session,turns,plan,api}) {
     if(step==='edit'){
       if(new TextEncoder().encode(key).length>92000){get('status').textContent='附件过大，请删减后预览。';return;}
       const preview=get('preview');preview.replaceChildren(element('strong',types[values.category]),element('p',values.description));
+      if(values.includeContext)preview.append(element('p','历史复现已授权。评审模型可以读取此前的会话内容。'));
       preview.append(element('p',values.consent.target==='none'?'仅提交所选附件。':[
         '已绑定当前对象及其仓库快照',values.consent.model?'允许维护者模型核对':'仅本地核对',
         values.consent.regression?'保留回归用例':'仅本次调查，结束后释放本地调查快照'].join(' · ')));

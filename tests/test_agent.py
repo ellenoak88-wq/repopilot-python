@@ -73,6 +73,35 @@ async def test_text_only_reply_can_continue_search_or_submit(text_reply, after_r
     assert checked and "安装说明" in result["answer"]
 
 
+@pytest.mark.parametrize("repair", [True, False])
+async def test_followup_writer_keeps_format_and_repairs_missing_citations_once(repair):
+    from repopilot.context_budget import policy
+    config = {"model":"deepseek-flash","base":"https://test.invalid","key":"test"}
+    calls = iter(investigation_calls("README.md", "# Install", "安装说明"))
+    drafts = []
+    def provider(request):
+        packet = json.loads(request.content)
+        if "tools" in packet:
+            return provider_reply(next(calls))
+        drafts.append(packet["messages"][-1]["content"])
+        content = "修订 [S2]" if repair and len(drafts)>1 else "遗漏引文"
+        return httpx.Response(200,json={"choices":[{"message":{"content":content},"finish_reason":"stop"}]})
+    result = await ask_agent(repo=REPO, files=FILES, question="沿用刚才的格式，讲讲安装。",
+                             history=[{"question":"需要引用，保留兼容性矩阵XYZ","answer":"## 安装步骤\n旧内容 [S99]"}],
+                             config=config, context_policy=policy(config), transport=httpx.MockTransport(provider))
+    assert len(drafts)==2 and "缺少来源编号" in drafts[1]
+    assert all("兼容性矩阵XYZ" in d and "安装步骤" in d and "[S99]" not in d for d in drafts)
+    assert result["evidenceSnapshot"]["citedIds"]==["S2"]
+    assert ("修订" if repair else "安装说明") in result["answer"]
+
+
+def test_current_question_overrides_prior_style():
+    from repopilot.answer_writer import AnswerRequirements
+    history = [{"question":"需要引用", "answer":"## 旧标题"}]
+    assert not AnswerRequirements.from_dialogue("继续，省略引用", history).citations
+    assert not AnswerRequirements.from_dialogue("另一个问题", history).context
+
+
 def test_writing_material_keeps_each_operation_with_its_own_proof():
     facts = ["打包结果", "安装参数", "生产规模"]
     rows = [
@@ -122,7 +151,9 @@ async def test_writer_uses_checked_excerpts_and_only_checks_referenced_ids(model
     result = await ask_agent(repo=REPO, files=FILES, question=question,
                              config={"key": "test", "base": "https://fixture.invalid", "model": model},
                              transport=httpx.MockTransport(provider))
-    assert len(calls) == 4 and result["usage"]["requests"] == 4 and result["usage"]["output"] == 9
+    count = 5 if "[S1]" in draft else 4
+    assert len(calls) == result["usage"]["requests"] == count
+    assert result["usage"]["output"] == 9 * (count - 3)
     if "[S1]" in draft:
         assert "安装说明" in result["answer"] and draft not in result["answer"]
         assert result["evidenceSnapshot"]["citedIds"] == ["S2"]

@@ -182,9 +182,10 @@ class DocumentIndexes:
             version=? AND model=? AND enabled=1 AND state='ready'""",
             (repo["id"], repo["indexVersion"], self.contract))]
 
-    async def search(self, repo, query, limit=6, path_filter=""):
+    async def search(self, repo, query, limit=6, path_filter="", *, permitted=None):
+        """Search ready kinds, optionally limited to the permissions frozen at submission."""
         hits = []
-        kinds = self.ready(repo)
+        kinds = [k for k in self.ready(repo) if permitted is None or k in permitted]
         if not kinds:
             return []
         try:
