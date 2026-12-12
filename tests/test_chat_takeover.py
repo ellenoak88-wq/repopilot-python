@@ -87,6 +87,9 @@ async def test_takeover_reuses_model_and_tools(backend, request, tmp_path, monke
             diag = await client.get("/api/operations", params={"id":uid})
             events = diag.json()["events"]
             assert [e["stage"] for e in events if e["event"] == "chat.claimed"] == ["start","takeover"]
+            initial, reclaimed = [e for e in events if e["event"] == "chat.claimed"]
+            assert "queue_ms" in initial and "takeover_ms" not in initial
+            assert "queue_ms" not in reclaimed and reclaimed["takeover_ms"] >= 0
             assert [e["outcome"] for e in events if e["event"] == "chat.finished"] == ["success"]
             assert frames[-1]["result"]["operationId"] == uid
             assert len({e["request_id"] for e in events if e["event"] in ("chat.queued","chat.claimed","chat.finished")}) == 1

@@ -60,11 +60,11 @@ def object_id(value):
     return sha256(f"{active.get() or 'local'}\0{value}".encode()).hexdigest()[:24]
 
 
-_NUMBERS = frozenset("attempt start_line end_line allowed_start allowed_end duration_ms queue_ms first_output_ms files chunks total failed_tasks fallback_tasks repaired_tasks status tokens feedback_number".split())
+_NUMBERS = frozenset("attempt start_line end_line allowed_start allowed_end duration_ms queue_ms takeover_ms first_output_ms files chunks total failed_tasks fallback_tasks repaired_tasks status tokens feedback_number".split())
 _LABELS = frozenset("outcome reason_code stage kind task source repo_id object_id revision model provider tool".split())
 
 
-def event(name, *, db=None, identifier=None, after_commit=False, **fields):
+def event(name, *, db=None, identifier=None, after_commit=False, system=False, **fields):
     """Persist safe fields. Call publish on the returned entry after commit when after_commit is true."""
     oid = identifier or operation_id.get()
     current = operation_id.get()
@@ -73,7 +73,8 @@ def event(name, *, db=None, identifier=None, after_commit=False, **fields):
              "level": "warning" if fields.get("outcome") in ("partial", "failed") or name.endswith("validation_failed") else "info",
              "service": os.getenv("REPOPILOT_LOG_SERVICE", "app"), "environment": os.getenv("REPOPILOT_ENVIRONMENT") or ("production" if os.getenv("PUBLIC_ORIGIN") else "local"),
              "release": app_release(), "operation_id": oid, "request_id": request_id.get(),
-             "parent_operation_id": parent, "actor_id": active.get(), "trace_id": telemetry.trace_id()}
+             "parent_operation_id": parent, "workspace_id": active.get(), "actor_type": "system" if system else "user" if active.get() else "local",
+             "actor_id": None if system else active.get(), "trace_id": telemetry.trace_id()}
     for key, value in fields.items():
         if key in _NUMBERS and type(value) is int:
             entry[key] = value
@@ -100,6 +101,9 @@ def publish(entry):
         signals.business.add(1, labels)
         if "queue_ms" in entry:
             signals.queue_duration.record(entry["queue_ms"] / 1000, {"stage": "chat"})
+        if "takeover_ms" in entry:
+            signals.takeover_duration.record(entry["takeover_ms"] / 1000)
+            signals.takeovers.add(1)
 
 
 def timeline(db, identifier, limit=64):
@@ -120,7 +124,7 @@ def audit_runtime_settings(db):
             return
         db.execute("INSERT INTO runtime_settings(id,digest) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET digest=excluded.digest",
                    (fingerprint,))
-        entry = event("audit.settings_applied", db=db, identifier=str(uuid4()), revision=fingerprint,
+        entry = event("audit.settings_applied", db=db, identifier=str(uuid4()), revision=fingerprint, system=True,
                       stage="changed" if prior else "baseline", outcome="success", after_commit=True)
     publish(entry)
 

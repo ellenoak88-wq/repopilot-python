@@ -326,6 +326,7 @@ class ChecklistService:
         with operations.scope():
             started = time.monotonic()
             with self.store.db:
+                self._expect(self._read(repo["id"]), plan_id, revision)
                 self.store.db.execute("""INSERT INTO checklist_attempts(repo,operation_id,outcome,release) VALUES(?,?,?,?)
                     ON CONFLICT(repo) DO UPDATE SET operation_id=excluded.operation_id,outcome=excluded.outcome,release=excluded.release""",
                     (repo["id"],operations.operation_id.get(),"running",app_release()))
@@ -333,7 +334,8 @@ class ChecklistService:
             try:
                 return await self._generate_model(repo, plan_id, revision, config, transport=transport, started=started)
             except (Exception, asyncio.CancelledError) as exc:
-                outcome = "cancelled" if isinstance(exc, asyncio.CancelledError) else "failed"
+                outcome = ("conflict" if isinstance(exc, ChecklistConflict) else
+                           "cancelled" if isinstance(exc, asyncio.CancelledError) else "failed")
                 with self.store.db:
                     self.store.db.execute("UPDATE checklist_attempts SET outcome=? WHERE repo=? AND operation_id=?",
                                           (outcome, repo["id"], operations.operation_id.get()))
@@ -342,11 +344,11 @@ class ChecklistService:
                 raise
 
     async def _generate_model(self, repo, plan_id, revision, config, *, transport, started):
+        """Prepare and validate batches within generate_model's active operation and attempt."""
         files = self.store.files(repo["id"])
         repaired, unconfirmed, fallback_keys = set(), set(), set()
         alternatives = {}
         tasks, gaps = build_tasks(files, alternatives=alternatives)
-        self._expect(self._read(repo["id"]), plan_id, revision)
         packet_tasks = []
         spare = {}
         for i, task in enumerate(tasks, 1):
@@ -508,6 +510,7 @@ class ChecklistService:
             return self._save(repo, plan_id, revision, files, tasks, gaps, "evidence", intro)
 
     def _save(self, repo, plan_id, revision, files, tasks, gaps, method, intro, intro_refs=(), *, result=None, started=None):
+        """Recheck the revision after inference, then commit plan and operation outcome atomically."""
         signature = index_signature(repo, files)
         with self.store.db:
             previous = self._read(repo["id"])

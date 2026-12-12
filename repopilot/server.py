@@ -190,7 +190,9 @@ def _workspace_app(*, importer, agent, port, discovery_transport, embedder, comp
     async def generate_import_plan(repo, config):
         try:
             await checklists.generate_model(repo, None, 0, config)
-        except (ValueError, ChecklistConflict) as exc:
+        except ChecklistConflict:
+            return
+        except ValueError as exc:
             checklist_errors[repo["id"]] = str(exc)
         finally:
             if checklist_jobs.get(repo["id"]) is asyncio.current_task():
@@ -211,11 +213,15 @@ def _workspace_app(*, importer, agent, port, discovery_transport, embedder, comp
             store.db.execute("UPDATE checklist_attempts SET outcome='failed' WHERE outcome='running'")
         operations.audit_runtime_settings(store.db)
         operations.event("service.ready", stage="workspace", outcome="success")
-        for rid, in store.db.execute("SELECT DISTINCT repo FROM document_permissions").fetchall():
-            if existing := store.get(rid):
-                documents.prepare(existing)
-                documents.resume(existing)
-        dispatcher = asyncio.create_task(dispatch_chats())
+        token = telemetry.current.set(app.state.signals)
+        try:
+            for rid, in store.db.execute("SELECT DISTINCT repo FROM document_permissions").fetchall():
+                if existing := store.get(rid):
+                    documents.prepare(existing)
+                    documents.resume(existing)
+            dispatcher = asyncio.create_task(dispatch_chats())
+        finally:
+            telemetry.current.reset(token)
         try:
             yield
         finally:
@@ -279,6 +285,7 @@ def _workspace_app(*, importer, agent, port, discovery_transport, embedder, comp
             return await import_scoped(value, job, model)
 
     async def import_scoped(value, job, model):
+        """Run import and launch its background work under the caller's operation scope."""
         nonlocal importing_repo
         job["operationId"] = job["id"]
         started = time.monotonic()

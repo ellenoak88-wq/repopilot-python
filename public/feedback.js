@@ -28,7 +28,8 @@ export function openFeedback(host, {repo,appRelease,session,turns,plan,api}) {
   function options(){
     target.replaceChildren();
     if(category.value==='checklist'){
-      target.add(new Option('整份清单或遗漏项',''));
+      if(plan?.failedAttempt || plan?.failure)target.add(new Option('最近一次生成失败','failed'));
+      if(plan && !plan.failedAttempt)target.add(new Option('整份清单或遗漏项',''));
       for(const t of plan?.tasks||[])target.add(new Option(t.title,t.id));
     }else if(['retrieval','answer'].includes(category.value)){
       for(const t of [...turns].reverse())target.add(new Option(t.question.slice(0,90),String(t.id)));
@@ -61,8 +62,9 @@ export function openFeedback(host, {repo,appRelease,session,turns,plan,api}) {
         
       }
     }
-    const artifact = category.value==='checklist' ? plan : ['retrieval','answer'].includes(category.value) ? chosen() : null;
-    get('bound').disabled=category.value==='checklist' ? !plan || !!plan.failedAttempt : !artifact?.reviewRef;
+    const artifact = category.value==='checklist' ? (target.value==='failed' ? plan.failure || plan : plan)
+      : ['retrieval','answer'].includes(category.value) ? chosen() : null;
+    get('bound').disabled=category.value==='checklist' ? !artifact || !!artifact.failedAttempt : !artifact?.reviewRef;
     if (artifact && !artifact.appRelease) root.append(element('p','这项历史内容没有记录生成时的 RepoPilot 版本。'));
     if (artifact?.operationId) {
       const oid = artifact.operationId;
@@ -91,7 +93,7 @@ export function openFeedback(host, {repo,appRelease,session,turns,plan,api}) {
       const row=element('div');row.append(label,hint);root.append(row);
     }
     add('project',repo.id);
-    if(category.value==='checklist' && plan){
+    if(category.value==='checklist' && plan && !artifact.failedAttempt){
       const tasks=target.value?plan.tasks.filter(t=>t.id===target.value):plan.tasks;
       add('version',[plan.sha,plan.id,'revision '+plan.revision,target.value].filter(Boolean).join(' · '));
       const gapText=!target.value?(plan.gaps||[]).map(g=>'待确认 · '+g.title+'：'+g.message):[];

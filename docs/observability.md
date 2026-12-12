@@ -91,6 +91,8 @@ cd /root/repopilot-prod
 
 观测栈启动后，打开 [Prometheus 告警页](http://localhost:19091/alerts)。六条规则分别监测问答失败、清单部分成功、排队延迟、模型限流、索引构建失败和 Docker 所在文件系统容量。按上面的 OTLP 配置启用指标导出；仅启动 Prometheus 不会产生应用数据。若在 Linux ECS 部署采集器，应用容器须能访问采集器的私网地址或同一个 Docker 网络，回环绑定的宿主机端口仅供维护者访问。规则状态可在页面查看，外部通知渠道需在运维侧配置。
 
+问答排队直方图只统计入队和恢复后等待领取的时间。接管单独统计，`repopilot.chat.takeover` 记录租约到期至接管的秒数，`repopilot.chat.takeovers` 记录次数，`repopilot.chat.execution` 按每次工作进程执行记录秒数。服务启动恢复的文档索引任务也上报业务指标。配置变更审计使用系统身份，工作区编号单独记录。
+
 生产 Compose 为每个业务栈容器设置 Docker local 日志轮转，每份 10 MB、最多 5 份。使用 `docker compose logs` 或部署包的 `./dc logs` 查询。重建容器会替换该容器的本地日志，需要跨实例或跨发布长期留存时，应在发布前配置集中日志接收端。工作区数据库中的业务里程碑独立于容器日志。
 
 磁盘告警需要额外挂载探测目录。在 ECS 用 `docker info --format '{{.DockerRootDir}}'` 找到数据目录，在同一文件系统上创建一个专用空目录，把绝对路径写入 `REPOPILOT_DISK_PROBE_DIR`。在现有生产 Compose 文件组合末尾加入 `-f compose.disk-monitor.yaml` 并重建 app。探针只读挂载该空目录，报告整个文件系统的使用百分比。可在 Prometheus 查询 `repopilot_docker_disk_percent` 验证。数据库备份、容器日志和指标各有独立保留期。

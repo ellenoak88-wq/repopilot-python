@@ -1,5 +1,6 @@
 """Execute a fenced run and replay completed calls without repeating their side effects."""
 import asyncio
+from time import monotonic
 
 from . import operations, telemetry
 from .chat_runs import RunUnavailable
@@ -94,7 +95,9 @@ async def execute_run(runs, answers, updates, run_id, *, signals=None):
             return
         epoch, request = claim
         with operations.scope(run_id, request=request.get("requestId")), telemetry.chat_run(signals, request.get("trace", {}), run_id=run_id, session_id=request.get("sessionId")):
-            operations.event("chat.claimed", db=runs.db, attempt=epoch, stage=request["claimStage"], queue_ms=request["queueMs"])
+            started = monotonic()
+            operations.event("chat.claimed", db=runs.db, attempt=epoch, stage=request["claimStage"],
+                             queue_ms=request.get("queueMs"), takeover_ms=request.get("takeoverMs"))
             telemetry.capture("input", request["question"])
             progress = Progress(runs, run_id, epoch, updates, graph=request.get("executor") == "langgraph-v1")
 
@@ -146,6 +149,8 @@ async def execute_run(runs, answers, updates, run_id, *, signals=None):
                 for pending in (watcher, task):
                     pending.cancel()
                 await asyncio.gather(watcher, task, return_exceptions=True)
+                if signals and hasattr(signals, "execution_duration"):
+                    signals.execution_duration.record(monotonic() - started)
             if saved:
                 telemetry.capture("output", saved["answer"])
                 await updates.publish(saved["sessionId"])

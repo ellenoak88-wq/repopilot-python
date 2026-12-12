@@ -264,7 +264,7 @@ export function createChecklist(openFile, revealTool, selectedModel) {
       if (token !== version) return;
       message = error.message;
       if (path.endsWith('/generate')) failedAction = 'generate';
-      if (error.status === 409) {
+      if (error.status === 409 || failedAction === 'generate') {
         try {
           const next = await request(`/api/checklist?repo=${encodeURIComponent(repoId)}`);
           if (token === version) adopt(next);
@@ -339,8 +339,8 @@ export function createChecklist(openFile, revealTool, selectedModel) {
     currentPlan(id) {
       if (repo?.id !== id) return null;
       const last = data?.lastAttempt;
-      if (last?.outcome === 'failed') return {...last, sha:data.currentSha, tasks:[], gaps:[], failedAttempt:true};
-      return data?.plan;
+      const failure = last?.outcome === 'failed' ? {...last, failedAttempt:true} : null;
+      return data?.plan ? {...data.plan, failure} : failure;
     },
     async setRepository(next, {prompt=false, entering=false, firstVisit=false} = {}) {
       if (entering || firstVisit) expand(firstVisit);

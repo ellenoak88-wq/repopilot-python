@@ -72,3 +72,50 @@ def test_scoped_events_omit_arbitrary_content_and_restore_parent(tmp_path):
         assert entry["parent_operation_id"]==parent and operations.operation_id.get()==parent
         assert set(("question","tool","authorization")).isdisjoint(entry)
 
+
+def test_settings_audit_distinguishes_workspace_from_actor():
+    from repopilot.workspace import workspace
+    owner = str(uuid4())
+    with closing(Store(":memory:")) as store, workspace(owner):
+        operations.audit_runtime_settings(store.db)
+        event = json.loads(store.db.execute("SELECT payload FROM operation_events").fetchone()[0])
+        assert event["actor_type"] == "system" and event["workspace_id"] == owner
+        assert "actor_id" not in event
+
+
+async def test_stale_generation_does_not_replace_last_attempt():
+    from repopilot.checklist import ChecklistConflict, ChecklistService
+    with closing(Store(":memory:")) as store:
+        repo = store.save_repository(DEMO["meta"], DEMO["files"])
+        service = ChecklistService(store)
+        state = service.generate(repo, None, 0)
+        with pytest.raises(ChecklistConflict):
+            await service.generate_model(repo, None, 0, {})
+        assert service.view(repo) == state
+
+
+async def test_recovered_index_failure_reaches_metrics(monkeypatch):
+    import asyncio
+    from unittest.mock import MagicMock
+    from repopilot import telemetry
+    from repopilot.document_index import DocumentIndexes
+    from repopilot.hybrid import HybridRetrieval
+    from test_hybrid import FakeEmbedder
+    async def broken(*args, **kwargs):
+        raise ValueError("fixture")
+    signals = MagicMock()
+    signals.traces = None
+    monkeypatch.setattr(HybridRetrieval, "build", broken)
+    monkeypatch.setattr(telemetry, "Signals", lambda *args:signals)
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT", "http://fixture.invalid")
+    with closing(Store(":memory:")) as store:
+        repo = store.save_repository(DEMO["meta"], DEMO["files"])
+        DocumentIndexes.ensure_schema(store.db)
+        store.db.execute("INSERT INTO document_permissions VALUES (?,?,?,?,?,?,?)",
+                         (repo["id"], "markdown", repo["indexVersion"], "old", 1, 1, "queued"))
+        app = create_app(store=store, embedder=FakeEmbedder())
+        async with app.router.lifespan_context(app):
+            await asyncio.sleep(0)
+            signals.business.add.assert_any_call(1, {"event":"index.finished", "outcome":"failed"})
+            assert telemetry.current.get() is None
+

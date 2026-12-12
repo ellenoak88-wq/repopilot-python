@@ -293,7 +293,10 @@ class ChatRuns:
             self.db.execute("UPDATE chat_runs SET epoch=? WHERE id=?", (epoch, run_id))
             self._transition(row, "running", lease=now + LEASE_SECONDS)
             request = json.loads(row["request"])
-            request["queueMs"] = max(0, int((now-row["updated_at"])*1000))
+            if row["state"] == "running":
+                request["takeoverMs"] = max(0, int((now-row["lease_until"])*1000))
+            else:
+                request["queueMs"] = max(0, int((now-row["updated_at"])*1000))
             request["claimStage"] = "takeover" if row["state"] == "running" else "start"
             return epoch, request
 
