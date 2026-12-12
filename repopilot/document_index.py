@@ -58,6 +58,7 @@ class DocumentIndexes:
             self.start(repo, kind)
 
     def start(self, repo, kind):
+        """Queue a single background build for the repository and kind, preserving its operation ID."""
         key = repo["id"], kind
         if key in self.tasks:
             return
@@ -67,6 +68,7 @@ class DocumentIndexes:
         self.tasks[key] = asyncio.create_task(self.build(repo, kind))
 
     def stop(self, key):
+        """Emit cancellation here only if build has not started and cannot log its own exit."""
         task = self.tasks.pop(key, None)
         if task:
             if task not in self.started_tasks:
@@ -82,12 +84,14 @@ class DocumentIndexes:
                 self.stop(key)
 
     async def close(self):
+        """Cancel and await remaining index jobs before the workspace store closes."""
         pending = list(self.tasks.values())
         for key in list(self.tasks):
             self.stop(key)
         await asyncio.gather(*pending, return_exceptions=True)
 
     async def build(self, repo, kind):
+        """Own terminal events once scheduled, restoring the operation ID assigned by start."""
         rid = repo["id"]
         key = rid, kind
         task = asyncio.current_task()
@@ -100,6 +104,7 @@ class DocumentIndexes:
             self.started_tasks.discard(task)
 
     async def _build(self, repo, kind, key, task, progress):
+        """Publish only if the original task, version and index permission remain current."""
         rid = repo["id"]
         started = time.monotonic()
         last_progress = started

@@ -27,7 +27,7 @@ from .execution_view import scrub
 
 current: ContextVar[Optional["Signals"]] = ContextVar("repopilot_telemetry", default=None)
 propagator = TraceContextTextMapPropagator()
-run_scope = ContextVar("repopilot_run_scope", default=None)
+run_scope: ContextVar[tuple[str, str] | None] = ContextVar("repopilot_run_scope", default=None)
 ROUTES = frozenset(("/api/repos", "/api/repo", "/api/import", "/api/repo/sync",
     "/api/chat/runs", "/api/checklist/generate", "/api/feedback", "/admin/api/feedback"))
 
@@ -49,7 +49,7 @@ class LangfuseProcessor(BatchSpanProcessor):
         super().on_end(span)
 
 
-observation_content = ContextVar("langfuse_observation_content", default=None)
+observation_content: ContextVar[tuple[int, dict[str, str]] | None] = ContextVar("langfuse_observation_content", default=None)
 
 
 def langfuse_enabled():
@@ -186,10 +186,10 @@ def record_tokens(usage):
         return
     from . import operations
     if operations.operation_id.get():
-        counts = [usage.get(k, usage.get(legacy)) for k, legacy in
-                  (("input_tokens","prompt_tokens"),("output_tokens","completion_tokens"))]
-        if all(type(n) is int and n >= 0 for n in counts):
-            operations.event("model.usage", tokens=sum(counts))
+        from .execution_view import usage_snapshot
+        counts = usage_snapshot(usage)
+        if counts["reportedRounds"]:
+            operations.event("model.usage", tokens=counts["input"] + counts["output"])
     signals = current.get()
     if signals:
         details = {}

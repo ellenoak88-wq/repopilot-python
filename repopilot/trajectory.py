@@ -40,7 +40,10 @@ class Trajectory:
         summary, manifest = (json.loads(old[0]), json.loads(old[1])) if old else ({}, [])
         if summary.get("status") in {"done", "failed", "cancelled"}:
             return None
-        summary = {"started": now, "order": ordinal, **summary, **scrub(event)}
+        safe_event = scrub(event)
+        if not isinstance(safe_event, dict):
+            raise ValueError("无效的执行事件。")
+        summary = {"started": now, "order": ordinal, **summary, **safe_event}
         if event["status"] != "running":
             summary["ended"] = now
         else:
@@ -55,7 +58,10 @@ class Trajectory:
             digest = hashlib.sha256(stored.encode("utf-8", errors="replace")).hexdigest()
             self.db.execute("INSERT INTO trajectory_blobs VALUES (?,?,?) ON CONFLICT(run_id,digest) DO NOTHING",
                             (run_id, digest, stored))
-            manifest.append({**scrub({k: v for k, v in block.items() if k != "value"}),
+            safe_metadata = scrub({k: v for k, v in block.items() if k != "value"})
+            if not isinstance(safe_metadata, dict):
+                raise ValueError("无效的执行记录。")
+            manifest.append({**safe_metadata,
                              "digest": digest, "chars": len(text), "stored": len(stored)})
         self.db.execute("""INSERT INTO trajectory_steps VALUES (?,?,?,?,?) ON CONFLICT(run_id,step_id)
             DO UPDATE SET summary=excluded.summary,parts=excluded.parts""",

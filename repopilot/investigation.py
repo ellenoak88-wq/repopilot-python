@@ -83,6 +83,10 @@ def short_text(value, limit):
 class CitationRangeError(ValueError):
     """A citation can be corrected from a source already read."""
 
+    def __init__(self, message, *, reason="unknown_source", **details):
+        super().__init__(message)
+        self.details = {"reason": reason, **details}
+
 
 class LineProof(TypedDict):
     source: str
@@ -107,9 +111,12 @@ def resolve_line_proof(proof, opened, label, *, visible_lines=None, checks=None)
         raise CitationRangeError(f"{label}：来源编号 {sid} 未读，请先读取文件或选择已读编号 {list(opened)}")
     checks.append(f"{label} · {sid} 是本次调查已读取的来源")
     start, end = proof.get("startLine"), proof.get("endLine")
+    bounds = dict(source=sid, start_line=start, end_line=end,
+                  allowed_start=source["start"], allowed_end=source["end"])
     if (type(start) is not int or type(end) is not int or
             not source["start"] <= start <= end <= source["end"]):
-        raise CitationRangeError(f"{label}：{sid} 范围为 {source['start']}–{source['end']} 行，请重选起止行号")
+        raise CitationRangeError(f"{label}：{sid} 范围为 {source['start']}–{source['end']} 行，请重选起止行号",
+                                 reason="line_out_of_range", **bounds)
     checks.append(f"{label} · 第 {start}–{end} 行位于 {sid} 的读取范围内")
     if visible_lines is not None and not all(
         n in visible_lines.get(sid, set()) for n in range(start, end + 1)
@@ -120,7 +127,7 @@ def resolve_line_proof(proof, opened, label, *, visible_lines=None, checks=None)
     lines = source["text"].split("\n")
     quote = "\n".join(lines[start-source["start"]:end-source["start"]+1])
     if not quote.strip():
-        raise CitationRangeError(f"{label}：{sid} 所选行只有空白，请重选行号")
+        raise CitationRangeError(f"{label}：{sid} 所选行只有空白，请重选行号", reason="blank_lines", **bounds)
     checks.append(f"{label} · 从原文提取的引文非空")
     return LineProof(source=sid, readSource=sid, path=source["path"], startLine=start, endLine=end, quote=quote)
 

@@ -9,6 +9,17 @@ from repopilot.server import create_app
 from repopilot.store import Store
 
 
+def test_checklist_uses_normalized_line_validation_details():
+    from repopilot.checklist import ChecklistEvidenceError, _cited_sources
+    ref = dict(id="T1.S1", path="README.md", start=1, end=2, text="hello\n  ")
+    for line, reason in [(11,"line_out_of_range"),(2,"blank_lines")]:
+        proof = dict(source=" T1.S1 ", startLine=line, endLine=line)
+        with pytest.raises(ChecklistEvidenceError) as error:
+            _cited_sources([proof], [ref], "T1")
+        assert error.value.details == dict(reason_code=reason, source="T1.S1", start_line=line, end_line=line,
+                                           allowed_start=1, allowed_end=2)
+
+
 @pytest.fixture
 def state(tmp_path):
     store = Store(tmp_path / "checklist.db")

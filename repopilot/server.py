@@ -383,11 +383,8 @@ def _workspace_app(*, importer, agent, port, discovery_transport, embedder, comp
         if not isinstance(question, str) or not question.strip() or len(question) > 2000:
             raise ApiError(400, "请输入 1–2000 字的问题。")
         run_id = body.get("runId")
-        try:
-            if not isinstance(run_id, str) or str(uuid.UUID(run_id)) != run_id:
-                raise ValueError
-        except ValueError as error:
-            raise ApiError(400, "问答任务编号无效。") from error
+        if not operations.valid_id(run_id):
+            raise ApiError(400, "问答任务编号无效。")
         if body.get("mode", "agent") != "agent":
             raise ApiError(400, "当前仅支持模型问答，请更新客户端后重试。")
         if body.get("retrieval", "investigate") != "investigate":
@@ -453,10 +450,7 @@ def _workspace_app(*, importer, agent, port, discovery_transport, embedder, comp
             return {**view, "generating": repo["id"] in checklist_jobs, "generationError": error}
         if path == "/api/operations":
             oid = q.get("id", "")
-            try:
-                if str(uuid.UUID(oid)) != oid:
-                    raise ValueError
-            except ValueError:
+            if not operations.valid_id(oid):
                 raise ApiError(400, "操作编号格式无效。")
             entries = operations.timeline(store.db, oid)
             if not entries:
@@ -678,9 +672,82 @@ def _workspace_app(*, importer, agent, port, discovery_transport, embedder, comp
             store.delete_session(repo["id"], sid)
         return {"sessions": store.sessions(repo["id"])}
 
+    async def submit_feedback(body):
+        """Check workspace ownership and match the approved preview before relaying attachments."""
+        try:
+            fields = body.get("attachments")
+            if isinstance(fields, dict) and "operationId" in fields:
+                oid = fields["operationId"]
+                if not operations.valid_id(oid):
+                    raise ApiError(400, "操作编号格式无效。")
+                entries = operations.timeline(store.db, oid)
+                if not entries:
+                    # Old completed operations may outlive the diagnostic retention window.
+                    known = isinstance(oid, str) and (runs.row(oid) or store.db.execute(
+                        f"SELECT 1 FROM checklists WHERE {store.field('payload','operationId')}=?", (oid,)).fetchone())
+                    if not known:
+                        raise ApiError(404, "当前工作区没有这项操作记录。")
+                if "operationSummary" in fields and fields["operationSummary"] != operations.feedback_summary(entries):
+                    raise ApiError(409, "操作记录已更新，请重新打开反馈预览。")
+            receipt = await forward_feedback(body)
+            operations.event("feedback.accepted", identifier=(fields or {}).get("operationId"),
+                             feedback_number=receipt["number"], outcome="success")
+            return receipt
+        except ConnectionError as exc:
+            raise ApiError(503, str(exc)) from exc
+
+    def start_import(path, body):
+        """Validate and reserve a single import before creating its background task."""
+        nonlocal importing_repo
+        if body.get("model") is not None and not valid_model(body["model"]):
+            raise ApiError(400, "模型 ID 格式无效。")
+        if importing_repo is not None:
+            raise ApiError(409, "已有项目正在导入或同步，请等待完成。")
+        if path.endswith("/sync"):
+            current = get_repo(body.get("repo"))
+            if current.get("demo"):
+                raise ApiError(400, "内置示例无需同步 GitHub。")
+            value = parse_repo(current["id"])
+        else:
+            value = parse_repo(body.get("url"))
+        if runs.active(value, ignore_case=True):
+            raise ApiError(409, "当前项目正在处理任务，请稍后同步。")
+        if "reuseExisting" in body and type(body["reuseExisting"]) is not bool:
+            raise ApiError(400, "复用参数必须为布尔值。")
+        if body.get("reuseExisting"):
+            existing = next((r for r in store.list() if r["id"].lower() == value.lower()), None)
+            if existing:
+                return {"state": "done", "progress": 100, "message": "仓库已导入", "repo": existing}
+        trim_jobs()
+        job = {"id": str(uuid.uuid4()), "state": "running", "progress": 0, "message": "准备导入"}
+        job["operationId"] = job["id"]
+        jobs[job["id"]] = job
+        importing_repo = value.casefold()
+        task = asyncio.create_task(import_job(value, job, body.get("model")))
+        tasks.add(task)
+        task.add_done_callback(tasks.discard)
+        return JSONResponse(job, status_code=202)
+
+    async def change_checklist(path, body):
+        """Apply a revision-bound checklist update or an explicit generation request."""
+        repo = get_repo(body.get("repo"))
+        if path.endswith("/generate"):
+            mode = body.get("generation", "auto")
+            if mode not in ("auto", "model", "local"):
+                raise ApiError(400, "未知的清单生成方式。")
+            config = select_model(body.get("model") if mode != "local" else None)
+            if mode != "local" and config["key"]:
+                result = await checklists.generate_model(repo, body.get("planId"), body.get("revision"), config)
+            elif mode == "model":
+                raise ApiError(400, "请先在服务端配置模型。")
+            else:
+                result = checklists.generate(repo, body.get("planId"), body.get("revision"))
+            checklist_errors.pop(repo["id"], None)
+            return result
+        return checklists.update(repo, body)
+
     @app.api_route("/{path:path}", methods=["GET", "POST"])
     async def route(request: Request, path: str):
-        nonlocal importing_repo
         path = "/" + path
         try:
             if not evaluation and path.startswith("/api/evaluation/"):
@@ -698,25 +765,7 @@ def _workspace_app(*, importer, agent, port, discovery_transport, embedder, comp
                         return await blind_run(store, body, agent, documents)
                     return await measure(store, body, documents=documents)
                 if path == "/api/feedback":
-                    try:
-                        fields = body.get("attachments")
-                        if isinstance(fields, dict) and "operationId" in fields:
-                            oid = fields["operationId"]
-                            entries = operations.timeline(store.db, oid) if isinstance(oid, str) else []
-                            if not entries:
-                                # Old completed operations may outlive the diagnostic retention window.
-                                known = isinstance(oid, str) and (runs.row(oid) or store.db.execute(
-                                    f"SELECT 1 FROM checklists WHERE {store.field('payload','operationId')}=?", (oid,)).fetchone())
-                                if not known:
-                                    raise ApiError(404, "当前工作区没有这项操作记录。")
-                            if "operationSummary" in fields and fields["operationSummary"] != operations.feedback_summary(entries):
-                                raise ApiError(409, "操作记录已更新，请重新打开反馈预览。")
-                        receipt = await forward_feedback(body)
-                        operations.event("feedback.accepted", identifier=(fields or {}).get("operationId"),
-                                         feedback_number=receipt["number"], outcome="success")
-                        return receipt
-                    except ConnectionError as exc:
-                        raise ApiError(503, str(exc)) from exc
+                    return await submit_feedback(body)
                 if path == "/api/session/update-note/dismiss":
                     repo = get_repo(body.get("repo"))
                     sid = body.get("session")
@@ -742,52 +791,11 @@ def _workspace_app(*, importer, agent, port, discovery_transport, embedder, comp
                 if path.startswith(("/api/repos/", "/api/sections/")):
                     return update_project_data(path, body)
                 if path in ("/api/checklist/generate", "/api/checklist/update"):
-                    repo = get_repo(body.get("repo"))
-                    if path.endswith("/generate"):
-                        mode = body.get("generation", "auto")
-                        if mode not in ("auto", "model", "local"):
-                            raise ApiError(400, "未知的清单生成方式。")
-                        config = select_model(body.get("model") if mode != "local" else None)
-                        if mode != "local" and config["key"]:
-                            result = await checklists.generate_model(repo, body.get("planId"), body.get("revision"), config)
-                        elif mode == "model":
-                            raise ApiError(400, "请先在服务端配置模型。")
-                        else:
-                            result = checklists.generate(repo, body.get("planId"), body.get("revision"))
-                        checklist_errors.pop(repo["id"], None)
-                        return result
-                    return checklists.update(repo, body)
+                    return await change_checklist(path, body)
                 if path in ("/api/sessions/create", "/api/sessions/rename", "/api/sessions/delete", "/api/sessions/pin"):
                     return update_session(path, body)
                 if path in ("/api/import", "/api/repo/sync"):
-                    if body.get("model") is not None and not valid_model(body["model"]):
-                        raise ApiError(400, "模型 ID 格式无效。")
-                    if importing_repo is not None:
-                        raise ApiError(409, "已有项目正在导入或同步，请等待完成。")
-                    if path.endswith("/sync"):
-                        current = get_repo(body.get("repo"))
-                        if current.get("demo"):
-                            raise ApiError(400, "内置示例无需同步 GitHub。")
-                        value = parse_repo(current["id"])
-                    else:
-                        value = parse_repo(body.get("url"))
-                    if runs.active(value, ignore_case=True):
-                        raise ApiError(409, "当前项目正在处理任务，请稍后同步。")
-                    if "reuseExisting" in body and type(body["reuseExisting"]) is not bool:
-                        raise ApiError(400, "复用参数必须为布尔值。")
-                    if body.get("reuseExisting"):
-                        existing = next((r for r in store.list() if r["id"].lower() == value.lower()), None)
-                        if existing:
-                            return {"state": "done", "progress": 100, "message": "仓库已导入", "repo": existing}
-                    trim_jobs()
-                    job = {"id": str(uuid.uuid4()), "state": "running", "progress": 0, "message": "准备导入"}
-                    job["operationId"] = job["id"]
-                    jobs[job["id"]] = job
-                    importing_repo = value.casefold()
-                    task = asyncio.create_task(import_job(value, job, body.get("model")))
-                    tasks.add(task)
-                    task.add_done_callback(tasks.discard)
-                    return JSONResponse(job, status_code=202)
+                    return start_import(path, body)
                 if path == "/api/chat/run/action":
                     return await control_chat(body)
                 if path == "/api/chat/runs":

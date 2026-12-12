@@ -62,6 +62,7 @@ async def test_blind_input_and_retry_budget(fixture,monkeypatch):
     body={"capture":data["requestId"],"action":"issue-run","run":str(uuid4())}
     result=await issue_capture.inspect_issue(db,body)
     assert result["verdict"]=="pass"
+    assert result["mode"] == "blind"
     assert await issue_capture.inspect_issue(db,body)==result
     assert await issue_capture.inspect_issue(db,{**body, "run":str(uuid4())})==result
     assert len(calls)==1
@@ -80,6 +81,56 @@ def test_only_pending_captures_expire_and_retry_preserves_shared_files(fixture):
     assert issue_capture.load_capture(db, other["requestId"])[1]
     issue_capture.capture(db, data)
     assert issue_capture.load_capture(db, data["requestId"])[1]
+
+
+async def test_feedback_relay_preserves_context_boundary_and_lost_receipt(tmp_path, monkeypatch):
+    from repopilot import feedback
+    from repopilot.chat_answers import ChatAnswers
+    from repopilot.chat_runs import ChatRuns
+    from repopilot.document_index import DocumentIndexes
+    from repopilot.hybrid import HybridRetrieval
+    from test_hybrid import FakeEmbedder
+    from conftest import DEMO
+    from contextlib import closing
+    path = tmp_path / "relay.sqlite"
+    monkeypatch.setenv("FEEDBACK_REVIEW_KEY", "local-only")
+    monkeypatch.setenv("FEEDBACK_SERVICE_URL", "https://fixture.invalid")
+    with closing(Store(path)) as db:
+        repo = db.save_repository(DEMO["meta"], DEMO["files"])
+        rid = repo["id"]
+        prior = db.add_chat(rid, {"question":"按三小节写", "answer":"第一轮"})
+        sid = prior["sessionId"]
+        runs = ChatRuns(db)
+        answers = ChatAnswers(db, DocumentIndexes(HybridRetrieval(db, FakeEmbedder())), None)
+        req = answers.freeze(repo, sid, "继续", dict(base="https://test.invalid", model="deepseek-flash"))
+        run = str(uuid4())
+        runs.start(run, rid, sid, req)
+        epoch, _ = runs.claim(run)
+        saved = runs.complete(run, epoch, answers.payload(req, {"answer":"被评估的内容"}), [])
+        db.add_chat(rid, {"question":"未来的问题", "answer":"未来的回答"})
+        data = dict(requestId=str(uuid4()), category="answer", description="格式错误",
+                    attachments={"reviewRef":saved["reviewRef"]}, includeContext=True,
+                    consent=dict(target="turn", model=True, regression=False))
+        sent = []
+        async def post(self, url, *, json, headers):
+            sent.append(json)
+            if len(sent)==1:
+                raise httpx.ReadTimeout("lost receipt")
+            return httpx.Response(200, json={"number":1})
+        monkeypatch.setattr(httpx.AsyncClient, "post", post)
+        monkeypatch.setattr("repopilot.store.Store", lambda **kw:Store(path, **kw))
+        with pytest.raises(ConnectionError):
+            await feedback.forward_feedback(data)
+        assert db.db.execute("SELECT expires FROM issue_delivery").fetchone()[0]
+        assert await feedback.forward_feedback(data) == {"number":1}
+        assert tuple(db.db.execute("SELECT expires,attempts FROM issue_delivery").fetchone()) == (None,2)
+        assert sent[0]==sent[1] and "includeContext" not in sent[0]
+        snapshot, _ = issue_capture.load_capture(db, data["requestId"])
+        assert snapshot["object"]["appRelease"] is None
+        context = snapshot["object"]["replayContext"]
+        assert [turn[0] for turn in context["turns"]] == [prior["id"]]
+        assert "第一轮" in json.dumps(context, ensure_ascii=False)
+        assert "被评估的内容" not in json.dumps(context, ensure_ascii=False)
 
 
 async def test_same_checklist_cannot_pass_by_matching_an_unselected_task(fixture):

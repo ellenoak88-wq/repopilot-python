@@ -10,15 +10,15 @@ from contextvars import ContextVar
 from datetime import datetime, timezone
 from hashlib import sha256
 from urllib.parse import urlsplit
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from . import telemetry
 from .release import app_release
 from .workspace import active
 
-request_id = ContextVar("request_id", default=None)
-operation_id = ContextVar("operation_id", default=None)
-_parent = ContextVar("operation_parent", default=None)
+request_id: ContextVar[str | None] = ContextVar("request_id", default=None)
+operation_id: ContextVar[str | None] = ContextVar("operation_id", default=None)
+_parent: ContextVar[str | None] = ContextVar("operation_parent", default=None)
 logger = logging.getLogger("repopilot.business")
 _handler = logging.StreamHandler()
 _handler.setFormatter(logging.Formatter("%(message)s"))
@@ -46,12 +46,20 @@ def scope(identifier=None, *, request=None):
         _parent.reset(parent)
 
 
+def valid_id(value):
+    """Only canonical UUID strings are valid for operation and run lookups."""
+    try:
+        return isinstance(value, str) and str(UUID(value)) == value
+    except ValueError:
+        return False
+
+
 def provider_label(base):
     """Classify known provider hosts without logging credentials, custom URLs or query strings."""
     try:
-        host = urlsplit(base).hostname
+        host = urlsplit(base).hostname or ""
     except (TypeError, ValueError):
-        host = None
+        return "custom"
     return {"api.openai.com":"openai","api.deepseek.com":"deepseek"}.get(host,"custom")
 
 

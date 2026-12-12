@@ -1,5 +1,6 @@
 """Run the investigation with LangGraph's Functional API and workspace-scoped durable tasks."""
 import json
+from langchain_core.runnables import RunnableConfig
 
 from langgraph.checkpoint.base import BaseCheckpointSaver, CheckpointTuple, WRITES_IDX_MAP
 from langgraph.func import entrypoint, task
@@ -28,7 +29,8 @@ class RunSaver(BaseCheckpointSaver):
         self.db = progress.runs.db
         self.run_id = progress.run_id
 
-    def config(self, snapshot=None):
+    def config(self, snapshot=None) -> RunnableConfig:
+        """Bind this checkpoint to the run thread and optional snapshot ID."""
         fields = {"thread_id": self.run_id, "checkpoint_ns": ""}
         if snapshot:
             fields["checkpoint_id"] = snapshot
@@ -36,7 +38,7 @@ class RunSaver(BaseCheckpointSaver):
 
     async def aget_tuple(self, config):
         """Restore a snapshot with LangGraph's completed task writes in deterministic order."""
-        snapshot = config["configurable"].get("checkpoint_id")
+        snapshot = config.get("configurable", {}).get("checkpoint_id")
         query = "SELECT id,parent,kind,body,metadata FROM chat_graph_snapshots WHERE run_id=?"
         row = (self.db.execute(query + " AND id=?", (self.run_id, snapshot)) if snapshot else
                self.db.execute(query + " ORDER BY id DESC LIMIT 1", (self.run_id,))).fetchone()
@@ -49,20 +51,20 @@ class RunSaver(BaseCheckpointSaver):
                                json.loads(metadata), self.config(parent) if parent else None,
                                [(tid, ch, self.serde.loads_typed((k, bytes(b)))) for tid, ch, k, b in writes])
 
-    async def aput(self, config, checkpoint, metadata, new_versions):
+    async def aput(self, config, checkpoint, metadata, new_versions) -> RunnableConfig:
         """Save complete channel values for this sequential graph before advancing to another superstep."""
         sid = checkpoint["id"]
         kind, body = self.serde.dumps_typed(checkpoint)
         with self.db:
             self.progress.runs._owned(self.run_id, self.progress.epoch)
             self.db.execute("INSERT INTO chat_graph_snapshots VALUES (?,?,?,?,?,?) ON CONFLICT DO NOTHING",
-                            (self.run_id, sid, config["configurable"].get("checkpoint_id"), kind, body,
+                            (self.run_id, sid, config.get("configurable", {}).get("checkpoint_id"), kind, body,
                              json.dumps(metadata)))
         return self.config(sid)
 
     async def aput_writes(self, config, writes, task_id, task_path=""):
         """Commit task returns and their buffered browser events together, including on worker takeover."""
-        sid = config["configurable"]["checkpoint_id"]
+        sid = config.get("configurable", {})["checkpoint_id"]
         with self.db:
             row = self.progress.runs._owned(self.run_id, self.progress.epoch)
             for index, (channel, value) in enumerate(writes):

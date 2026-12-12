@@ -31,16 +31,16 @@ class AnswerRequirements:
     @classmethod
     def from_dialogue(cls, question, history):
         """Extract bounded formatting hints, honoring the latest explicit citation preference."""
-        prior = []
-        if history and re.search(r"沿用|继续|接着|刚才|上[一轮次]|相同格式|照旧|如上|同样|之前|同上|as before|continue|same format", question, re.I):
-            for turn in history[-3:]:
-                prior.append(turn.get("question", "")[:600])
-            headings = re.findall(r"^#{1,6}\s+(.{1,100})$", history[-1].get("answer", ""), re.M)
-            if headings:
-                prior.append("上轮小标题 " + " / ".join(headings[:8]))
-        hints = re.sub(r"\[S\d+\]", "", "\n".join(prior))
+        prior, headings = [], []
+        if history and re.search(r"沿用|继续|接着|刚才|上一?[轮次条]|相同格式|照旧|如上|同样|之前|同上|as before|continue|same format", question, re.I):
+            prior = [turn.get("question", "")[:600] for turn in history[-3:]]
+            headings = re.findall(r"^#{1,6}[ \t]+(.{1,100})$", history[-1].get("answer", ""), re.M)
+        hints = "\n".join(prior)
+        if headings:
+            hints += "\n上轮小标题 " + " / ".join(headings[:8])
+        hints = re.sub(r"\[S\d+\]", "", hints)
         citations = False
-        for text in [*prior[:min(3, len(history or []))], question]:
+        for text in [*prior, question]:
             if re.search(r"(?:不需要|不要|不用|无需|不必|取消|省略|去掉|不加).{0,6}(?:引用|出处|来源)|without citations", text, re.I):
                 citations = False
             elif re.search(r"引用|标注.{0,5}(?:出处|来源)|附上.{0,5}(?:出处|来源)|cite\b|citations?", text, re.I):

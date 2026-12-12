@@ -24,6 +24,7 @@ class Progress:
         self.prefix = ""
         self.sent_length = 0
         self.first_output = False
+        self.original_question = ""
         self.submitted_at = runs.clock()
         self.preview_changed = asyncio.Event()
 

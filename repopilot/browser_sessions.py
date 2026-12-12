@@ -45,9 +45,10 @@ class BrowserSessions:
         if not await asyncio.to_thread(bcrypt.checkpw, candidate, hashed or self.dummy) or hashed is None:
             return None
         now = int(time())
-        claims = dict(iss=self.origin, aud=AUDIENCE, sub=login, jti=uuid4().hex, iat=now, exp=now + LIFETIME)
+        token_id = uuid4().hex
+        claims = dict(iss=self.origin, aud=AUDIENCE, sub=login, jti=token_id, iat=now, exp=now + LIFETIME)
         token = jwt.encode(claims, self.key, algorithm="HS256")
-        await self.redis.set("repopilot:auth:" + claims["jti"], hashlib.sha256(hashed).digest(), ex=LIFETIME)
+        await self.redis.set("repopilot:auth:" + token_id, hashlib.sha256(hashed).digest(), ex=LIFETIME)
         return token
 
     def claims(self, token):

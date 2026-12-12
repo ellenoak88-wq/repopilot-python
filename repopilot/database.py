@@ -41,8 +41,8 @@ class Postgres:
     def connect(self):
         if not os.getenv('DATABASE_URL') and not os.getenv('PGDATABASE'):
             raise ValueError('请配置 DATABASE_URL 或 PGDATABASE，不能自动选择数据库。')
-        return psycopg.connect(os.getenv('DATABASE_URL') or '', autocommit=True, row_factory=records,
-                               **({"options": "-csearch_path=" + schema_name(self.owner)} if self.owner else {}),
+        options: dict[str, Any] = {"options": "-csearch_path=" + schema_name(self.owner)} if self.owner else {}
+        return psycopg.connect(os.getenv('DATABASE_URL') or '', autocommit=True, row_factory=records, **options,
                                connect_timeout=8, client_encoding='utf8', application_name='repopilot')
 
     @property

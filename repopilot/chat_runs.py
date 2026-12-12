@@ -226,7 +226,7 @@ class ChatRuns:
         return dict(usage=totals, lastTurn=latest, contextUsage=latest["contextUsage"] if latest else None,
                     missingTurns=missing, legacyTurns=len(old))
 
-    def _transition(self, row, state, *, lease=0):
+    def _transition(self, row, state, *, lease: float=0):
         self.db.execute("UPDATE chat_runs SET state=?,lease_until=?,dispatch_after=?,updated_at=? WHERE id=?",
                         (state, lease, 0, self.clock(), row["id"]))
         changes = self.trajectory.interrupt(row["id"], state, self.clock(), "") if state in {"paused", "cancelled"} else []
@@ -376,6 +376,7 @@ class ChatRuns:
         return saved
 
     def fail(self, run_id, epoch, message):
+        """Fence the worker, persist the error and release checkpoints before publishing failure."""
         with self.db:
             row = self._owned(run_id, epoch)
             self.db.execute("UPDATE chat_runs SET state='failed',lease_until=0 WHERE id=?", (run_id,))

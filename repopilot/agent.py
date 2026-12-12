@@ -308,6 +308,7 @@ async def ask_agent(*, repo, files, question, history=None, config=None, on_even
                 body["stream"] = True
                 if not responses_api:
                     body["stream_options"] = {"include_usage": True}
+            decision: dict[str, Any] = {}
             if context_policy:
                 key = "input" if responses_api else "messages"
                 decision = await step(f"context:{round_index}", lambda: prepare_round(
@@ -633,7 +634,7 @@ async def ask_agent(*, repo, files, question, history=None, config=None, on_even
                         output = {"error": correction(output["error"], round_index + 1, output.get("requireLookup", True))}
                 if name == "read_file" and isinstance(output, dict) and "text" in output:
                     numbered = "\n".join(f"{n}: {line}" for n, line in
-                                         enumerate(output["text"].split("\n"), output["start"]))
+                                         enumerate(output["text"].split("\n"), int(output["start"])))
                     output = {**output, "text": numbered}
                 report_call(output)
                 if name == "review_facts" and inquiry.findings:
@@ -653,7 +654,7 @@ async def ask_agent(*, repo, files, question, history=None, config=None, on_even
     answer = history_answer or inquiry.answer(submission_missing=submission_missing)
     cited = list(dict.fromkeys(p["source"] for row in inquiry.findings for p in row["evidence"]))
     if compose_final and cited and not history_answer:
-        correction = ""
+        writing_feedback = ""
         for attempt in range(2):
             written = {}
             step_id = "rewrite-answer" if attempt else "write-answer"
@@ -663,7 +664,7 @@ async def ask_agent(*, repo, files, question, history=None, config=None, on_even
             round_no += 1
             limits = context_policy or policy(config)
             endpoint, packet = writing_packet(question, inquiry.facts, inquiry.findings,
-                                              config, limits["output"], requirements, correction)
+                                              config, limits["output"], requirements, writing_feedback)
             key = "input" if responses_api else "messages"
             estimated = request_size(packet, key)
             observe(step_id, "model", "组织最终回答", "running",
@@ -696,7 +697,7 @@ async def ask_agent(*, repo, files, question, history=None, config=None, on_even
                     answer = written["draft"]
                     cited = list(dict.fromkeys(re.findall(r"\[(S\d+)\]", answer)))
             if reason and not attempt and written.get("repairable"):
-                correction = reason
+                writing_feedback = reason
                 observe(step_id, "model", "组织最终回答", "failed", parts, preview=reason, elapsedMs=elapsed_ms)
                 record("重新撰写", reason)
                 continue

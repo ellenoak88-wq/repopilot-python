@@ -11,7 +11,7 @@ import httpx
 
 from .store import now
 from . import operations, telemetry
-from .investigation import resolve_line_proof
+from .investigation import CitationRangeError, resolve_line_proof
 from .release import app_release
 from .model_json import request_json
 from .stream import IncompleteModelOutput, ModelOutputLimit
@@ -68,18 +68,10 @@ def _cited_sources(evidence, refs, label):
     for selection in evidence:
         try:
             proof = resolve_line_proof(selection, opened, label)
+        except CitationRangeError as exc:
+            raise ChecklistEvidenceError(str(exc), **exc.details) from exc
         except ValueError as exc:
-            picked = selection if isinstance(selection, dict) else {}
-            sid = picked.get("source")
-            ref = opened.get(sid) if isinstance(sid, str) else None
-            start, end = picked.get("startLine"), picked.get("endLine")
-            bounds = ref or {}
-            reason = "unknown_source" if not ref else "line_out_of_range"
-            if ref and type(start) is int and type(end) is int and ref["start"] <= start <= end <= ref["end"]:
-                reason = "blank_lines"
-            raise ChecklistEvidenceError(str(exc), reason=reason, source=sid if ref else None,
-                                         start_line=start, end_line=end, allowed_start=bounds.get("start"),
-                                         allowed_end=bounds.get("end")) from exc
+            raise ChecklistEvidenceError(str(exc), reason="invalid_format") from exc
         ref = opened[proof["source"]]
         sources.append({**ref, "start": proof["startLine"], "end": proof["endLine"],
                         "text": proof["quote"], "truncated": False})
@@ -354,7 +346,7 @@ class ChecklistService:
         for i, task in enumerate(tasks, 1):
             key = f"T{i}"
             refs = [task["source"], *alternatives[task["id"]]]
-            sources = [dict(ref, id=f"{key}.S{n}") for n, ref in enumerate(refs, 1)]
+            sources: list[dict] = [dict(ref, id=f"{key}.S{n}") for n, ref in enumerate(refs, 1)]
             for ref in sources:
                 if ref["truncated"]:
                     # Only complete lines of a character-limited excerpt are eligible as evidence.

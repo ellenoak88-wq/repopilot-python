@@ -65,7 +65,7 @@ def freeze_context(store, ref, obj):
     """Copy only pre-turn input and eligible history on explicit opt-in. Never freeze provider credentials."""
     from .chat_history import ChatHistory
     chat = store._one("SELECT repo,session_id,payload FROM chats WHERE id=?", (int(ref.split(".")[0]),))
-    if not chat:
+    if not chat or not store.has_table("chat_runs"):
         return None
     run = store._one("SELECT request FROM chat_runs WHERE id=? AND repo=? AND session_id=?",
                      (json.loads(chat["payload"]).get("runId"), chat["repo"], chat["session_id"]))
@@ -79,19 +79,27 @@ def freeze_context(store, ref, obj):
     context = {k:req[k] for k in keys if k in req}
     history = ChatHistory(store, chat["repo"], chat["session_id"], req.get("historyUntil", 0))
     turns = []
-    size = 0
-    for tid, q, a, sha, version in history.rows():
-        raw = store.db.execute(f"SELECT payload FROM chats WHERE {history.where} AND id=?", (*history.params, tid)).fetchone()
-        if not raw:
-            return None
-        record = json.loads(raw[0])
-        turn = dict(question=q, answer=a, repoSha=sha, indexVersion=version,
-                    investigationRecord=record.get("investigationRecord"), continuationState=record.get("continuationState"),
-                    sources=[{k:s.get(k) for k in ("id","path","start","end")} for s in record.get("sources",[])])
-        size += len(json.dumps(turn, ensure_ascii=False).encode())
+    size = len(json.dumps(context, ensure_ascii=False).encode())
+    after = 0
+    columns = ("question", "answer", "repoSha", "indexVersion", "investigationRecord", "continuationState", "sources")
+    projection = ",".join(store.field("payload", key) for key in columns)
+    while after < history.params[2]:
+        batch = store.db.execute(f"SELECT id,{projection} FROM chats WHERE {history.where} AND id>? ORDER BY id LIMIT 32",
+                                 (*history.params, after)).fetchall()
+        if not batch:
+            break
+        for tid, q, a, sha, version, investigation, handoff, sources in batch:
+            turn = dict(question=q, answer=a, repoSha=sha, indexVersion=version,
+                        investigationRecord=json.loads(investigation) if investigation else None,
+                        continuationState=json.loads(handoff) if handoff else None,
+                        sources=[{k:s.get(k) for k in ("id","path","start","end")} for s in json.loads(sources or "[]")])
+            size += len(json.dumps(turn, ensure_ascii=False).encode())
+            turns.append((tid, turn))
+            after = tid
         if size > 2_000_000:
-            raise ValueError("历史记录超过 2 MB，请取消历史复现后使用单题盲测。")
-        turns.append((tid, turn))
+            break
+    if size > 2_000_000:
+        raise ValueError("历史记录超过 2 MB，请取消历史复现后使用单题盲测。")
     return {**context, "turns": turns}
 
 
@@ -137,6 +145,8 @@ def capture(store, data):
             repo = {**repo, "sha": plan["sha"]}
         else:
             return
+        # The diagnostic report must honor the same version selection as the submitted preview.
+        obj["appRelease"] = spec.get("appRelease")
         digest = None
         if files:
             digest = index_version(repo["sha"], files)
@@ -201,6 +211,9 @@ async def inspect_issue(store, body, documents=None):
     run = str(uuid.UUID(body["run"]))
     if not snapshot["consent"]["regression"]:
         # One slot per authorized action, including retries with a fresh investigation ID.
+        previous = store._one("SELECT result FROM issue_attempts WHERE ref=? AND step=? LIMIT 1", (ref, action))
+        if previous:
+            return json.loads(previous["result"]) if previous["result"] else {"verdict":"unknown","reason":"本次授权已使用。"}
         run = ref
     old = store._one("SELECT result FROM issue_attempts WHERE ref=? AND run=? AND step=?", (ref,run,action))
     if old:
@@ -216,6 +229,8 @@ async def inspect_issue(store, body, documents=None):
             result = await playback(action, repo, obj, files, spec, documents=documents)
     except (TimeoutError, ValueError, KeyError, TypeError, IndexError, OSError) as exc:
         result = {"verdict":"unknown", "reason": "回放无法完成：" + type(exc).__name__}
+    if action == "issue-run" and obj.get("kind") == "turn":
+        result["mode"] = "contextual" if "replayContext" in obj else "blind"
     result["release"] = app_release()
     with store.db:
         store.db.execute("UPDATE issue_attempts SET result=? WHERE ref=? AND run=? AND step=?",

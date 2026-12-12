@@ -8,11 +8,11 @@ USAGE_KEYS = ("input", "output", "reportedRounds", "requests", "cachedInput", "c
 
 def usage_snapshot(usage):
     """Normalize one request. Missing cache counters remain distinguishable from a reported zero."""
-    counts = dict.fromkeys(USAGE_KEYS, 0)
+    counts: dict[str, int] = {key: 0 for key in USAGE_KEYS}
     counts["requests"] = 1
     inputs = usage.get("input_tokens", usage.get("prompt_tokens"))
     outputs = usage.get("output_tokens", usage.get("completion_tokens"))
-    if not all(type(n) is int and n >= 0 for n in (inputs, outputs)):
+    if type(inputs) is not int or type(outputs) is not int or inputs < 0 or outputs < 0:
         return counts
     counts.update(input=inputs, output=outputs, reportedRounds=1)
     details = usage.get("input_tokens_details") or usage.get("prompt_tokens_details") or {}

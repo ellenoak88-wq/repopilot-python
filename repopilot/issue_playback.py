@@ -91,10 +91,7 @@ async def playback(action, repo, obj, files, spec, *, documents=None):
         return {"verdict":"unknown","reason":"维护者评审模型未配置。"}
     transport = Budget()
     try:
-        result = await run(action, repo, obj, files, spec, config, transport, documents=documents)
-        if action == "issue-run" and obj.get("kind") == "turn":
-            result["mode"] = "contextual" if "replayContext" in obj else "blind"
-        return result
+        return await run(action, repo, obj, files, spec, config, transport, documents=documents)
     except httpx.HTTPError:
         return {"verdict":"unknown","reason":"模型服务不可用。"}
     finally:

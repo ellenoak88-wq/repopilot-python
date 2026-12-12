@@ -54,6 +54,7 @@ class SectionService:
         return self.annotate(repo)
 
     def delete_repository(self, repo, expected_version):
+        """Delete a matching snapshot and its project data with a transactional audit event."""
         with self.store.db:
             current = self.store.get(repo['id'])
             if not current or expected_version != current['indexVersion']:

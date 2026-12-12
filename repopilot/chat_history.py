@@ -87,6 +87,8 @@ class ChatHistory:
         previous = self.previous
         usage = self.context_usage(limits, question)
         threshold = usage["threshold"]
+        if threshold is None:
+            return previous, None
         if usage["used"] < threshold:
             return previous, None
         size = tokens(packed(recent))

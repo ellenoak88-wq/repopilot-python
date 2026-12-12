@@ -7,7 +7,8 @@ from uuid import UUID
 
 import httpx
 
-from . import telemetry
+from . import operations, telemetry
+from starlette.concurrency import run_in_threadpool
 from opentelemetry.trace import SpanKind
 
 MAX_BYTES = 96000
@@ -56,12 +57,8 @@ def validate_submission(data):
             raise ValueError("未绑定对象时不能授权回放。")
     if "reviewRef" in fields and not re.fullmatch(r"[1-9][0-9]{0,17}\.[a-f0-9]{64}", fields["reviewRef"]):
         raise ValueError("复现授权编号无效。")
-    if "operationId" in fields:
-        try:
-            if str(UUID(fields["operationId"])) != fields["operationId"]:
-                raise ValueError
-        except ValueError:
-            raise ValueError("操作编号格式无效。") from None
+    if "operationId" in fields and not operations.valid_id(fields["operationId"]):
+        raise ValueError("操作编号格式无效。")
     if "operationSummary" in fields and "operationId" not in fields:
         raise ValueError("操作摘要缺少关联编号。")
     if "traceId" in fields and not re.fullmatch(r"[0-9a-f]{32}", fields["traceId"]):
@@ -72,6 +69,18 @@ def validate_submission(data):
         raise ValueError("反馈太大，请精简附件。")
     if any("\x00" in v for v in (description, *fields.values())):
         raise ValueError("反馈内容含无效字符。")
+
+
+def _update_capture(data, received=False):
+    """Use a thread-owned connection for both snapshot compression and receipt acknowledgement."""
+    from contextlib import closing
+    from .issue_capture import capture, delivered
+    from .store import Store
+    with closing(Store(initialize_schema=False, upgrade_existing=False)) as local:
+        if received:
+            delivered(local, data["requestId"])
+        else:
+            capture(local, data)
 
 
 async def forward_feedback(data):
@@ -91,20 +100,9 @@ async def forward_feedback(data):
         "localhost", "127.0.0.1", "host.docker.internal", "feedback-center"
     }):
         raise ValueError("反馈中心需要 HTTPS 地址。")
-    if data.get("consent", {}).get("target") != "none" and "consent" in data:
-        from .issue_capture import capture, delivered
-        from .store import Store
-        from starlette.concurrency import run_in_threadpool
-        def update_capture(received=False):
-            local = Store(initialize_schema=False, upgrade_existing=False)
-            try:
-                if received:
-                    delivered(local, data["requestId"])
-                else:
-                    capture(local, local_request)
-            finally:
-                local.db.close()
-        await run_in_threadpool(update_capture)
+    bound = data.get("consent", {}).get("target") in ("turn", "checklist")
+    if bound:
+        await run_in_threadpool(_update_capture, local_request)
     with telemetry.operation("feedback.forward", kind=SpanKind.CLIENT):
         try:
             async with httpx.AsyncClient(timeout=12, trust_env=False) as client:
@@ -123,6 +121,6 @@ async def forward_feedback(data):
                 raise ValueError
         except (KeyError, ValueError, TypeError) as exc:
             raise ConnectionError("反馈中心回执无效，可以安全重试。") from exc
-    if data.get("consent", {}).get("target") in ("turn", "checklist"):
-        await run_in_threadpool(update_capture, True)
+    if bound:
+        await run_in_threadpool(_update_capture, local_request, True)
     return {"number": number}

@@ -140,7 +140,7 @@ class CircuitState:
     until: float = 0
     failures: tuple = ()
 
-    def transition(self, phase, until=0):
+    def transition(self, phase, until: float=0):
         logging.getLogger(__name__).info("Model circuit %s -> %s (epoch %s)", self.phase, phase, self.epoch + 1)
         self.phase, self.until, self.failures = phase, until, ()
         self.epoch += 1
@@ -165,6 +165,8 @@ class ModelCircuits:
 
     def install(self):
         """Create shared health storage under the chat schema initialization lock."""
+        if self.store is None:
+            return
         self.store.db.execute(f"CREATE TABLE IF NOT EXISTS {self.table} (scope TEXT PRIMARY KEY, state TEXT NOT NULL)")
 
     @contextmanager
@@ -189,7 +191,7 @@ class ModelCircuits:
     @property
     def clock_sql(self):
         """Use the database clock for cooldowns shared by workers on different hosts."""
-        if self.store.postgres:
+        if self.store is not None and self.store.postgres:
             return "EXTRACT(EPOCH FROM clock_timestamp())"
         return "(julianday('now')-2440587.5)*86400"
 
@@ -217,15 +219,14 @@ class ModelCircuits:
             yield
         except BaseException as exc:
             with self.edit(scope) as (state, now):
-                relevant = isinstance(exc, TransientFailure) and exc.limited == quota
-                if relevant and epoch == state.epoch:
+                if isinstance(exc, TransientFailure) and exc.limited == quota and epoch == state.epoch:
                     failures = tuple(t for t in state.failures if t >= now - FAILURE_WINDOW) + (now,)
                     if quota or probing or exc.delay or len(failures) >= FAILURE_THRESHOLD:
                         state.transition("open", now + max(exc.delay, 2 if quota else OPEN_SECONDS))
                         exc.delay = max(exc.delay, math.ceil(state.until - now))
                     else:
                         state.failures = failures
-                elif relevant and state.phase == "open" and exc.delay:
+                elif isinstance(exc, TransientFailure) and exc.limited == quota and state.phase == "open" and exc.delay:
                     state.until = max(state.until, now + exc.delay)
                 elif probing and epoch == state.epoch:
                     # Cancellation or an unrelated refusal leaves recovery unverified.

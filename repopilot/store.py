@@ -229,6 +229,7 @@ class Store:
             self.db.execute("UPDATE sessions SET pinned=? WHERE repo=? AND id=?", (int(pinned),repo,session_id))
 
     def delete_session(self, repo, session_id):
+        """Delete only within the given project, record the deletion and ensure a default session."""
         with self.db:
             self.db.execute("DELETE FROM session_compactions WHERE repo=? AND session_id=?", (repo, session_id))
             self.db.execute("DELETE FROM chats WHERE repo=? AND session_id=?", (repo, session_id))
