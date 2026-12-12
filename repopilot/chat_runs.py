@@ -110,7 +110,9 @@ class ChatRuns:
 
     def require_capacity(self, foreground=0):
         """Count admitted queued/running/pausing jobs plus foreground streams; paused jobs keep only their session."""
-        count = self.admitted_count()
+        pool = getattr(self.db, "pool", None)
+        count = (self.db.execute(f"SELECT count(*) FROM {pool.slots}").fetchone()[0]
+                 if pool else self.admitted_count())
         if count + foreground >= self.limit:
             raise RunCapacity(f"问答已达到 {self.limit} 路并发上限，请稍后重试。")
 

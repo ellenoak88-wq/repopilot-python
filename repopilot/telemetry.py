@@ -314,15 +314,21 @@ class RequestSpans:
             current.reset(token)
 
 
+def configured_signals(service):
+    """Create one exporter set per process-level application if any endpoint is enabled."""
+    traces = os.getenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT")
+    metrics = os.getenv("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT")
+    return Signals(service, traces, metrics) if traces or metrics or langfuse_enabled() else None
+
+
 def install(app, service):
+    """Manage telemetry for the single-workspace application."""
     app.state.signals = None
     previous = app.router.lifespan_context
 
     @asynccontextmanager
     async def lifespan(owner):
-        traces = os.getenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT")
-        metrics = os.getenv("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT")
-        signals = Signals(service, traces, metrics) if traces or metrics or langfuse_enabled() else None
+        signals = configured_signals(service)
         owner.state.signals = signals
         try:
             async with previous(owner) as state:

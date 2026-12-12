@@ -14,7 +14,8 @@ from . import operations
 from .browser_sessions import BrowserSessions, COOKIE, LIFETIME
 from .database import Postgres
 from .site_access import public_site
-from .workspace import schema_name, workspace
+from .workspace import schema_name
+from .workspace_manager import WorkspaceManager
 
 
 def private_app(make_app, *, port):
@@ -23,31 +24,20 @@ def private_app(make_app, *, port):
     authority = public_site(origin)
     sessions = BrowserSessions(origin)
     form = (Path(__file__).resolve().parent.parent / "public/login.html").read_text(encoding="utf8")
-    children = {}
     lock = asyncio.Lock()
-    resources = AsyncExitStack()
-
-    async def open_child(owner):
-        """Enter the workspace lifespan before serving or recovering its jobs."""
-        if owner in children:
-            return children[owner]
-        with workspace(owner):
-            child = make_app(lambda: sum(app.state.chat_load() for key, app in children.items() if key != owner))
-            await resources.enter_async_context(child.router.lifespan_context(child))
-        children[owner] = child
-        return child
 
     @asynccontextmanager
     async def lifespan(app):
-        async with resources:
+        async with AsyncExitStack() as resources:
             resources.push_async_callback(sessions.redis.aclose)
             db = Postgres()
             resources.callback(db.close)
             app.state.registry = db
             db.execute("CREATE TABLE IF NOT EXISTS repopilot_accounts (login TEXT PRIMARY KEY, owner UUID NOT NULL UNIQUE)")
-            # Recover admitted tasks after a restart even when their owners are offline.
-            for owner, in db.execute("SELECT owner FROM repopilot_accounts"):
-                await open_child(str(owner))
+            manager = WorkspaceManager(db, make_app)
+            app.state.workspaces = manager
+            resources.push_async_callback(manager.close)
+            await manager.start()
             yield
 
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
@@ -138,8 +128,7 @@ def private_app(make_app, *, port):
                         db.execute("CREATE SCHEMA " + schema_name(owner))
                 else:
                     owner = str(row[0])
-                child = await open_child(owner)
-            with workspace(owner):
+            async with app.state.workspaces.use(owner) as child:
                 await child(scope, receive, send)
 
     app.add_middleware(Router)

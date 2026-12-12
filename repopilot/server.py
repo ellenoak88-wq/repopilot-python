@@ -124,18 +124,26 @@ def create_app(*, store=None, importer=import_github, agent=ask_agent, port=None
         if store is not None:
             raise ValueError("Private workspaces require an owner-specific store")
         embedder = embedder or make_embedder(str(data_directory()))
-        return private_app(lambda other_load: _workspace_app(
+        return private_app(lambda manager: _workspace_app(
             importer=importer, agent=agent, port=port, discovery_transport=discovery_transport, embedder=embedder,
-            compaction_transport=compaction_transport, other_load=other_load), port=port)
+            compaction_transport=compaction_transport, manager=manager), port=port)
     return _workspace_app(store=store, importer=importer, agent=agent, port=port, discovery_transport=discovery_transport,
                           embedder=embedder, compaction_transport=compaction_transport)
 
 
+def prune_workspace(store, runs):
+    """Apply the same retention rules to active and offline accounts."""
+    runs.prune()
+    issue_capture.expire_pending(store)
+    with store.db:
+        store.db.execute("DELETE FROM operation_events WHERE created<?", (time.time()-30*86400,))
+
+
 def _workspace_app(*, importer, agent, port, discovery_transport, embedder, compaction_transport,
-                   store=None, other_load=lambda: 0):
+                   store=None, manager=None):
     """Own the service objects, job handles and dispatcher for a single workspace."""
     owned_store = store is None
-    store = store or Store()
+    store = store or (manager.store() if manager else Store())
     checklists = ChecklistService(store)
     sections = SectionService(store)
     cache_url = os.getenv("DISCOVERY_REDIS_URL", "").strip()
@@ -149,36 +157,43 @@ def _workspace_app(*, importer, agent, port, discovery_transport, embedder, comp
     checklist_errors = {}
     jobs, tasks = {}, set()
     runs = ChatRuns(store)
+    if manager:
+        manager.register_current()
     answers = ChatAnswers(store, documents, agent, compaction_transport)
     broker = os.getenv("CELERY_BROKER_URL", "").strip() if store.postgres else ""
-    chat_available = asyncio.Event()
+    chat_available = manager.wake if manager else asyncio.Event()
     local_chat_tasks = set()
 
+    async def dispatch_once():
+        """Reserve and deliver eligible jobs in this workspace under its owner context."""
+        try:
+            dispatch_limit = runs.limit if broker else max(0, runs.limit - len(local_chat_tasks))
+            if dispatch_limit:
+                for run_id, reservation in runs.dispatchable(dispatch_limit):
+                    if broker:
+                        from .scheduled import enqueue_chat
+                        await asyncio.to_thread(enqueue_chat, run_id)
+                        runs.delivered(run_id, reservation)
+                    else:
+                        task = asyncio.create_task(execute_run(
+                            runs, answers, updates, run_id, signals=app.state.signals))
+                        tasks.add(task)
+                        local_chat_tasks.add(task)
+                        task.add_done_callback(tasks.discard)
+                        task.add_done_callback(local_chat_tasks.discard)
+        except Exception as exc:
+            operations.event("chat.dispatch_failed", outcome="failed", reason_code=type(exc).__name__)
+
     async def dispatch_chats():
-        """Reserve durable runs and deliver them through Celery or the bounded in-process fallback."""
+        """Drive the local single-user installation without the private workspace scheduler."""
         last_prune = 0.0
         while True:
             try:
-                if (tick := asyncio.get_running_loop().time()) - last_prune >= 600 or not last_prune:
-                    runs.prune()
-                    issue_capture.expire_pending(store)
-                    with store.db:
-                        store.db.execute("DELETE FROM operation_events WHERE created<?", (time.time()-30*86400,))
+                tick = asyncio.get_running_loop().time()
+                if tick - last_prune >= 600 or not last_prune:
+                    prune_workspace(store, runs)
                     last_prune = tick
-                dispatch_limit = runs.limit if broker else max(0, runs.limit - len(local_chat_tasks))
-                if dispatch_limit:
-                    for run_id, reservation in runs.dispatchable(dispatch_limit):
-                        if broker:
-                            from .scheduled import enqueue_chat
-                            await asyncio.to_thread(enqueue_chat, run_id)
-                            runs.delivered(run_id, reservation)
-                        else:
-                            task = asyncio.create_task(execute_run(
-                                runs, answers, updates, run_id, signals=app.state.signals))
-                            tasks.add(task)
-                            local_chat_tasks.add(task)
-                            task.add_done_callback(tasks.discard)
-                            task.add_done_callback(local_chat_tasks.discard)
+                await dispatch_once()
             except Exception as exc:
                 operations.event("chat.dispatch_failed", outcome="failed", reason_code=type(exc).__name__)
             try:
@@ -219,14 +234,15 @@ def _workspace_app(*, importer, agent, port, discovery_transport, embedder, comp
                 if existing := store.get(rid):
                     documents.prepare(existing)
                     documents.resume(existing)
-            dispatcher = asyncio.create_task(dispatch_chats())
+            dispatcher = None if manager else asyncio.create_task(dispatch_chats())
         finally:
             telemetry.current.reset(token)
         try:
             yield
         finally:
-            dispatcher.cancel()
-            await asyncio.gather(dispatcher, return_exceptions=True)
+            if dispatcher:
+                dispatcher.cancel()
+                await asyncio.gather(dispatcher, return_exceptions=True)
             running = list(tasks)
             for task in running:
                 task.cancel()
@@ -243,7 +259,9 @@ def _workspace_app(*, importer, agent, port, discovery_transport, embedder, comp
     app = FastAPI(title="RepoPilot Python", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
     app.add_middleware(SiteAccessMiddleware, port=port)
     app.state.store = store
-    app.state.chat_load = runs.admitted_count
+    app.state.dispatch_once = dispatch_once
+    app.state.busy = lambda: bool(tasks or documents.tasks or checklist_jobs or
+                                  (evaluation and evaluation.task and not evaluation.task.done()))
 
     def trim_jobs():
         if len(jobs) >= 30:
@@ -348,7 +366,7 @@ def _workspace_app(*, importer, agent, port, discovery_transport, embedder, comp
         repo = get_repo(row["repo"])
         if action == "resume":
             idle(repo["id"])
-        result = runs.control(row["id"], action, version=repo["indexVersion"], foreground=other_load())
+        result = runs.control(row["id"], action, version=repo["indexVersion"])
         if result["state"] == "queued":
             chat_available.set()
         await updates.publish("run:" + row["id"])
@@ -380,7 +398,7 @@ def _workspace_app(*, importer, agent, port, discovery_transport, embedder, comp
         if new_turn:
             ChatRetry(config, answers.circuits).check_submission()
         frozen = answers.freeze(repo, session["id"], question, config)
-        state = runs.start(run_id, repo["id"], session["id"], frozen, foreground=other_load())
+        state = runs.start(run_id, repo["id"], session["id"], frozen)
         chat_available.set()
         return JSONResponse(state, status_code=202)
 
@@ -792,6 +810,10 @@ def _workspace_app(*, importer, agent, port, discovery_transport, embedder, comp
             operations.event("http.error", outcome="failed", reason_code=type(exc).__name__)
             return JSONResponse({"error": "请求处理失败，请查看服务端日志。"}, status_code=500)
 
-    telemetry.install(app, "repopilot")
+    if manager:
+        app.state.signals = manager.signals
+        app.add_middleware(telemetry.RequestSpans, owner=app)
+    else:
+        telemetry.install(app, "repopilot")
     app.add_middleware(operations.RequestIds)
     return app

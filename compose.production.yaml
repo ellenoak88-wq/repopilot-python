@@ -24,6 +24,8 @@ services:
       REPOPILOT_JWT_SECRET: ${REPOPILOT_JWT_SECRET:?set a random 64-character hex signing key}
       AUTH_REDIS_URL: redis://auth-redis:6379/0
       REPOPILOT_PASSWORD_FILE: /run/repopilot/htpasswd
+      REPOPILOT_WEB_POOL_SIZE: "${REPOPILOT_WEB_POOL_SIZE:-8}"
+      REPOPILOT_WORKSPACE_IDLE_SECONDS: "${REPOPILOT_WORKSPACE_IDLE_SECONDS:-600}"
     depends_on:
       auth-redis: {condition: service_healthy}
     volumes:

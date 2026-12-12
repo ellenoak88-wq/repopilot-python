@@ -136,6 +136,8 @@ async def test_private_workspaces_across_api_worker_and_restart(pg, monkeypatch,
     monkeypatch.setenv("PUBLIC_ORIGIN", site)
     monkeypatch.setenv("REPOPILOT_JWT_SECRET", secret)
     monkeypatch.setenv("REPOPILOT_PRIVATE_WORKSPACES", "1")
+    monkeypatch.setenv("REPOPILOT_WEB_POOL_SIZE", "1")
+    monkeypatch.setenv("CHAT_MAX_CONCURRENT", "1")
     monkeypatch.setenv("DATA_DIR", str(tmp_path))
     monkeypatch.setenv("CELERY_BROKER_URL", "memory://")
     for name in ("DISCOVERY_REDIS_URL", "SESSION_REDIS_URL"):
@@ -203,6 +205,10 @@ async def test_private_workspaces_across_api_worker_and_restart(pg, monkeypatch,
             body = {**params, "sessionId":sid, "runId":run, "question":"secret"}
             query = {**params,"session":sid,"run":run}
             assert (await c.post("/api/chat/runs", headers=alice, json=body)).status_code == 202
+            manager = app.state.workspaces
+            assert manager.pool.size == 1
+            bob_job = {**params, "runId":str(uuid.uuid4()), "question":"second account"}
+            assert (await c.post("/api/chat/runs", headers=bob, json=bob_job)).status_code == 429
             for _ in range(100):
                 if sent:
                     break
@@ -217,17 +223,48 @@ async def test_private_workspaces_across_api_worker_and_restart(pg, monkeypatch,
             await asyncio.to_thread(scheduled.run_chat, *options["args"], **options["kwargs"])
             assert (await c.get("/api/chat/run", headers=alice, params=query)).json()["run"]["state"] == "done"
             assert (await c.get("/api/chat/run/events", headers=alice, params=query)).status_code == 200
+            assert registry.execute(f"SELECT count(*) FROM {manager.pool.slots}").fetchone()[0] == 0
+            response = await c.post("/api/chat/runs", headers=bob, json=bob_job)
+            assert response.status_code == 202
+            control = {**bob_job, "sessionId":response.json()["sessionId"]}
+            for action, slots in (("pause",0), ("resume",1), ("stop",0)):
+                assert (await c.post("/api/chat/run/action", headers=bob, json={**control,"action":action})).status_code == 200
+                assert registry.execute(f"SELECT count(*) FROM {manager.pool.slots}").fetchone()[0] == slots
             assert (await c.post("/api/sessions/delete", headers=bob, json=body)).status_code == 404
             assert (await c.post("/api/repos/delete", headers=bob,
                                  json={**params,"indexVersion":status["repo"]["indexVersion"]})).status_code == 200
         app = create_app(importer=importer, embedder=FakeEmbedder())
         async with app.router.lifespan_context(app), httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app), base_url=site) as c:
+            manager = app.state.workspaces
+            assert not manager.mounted
+            async with manager.use(str(accounts["alice"])):
+                await manager.evict(float("inf"))
+                assert len(manager.mounted) == 1
+            await manager.evict(float("inf"))
+            assert not manager.mounted
             for who, code in ((alice,200),(bob,404)):
                 assert (await c.get("/api/repo", headers=who, params={"id":rid,"session":sid})).status_code == code
+            # Leave one durable run queued without an HTTP client during the next startup.
+            from repopilot.chat_runs import ChatRuns
+            recovery_id = str(uuid.uuid4())
+            async with manager.use(str(accounts["alice"])) as child:
+                runs = ChatRuns(child.state.store, initialize=False)
+                runs.start(recovery_id, rid, sid, dict(question="recover", model="test", effort="default",
+                           repoSha="test", indexVersion="fixture", mode="investigate"))
             passwords.write_bytes(b"bob:" + hashed + b"\n")
             assert (await c.get("/api/repos", headers=alice)).status_code == 401
             assert (await c.get("/api/repos", headers=bob)).status_code == 200
+        sent.clear()
+        app = create_app(importer=importer, embedder=FakeEmbedder())
+        async with app.router.lifespan_context(app):
+            app.state.registry.execute(f"UPDATE {schema_name(str(accounts['alice']))}.chat_runs SET dispatch_after=0")
+            for _ in range(120):
+                if sent:
+                    break
+                await asyncio.sleep(.02)
+            assert sent and sent[0][1]["args"] == [recovery_id]
+            assert set(app.state.workspaces.mounted) == {str(accounts["alice"])}
     finally:
         with psycopg.connect(os.environ["DATABASE_URL"], autocommit=True) as conn:
             if conn.execute("SELECT to_regclass('repopilot_accounts')").fetchone()[0]:

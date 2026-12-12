@@ -98,3 +98,9 @@ docker compose down
 ## 本地向量模型
 
 混合检索使用 CPU，不要求 GPU 或 Embedding API Key。首次建立向量索引需下载模型；完整缓存位于 `/app/data/models`，随现有数据卷保留。`vector_indexes` 与 `vector_batches` 保存在 PostgreSQL 数据卷。模型权重不会进入 Git 或构建上下文。现有 Docker HTTP/HTTPS 代理配置同样用于模型下载；`HF_HUB_DISABLE_XET=1` 使用常规 HTTP 下载。索引完成后，缓存完整时可离线查询。
+### 多账号运行资源
+
+
+私有站点按需加载工作区。单个 Web 进程共用一个调度器和一组遥测导出器。工作区默认闲置 600 秒后释放，活跃请求、问答、导入和索引任务会阻止释放。可用 `REPOPILOT_WORKSPACE_IDLE_SECONDS` 调整。
+
+`REPOPILOT_WEB_POOL_SIZE` 默认 8，限制 Web 工作区的同步 PostgreSQL 连接，取值 1 到 64。注册表、独立快照读取、后台线程及 Celery 连接需要另行预留。继续使用单 Web 进程。升级时需要数据库账号有创建表、函数和触发器的权限。私有模式在注册表 schema 中维护 `repopilot_chat_slots`，排队、执行和暂停过渡中的问答共用 `CHAT_MAX_CONCURRENT` 名额。服务重启会对账并恢复离线账号的任务。
