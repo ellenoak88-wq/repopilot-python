@@ -32,6 +32,7 @@ async def test_feedback_uses_original_operation_without_sampling(tmp_path, monke
             response = await client.get("/api/operations",params={"id":oid,"secret":secret})
             assert response.status_code == 200
             item = response.json()["events"][-1]
+            assert all("release" not in event for event in json.loads(response.json()["summary"]))
             assert item["request_id"] == created.headers["x-request-id"] != response.headers["x-request-id"]
             assert "trace_id" not in item and item["outcome"] == "success"
             body = {"requestId":str(uuid4()), "category":"checklist", "description":secret,

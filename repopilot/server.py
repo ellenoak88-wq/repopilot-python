@@ -24,6 +24,7 @@ from .feedback_regression import blind_run, freeze
 from .feedback_replay import measure
 from .feedback import review_authorized, MAX_BYTES, forward_feedback
 from .checklist import ChecklistConflict, ChecklistService
+from . import issue_capture
 from .feed_cache import FeedCache
 from .upstream import add_upstream_status
 from .update_note import dismiss, session_note
@@ -160,6 +161,7 @@ def _workspace_app(*, importer, agent, port, discovery_transport, embedder, comp
             try:
                 if (tick := asyncio.get_running_loop().time()) - last_prune >= 600 or not last_prune:
                     runs.prune()
+                    issue_capture.expire_pending(store)
                     with store.db:
                         store.db.execute("DELETE FROM operation_events WHERE created<?", (time.time()-30*86400,))
                     last_prune = tick
@@ -203,6 +205,7 @@ def _workspace_app(*, importer, agent, port, discovery_transport, embedder, comp
     @asynccontextmanager
     async def lifespan(app):
         with store.db:
+            issue_capture.schema(store)
             for oid, in store.db.execute("SELECT operation_id FROM checklist_attempts WHERE outcome='running'").fetchall():
                 operations.event("checklist.finished", db=store.db, identifier=oid, outcome="failed", reason_code="process_interrupted")
             store.db.execute("UPDATE checklist_attempts SET outcome='failed' WHERE outcome='running'")

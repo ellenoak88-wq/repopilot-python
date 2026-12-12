@@ -85,17 +85,22 @@ def check(repo, obj, files, spec):
         if not files:
             report["evidence"].append("原清单对应的仓库版本不可用。")
             return report
+        complete = bool(obj.get("tasks"))
         for task in obj.get("tasks", []):
             for src in task.get("sources") or [task.get("source") or {}]:
                 lines = docs.get(src.get("path"), "").splitlines()
-                if src.get("text") and isinstance(src.get("start"), int) and isinstance(src.get("end"), int):
+                if (src.get("text") and isinstance(src.get("start"), int) and isinstance(src.get("end"), int)
+                        and 1 <= src["start"] <= src["end"] <= len(lines)):
                     actual = "\n".join(lines[src["start"]-1:src["end"]])
                     expected = actual[:len(src["text"])] if src.get("truncated") else actual
                     if src["text"].strip() != expected.strip():
                         report.update(historical="confirmed", stage="清单来源")
                         report["evidence"].append(f"{task['title']} · {src.get('path')} L{src['start']}–{src['end']} 的原文与清单摘录不同。")
+                else:
+                    complete = False
+        report["verifiedSources"] = complete and not report["evidence"]
         if not report["evidence"]:
-            report["evidence"].append("已核对清单引用的原文。判断语义错误或遗漏还需要具体预期。")
+            report["evidence"].append("已核对清单引用的原文。判断语义错误或遗漏还需要具体预期。" if complete else "缺少可核对的清单原文。")
         if target.get("unique") and any(word in clue for word in ("遗漏","漏掉","未提及","缺少","缺失")):
             path = target["candidates"][0]
             hit = any(any(s.get("path") == path for s in (t.get("sources") or [t.get("source", {})])) or path in t.get("description","") for t in obj.get("tasks",[]))

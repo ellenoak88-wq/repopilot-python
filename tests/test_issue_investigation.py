@@ -63,7 +63,39 @@ async def test_blind_input_and_retry_budget(fixture,monkeypatch):
     result=await issue_capture.inspect_issue(db,body)
     assert result["verdict"]=="pass"
     assert await issue_capture.inspect_issue(db,body)==result
+    assert await issue_capture.inspect_issue(db,{**body, "run":str(uuid4())})==result
     assert len(calls)==1
+
+
+def test_only_pending_captures_expire_and_retry_preserves_shared_files(fixture):
+    db, data = fixture
+    other = {**data, "requestId": str(uuid4())}
+    for row in (data, data, other):
+        issue_capture.capture(db, row)
+    issue_capture.delivered(db, other["requestId"])
+    assert db.db.execute("SELECT max(attempts) FROM issue_delivery").fetchone()[0] == 2
+    issue_capture.expire_pending(db, now=10**11)
+    with pytest.raises(ValueError):
+        issue_capture.load_capture(db, data["requestId"])
+    assert issue_capture.load_capture(db, other["requestId"])[1]
+    issue_capture.capture(db, data)
+    assert issue_capture.load_capture(db, data["requestId"])[1]
+
+
+async def test_same_checklist_cannot_pass_by_matching_an_unselected_task(fixture):
+    from conftest import DEMO
+    from repopilot.checklist import ChecklistService
+    db, _ = fixture
+    repo = db.save_repository(DEMO["meta"], DEMO["files"])
+    plan = ChecklistService(db).generate(repo, None, 0)["plan"]
+    item = plan["tasks"][0]
+    obj = {"kind":"checklist", "taskId":item["id"], "tasks":[item]}
+    spec = {"description":"遗漏 src/server.js"}
+    assert check(repo, obj, DEMO["files"], spec)["historical"] == "confirmed"
+    assert check(repo, {**obj, "tasks":plan["tasks"]}, DEMO["files"], spec)["historical"] == "not_confirmed"
+    for key, verdict in ((item["id"], "fail"), ("missing", "unknown")):
+        result = await issue_playback.run("issue-run", repo, {**obj, "taskId":key}, DEMO["files"], spec, {}, None)
+        assert result["verdict"] == verdict
 
 
 async def test_stage_rechecks_frozen_reads_without_model_credentials():

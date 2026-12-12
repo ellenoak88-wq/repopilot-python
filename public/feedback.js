@@ -12,9 +12,9 @@ export function openFeedback(host, {repo,appRelease,session,turns,plan,api}) {
     <section data-compose><label>反馈对象<select data-type></select></label>
     <label data-picker>关联对象<select data-target></select></label>
     <label>问题说明<textarea data-description required maxlength="4000" rows="3" placeholder="你遇到了什么？原本预期是什么？"></textarea></label>
-    <fieldset><legend>调查授权</legend><label><input type="checkbox" data-bound checked>冻结所选回答或清单、当时的证据和仓库版本供本机核对</label>
-    <label><input type="checkbox" data-model>允许维护者的模型服务读取本次问题、回答及相关仓库片段，运行一次诊断和一次端到端验证</label>
-    <label><input type="checkbox" data-keep>保存为长期回归用例，允许维护者再次运行已授权的验证</label></fieldset>
+    <fieldset><legend>调查授权</legend><label><input type="checkbox" data-bound>冻结所选回答或清单、当时的证据和仓库版本供本机核对。清单需附仓库名和定位信息。</label>
+    <label><input type="checkbox" data-model disabled>允许维护者的模型服务读取本次问题、回答及相关仓库片段，运行一次诊断和一次端到端验证</label>
+    <label><input type="checkbox" data-keep disabled>保存为长期回归用例，允许维护者再次运行已授权的验证</label></fieldset>
     <fieldset><legend>发送到维护者后台的附件</legend><p>勾选要发送的内容，可在预览前编辑或删减。</p><div data-fields></div></fieldset></section>
     <section data-review hidden><h3>发送预览</h3><div data-preview></div></section>
     <p data-status role="status"></p><div class="fb-actions"><button type="button" data-back hidden>返回编辑</button><button data-submit>预览反馈</button></div></form>`;
@@ -36,14 +36,22 @@ export function openFeedback(host, {repo,appRelease,session,turns,plan,api}) {
     get('picker').hidden=!target.length;fields();
   }
   function fields(){
+    for(const key of ['bound','model','keep'])get(key).checked=false;
+    get('model').disabled=get('keep').disabled=true;
     const root=get('fields');root.replaceChildren();
     function add(key,value='',editable=false){
       if(!value && !editable)return;
       const row=element('div'),label=element('label'),check=element('input'),edit=element('textarea');
       check.type='checkbox';check.dataset.field=key;edit.setAttribute('aria-label',labels[key]);
       edit.readOnly=['reviewRef','traceId','operationId','operationSummary'].includes(key);edit.maxLength=key==='appRelease'?160:20000;edit.rows=3;edit.value=shorten(String(value));edit.hidden=true;
-      check.onchange=()=>{edit.hidden=!check.checked;if(check.checked&&!edit.value)edit.focus();};
-      check.checked=Boolean(value) && ['operationId','operationSummary','appRelease','project','version','question','answer','task','traceId','retrieved','citations'].includes(key);
+      check.onchange=()=>{
+        edit.hidden=!check.checked;if(check.checked&&!edit.value)edit.focus();
+        if(key==='operationSummary' && check.checked)root.querySelector('[data-field="operationId"]').checked=true;
+        if(key==='operationId' && !check.checked){
+          const summary=root.querySelector('[data-field="operationSummary"]');
+          if(summary){summary.checked=false;summary.onchange();}
+        }
+      };
       label.append(check,document.createTextNode(labels[key]));row.append(label,edit);root.append(row);
       if(key==='reviewRef'){
         row.hidden=true;
@@ -52,6 +60,7 @@ export function openFeedback(host, {repo,appRelease,session,turns,plan,api}) {
       }
     }
     const artifact = category.value==='checklist' ? plan : ['retrieval','answer'].includes(category.value) ? chosen() : null;
+    get('bound').disabled=category.value==='checklist' ? !plan || !!plan.failedAttempt : !artifact?.reviewRef;
     if (artifact && !artifact.appRelease) root.append(element('p','这项历史内容没有记录生成时的 RepoPilot 版本。'));
     if (artifact?.operationId) {
       const oid = artifact.operationId;
@@ -124,6 +133,13 @@ export function openFeedback(host, {repo,appRelease,session,turns,plan,api}) {
   }
   get('bound').onchange=()=>{
     const ref=get('fields').querySelector('[data-field="reviewRef"]');if(ref)ref.checked=get('bound').checked;
+    if(!get('bound').checked)get('model').checked=get('keep').checked=false;
+    if(category.value==='checklist' && get('bound').checked){
+      for(const field of ['project','version']){
+        const box=get('fields').querySelector('[data-field="'+field+'"]');
+        if(box){box.checked=true;box.onchange();}
+      }
+    }
     get('model').disabled=get('keep').disabled=!get('bound').checked;
   };
   category.onchange=options;target.onchange=fields;get('back').onclick=()=>review(false);
@@ -134,6 +150,9 @@ export function openFeedback(host, {repo,appRelease,session,turns,plan,api}) {
     event.preventDefault();if(pending||step==='done')return;
     const values=contents(), key=JSON.stringify(values);
     if(!values.description){get('description').focus();return;}
+    if(get('bound').checked && values.consent.target==='none'){
+      get('status').textContent='请选择可调查的对象并保留必要的定位信息，或取消冻结授权。';return;
+    }
     if(step==='edit'){
       if(new TextEncoder().encode(key).length>92000){get('status').textContent='附件过大，请删减后预览。';return;}
       const preview=get('preview');preview.replaceChildren(element('strong',types[values.category]),element('p',values.description));

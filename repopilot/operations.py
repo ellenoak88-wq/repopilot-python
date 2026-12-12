@@ -127,7 +127,7 @@ def audit_runtime_settings(db):
 
 def feedback_summary(entries):
     """Build a bounded, previewable diagnostic attachment without actor or workspace identifiers."""
-    allowed = (_NUMBERS | _LABELS | {"timestamp", "event","release"}) - {"repo_id","object_id"}
+    allowed = (_NUMBERS | _LABELS | {"timestamp", "event"}) - {"repo_id","object_id"}
     return json.dumps([{k:v for k,v in entry.items() if k in allowed} for entry in entries[-24:]],
                       ensure_ascii=False, indent=1)
 

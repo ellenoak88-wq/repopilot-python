@@ -97,7 +97,20 @@ async def playback(action, repo, obj, files, spec):
         await transport.aclose()
 
 
+def checklist_verdict(previous, measured):
+    """Compare only like-for-like evidence. Inconclusive checks cannot certify a fix."""
+    if previous["stage"] == "清单来源":
+        if measured["stage"] == "清单来源":
+            return "fail"
+        return "pass" if measured.get("verifiedSources") else "unknown"
+    if (previous["stage"] == measured["stage"] == "清单文件覆盖"
+            and previous.get("expected") == measured.get("expected")):
+        return {"confirmed": "fail", "not_confirmed": "pass"}.get(measured["historical"], "unknown")
+    return "unknown"
+
+
 async def run(action, repo, obj, files, spec, config, transport):
+    """Run an isolated investigation with the original object scope and a separate provider budget."""
     question = obj.get("question", "")
     if action == "issue-stage":
         # One model diagnosis. Its interpretation is advisory, never a proven defect.
@@ -121,10 +134,19 @@ async def run(action, repo, obj, files, spec, config, transport):
                 result = await checklist.generate_model(repo,None,0,config,transport=transport)
             else:
                 result = checklist.generate(repo,None,0)
-            measured = check(repo,{"kind":"checklist","tasks":result["plan"]["tasks"]},files,spec)
+            tasks = result["plan"]["tasks"]
+            selected = obj.get("taskId")
+            if "taskId" not in obj and len(obj["tasks"]) == 1:
+                selected = obj["tasks"][0].get("id")
+                if not selected:
+                    return {"verdict":"unknown","reason":"历史条目缺少定位信息。"}
+            if selected:
+                tasks = [task for task in tasks if task["id"] == selected]
+            if not tasks or (selected and len(tasks) != 1):
+                return {"verdict":"unknown","reason":"重新生成后无法唯一定位原清单条目。"}
+            measured = check(repo,{"kind":"checklist","tasks":tasks},files,spec)
             previous = check(repo,obj,files,spec)
-            known = previous["stage"] in {"清单来源","清单文件覆盖"}
-            verdict = ("fail" if measured["historical"] == "confirmed" else "pass") if known else "unknown"
+            verdict = checklist_verdict(previous, measured)
             return {"verdict":verdict,"evidence":measured["evidence"],"model":config["model"] if obj.get("method") == "model" else None}
         finally:
             local.db.close()

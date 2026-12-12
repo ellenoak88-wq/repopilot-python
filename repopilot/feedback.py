@@ -21,6 +21,7 @@ def review_authorized(value):
 
 
 def validate_submission(data):
+    """Validate attachments and explicit replay consent before freezing or relaying a submission."""
     if not isinstance(data, dict) or set(data) - {"consent"} != {"requestId", "category", "description", "attachments"}:
         raise ValueError("反馈字段不正确。")
     try:
@@ -45,6 +46,8 @@ def validate_submission(data):
         raise ValueError("每项附件须包含文字且不超过 20000 字。")
     policy = data.get("consent")
     if policy:
+        if "reviewRef" in fields and policy["target"] != "turn":
+            raise ValueError("回答授权与所选反馈对象不一致。")
         if policy["target"] == "turn" and not fields.get("reviewRef"):
             raise ValueError("请选择带调查授权的回答。")
         if policy["target"] == "checklist" and not (fields.get("project") and fields.get("version")):
@@ -72,6 +75,7 @@ def validate_submission(data):
 
 
 async def forward_feedback(data):
+    """Freeze authorized evidence pending delivery and confirm it only on a valid receipt."""
     validate_submission(data)
     endpoint = os.getenv("FEEDBACK_SERVICE_URL", "").strip().rstrip("/")
     if not endpoint:
@@ -82,16 +86,19 @@ async def forward_feedback(data):
     }):
         raise ValueError("反馈中心需要 HTTPS 地址。")
     if data.get("consent", {}).get("target") != "none" and "consent" in data:
-        from .issue_capture import capture
+        from .issue_capture import capture, delivered
         from .store import Store
         from starlette.concurrency import run_in_threadpool
-        def freeze_object():
+        def update_capture(received=False):
             local = Store(initialize_schema=False, upgrade_existing=False)
             try:
-                capture(local, data)
+                if received:
+                    delivered(local, data["requestId"])
+                else:
+                    capture(local, data)
             finally:
                 local.db.close()
-        await run_in_threadpool(freeze_object)
+        await run_in_threadpool(update_capture)
     with telemetry.operation("feedback.forward", kind=SpanKind.CLIENT):
         try:
             async with httpx.AsyncClient(timeout=12, trust_env=False) as client:
@@ -110,4 +117,6 @@ async def forward_feedback(data):
                 raise ValueError
         except (KeyError, ValueError, TypeError) as exc:
             raise ConnectionError("反馈中心回执无效，可以安全重试。") from exc
+    if data.get("consent", {}).get("target") in ("turn", "checklist"):
+        await run_in_threadpool(update_capture, True)
     return {"number": number}

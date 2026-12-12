@@ -3,6 +3,7 @@ import asyncio
 import gzip
 import hashlib
 import json
+import time
 import uuid
 
 from .checklist import ChecklistService, index_signature
@@ -13,6 +14,7 @@ from .store import index_version
 
 
 def schema(store):
+    """Install delivery tracking without expiring legacy snapshots of unknown delivery status."""
     store.db.execute("""CREATE TABLE IF NOT EXISTS issue_corpora(
         digest TEXT PRIMARY KEY, contents BYTEA NOT NULL)""")
     store.db.execute("""CREATE TABLE IF NOT EXISTS issue_captures(
@@ -23,6 +25,25 @@ def schema(store):
     store.db.execute("""CREATE TABLE IF NOT EXISTS issue_attempts(
         ref TEXT REFERENCES issue_captures(ref) ON DELETE CASCADE, run TEXT, step TEXT,
         result TEXT, PRIMARY KEY(ref,run,step))""")
+    store.db.execute("""CREATE TABLE IF NOT EXISTS issue_delivery(
+        ref TEXT PRIMARY KEY REFERENCES issue_captures(ref) ON DELETE CASCADE,
+        created DOUBLE PRECISION NOT NULL, expires DOUBLE PRECISION, attempts INTEGER NOT NULL)""")
+
+
+def delivered(store, ref):
+    """A valid receipt or authenticated investigation confirms delivery even after a lost response."""
+    with store.db:
+        store.db.execute("UPDATE issue_delivery SET expires=NULL WHERE ref=?", (ref,))
+
+
+def expire_pending(store, now=None):
+    """Release unacknowledged snapshots after a day. Keep acknowledged and shared data intact."""
+    cutoff = time.time() if now is None else now
+    with store.db:
+        rows = store.db.execute("SELECT ref FROM issue_delivery WHERE expires<=? LIMIT 100", (cutoff,)).fetchall()
+        for ref, in rows:
+            if store.db.execute("DELETE FROM issue_delivery WHERE ref=? AND expires<=?", (ref, cutoff)).rowcount:
+                _remove(store, ref, released=False)
 
 
 def get_turn(store, ref):
@@ -41,17 +62,21 @@ def get_turn(store, ref):
 
 
 def capture(store, data):
+    """Freeze the authorized scope. Identical retries extend only a pending delivery window."""
     policy = data["consent"]
     spec = data["attachments"]
     ref = data["requestId"]
     signature = hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
     with store.db:
         schema(store)
+        now = time.time()
         existing = store._one("""SELECT signature FROM issue_captures WHERE ref=? UNION ALL
                               SELECT signature FROM issue_releases WHERE ref=?""", (ref,ref))
         if existing:
             if existing["signature"] != signature:
                 raise ValueError("反馈编号对应的对象或授权已改变。")
+            store.db.execute("""UPDATE issue_delivery SET attempts=attempts+1, expires=?
+                WHERE ref=? AND expires IS NOT NULL""", (now+86400, ref))
             return
         if spec.get("reviewRef"):
             repo, obj, files = get_turn(store, spec["reviewRef"])
@@ -65,7 +90,10 @@ def capture(store, data):
                 raise ValueError("清单已更新，请重新选择反馈对象。")
             parts = spec["version"].split(" · ")
             tasks = [t for t in plan["tasks"] if len(parts) == 3 or t["id"] == parts[3]]
+            if len(parts) > 4 or (len(parts) == 4 and len(tasks) != 1):
+                raise ValueError("无法定位所选清单条目。")
             obj = {"kind": "checklist", "tasks": tasks, "method":plan.get("method"), "appRelease": plan.get("appRelease"),
+                   "taskId": parts[3] if len(parts) == 4 else None,
                    "introduction": plan.get("introduction", "") if len(parts) == 3 else ""}
             files = store.files(repo["id"])
             if index_signature(repo, files) != plan["indexSignature"]:
@@ -84,6 +112,7 @@ def capture(store, data):
                     "description": data["description"], "expected": spec.get("expected",""), "sentence": spec.get("sentence","")}}
         store.db.execute("INSERT INTO issue_captures VALUES (?,?,?,?)",
                          (ref, signature, json.dumps(snapshot, ensure_ascii=False), digest))
+        store.db.execute("INSERT INTO issue_delivery VALUES (?,?,?,1)", (ref, now, now+86400))
 
 
 def load_capture(store, ref):
@@ -96,15 +125,22 @@ def load_capture(store, ref):
 
 
 def discard(store, ref):
+    """Retain a tombstone for explicit releases so stale retries cannot re-create a capture."""
     with store.db:
-        row = store._one("SELECT digest,signature FROM issue_captures WHERE ref=?", (ref,))
-        if row:
-            store.db.execute("INSERT INTO issue_releases VALUES (?,?) ON CONFLICT DO NOTHING",(ref,row["signature"]))
-        store.db.execute("DELETE FROM issue_attempts WHERE ref=?", (ref,))
-        store.db.execute("DELETE FROM issue_captures WHERE ref=?", (ref,))
-        if row and row["digest"]:
-            store.db.execute("""DELETE FROM issue_corpora WHERE digest=? AND NOT EXISTS
-                (SELECT 1 FROM issue_captures WHERE digest=?)""", (row["digest"], row["digest"]))
+        _remove(store, ref, released=True)
+
+
+def _remove(store, ref, *, released):
+    """Remove an object and unreferenced corpus inside the caller's transaction."""
+    row = store._one("SELECT digest,signature FROM issue_captures WHERE ref=?", (ref,))
+    if row and released:
+        store.db.execute("INSERT INTO issue_releases VALUES (?,?) ON CONFLICT DO NOTHING",(ref,row["signature"]))
+    store.db.execute("DELETE FROM issue_delivery WHERE ref=?", (ref,))
+    store.db.execute("DELETE FROM issue_attempts WHERE ref=?", (ref,))
+    store.db.execute("DELETE FROM issue_captures WHERE ref=?", (ref,))
+    if row and row["digest"]:
+        store.db.execute("""DELETE FROM issue_corpora WHERE digest=? AND NOT EXISTS
+            (SELECT 1 FROM issue_captures WHERE digest=?)""", (row["digest"], row["digest"]))
 
 
 async def inspect_issue(store, body):
@@ -117,6 +153,8 @@ async def inspect_issue(store, body):
     if action == "issue-forget":
         discard(store, ref)
         return {"released": True}
+    if action in {"issue-inspect", "issue-stage", "issue-run"}:
+        delivered(store, ref)
     snapshot, files = load_capture(store, ref)
     repo, obj, spec = snapshot["repo"], snapshot["object"], snapshot["spec"]
     if action == "issue-inspect":
@@ -124,6 +162,9 @@ async def inspect_issue(store, body):
     if action not in {"issue-stage","issue-run"} or not snapshot["consent"]["model"]:
         raise ValueError("此反馈未授权模型运行。")
     run = str(uuid.UUID(body["run"]))
+    if not snapshot["consent"]["regression"]:
+        # One slot per authorized action, including retries with a fresh investigation ID.
+        run = ref
     old = store._one("SELECT result FROM issue_attempts WHERE ref=? AND run=? AND step=?", (ref,run,action))
     if old:
         return json.loads(old["result"]) if old["result"] else {"verdict":"unknown","reason":"上次执行未完成，预算已保留。"}
