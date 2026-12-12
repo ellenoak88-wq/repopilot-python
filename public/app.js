@@ -284,6 +284,7 @@ function answerEvidence(item, content, execution) {
       const snapshot = el('details', 'evidence-snapshot'); snapshot.dataset.snapshot = id;
       snapshot.append(control); appendSnapshot(snapshot, source); entry.append(snapshot);
     }
+    // Historical answers may link an older supplemental citation to its original read.
     const proofs = (item.investigationRecord?.facts || []).flatMap(f => f.evidence || [])
       .concat(item.investigationRecord?.supplementalEvidence || []);
     const origin = proofs.find(p => p.source === id)?.readSource || id;

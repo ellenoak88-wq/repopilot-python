@@ -13,12 +13,11 @@ from . import operations, telemetry
 from .answer_writer import AnswerRequirements, compose_answer, writing_packet
 from .chat_history import TOOLS as HISTORY_TOOLS
 from .context_budget import RECOVERY_EXCERPT, handoff, packed, policy, prepare_round, request_size
-from .investigation import INSTRUCTIONS, CitationRangeError, Investigation, LineProof
+from .investigation import INSTRUCTIONS, CitationRangeError, Investigation
 from .models import DEEPSEEK_FLASH, select_model, uses_responses
 from .model_resilience import ChatRetry, ModelCircuits, ProviderRequestError, TransientFailure, check_response, classify_provider_error
 from .trajectory import message_parts, part, structured_observer
 from .stream import consume_provider_stream
-from .writing_evidence import MAX_EXTRA_TOKENS, related_proofs
 
 MAX_REGENERATIONS = 3
 INITIAL_TOOL_ROUNDS = 12
@@ -28,7 +27,7 @@ REVISION_TOOL_ROUNDS = 6
 async def ask_agent(*, repo, files, question, history=None, config=None, on_event=None, transport=None, summary=None, continuation=None, document_search=None, document_types=(), checkpoint=None, progress=None, retry=None,
                     context_policy=None, history_view=None, history_archive=None, previous_summary="",
                     last_investigation=None, compaction_transport=None, compose_final=True):
-    """Investigate, validate up to three revisions, then compose Markdown from checked findings."""
+    """Investigate, allow up to three revisions and write only from submitted, checked evidence."""
     config = config or select_model()
     if not config["key"]:
         raise ValueError("请先为所选模型配置 API Key，再发送问题。")
@@ -654,7 +653,6 @@ async def ask_agent(*, repo, files, question, history=None, config=None, on_even
         final_parent = "submission-missing"
     answer = history_answer or inquiry.answer(submission_missing=submission_missing)
     cited = list(dict.fromkeys(p["source"] for row in inquiry.findings for p in row["evidence"]))
-    related: list[LineProof] = []
     if compose_final and cited and not history_answer:
         writing_feedback = ""
         for attempt in range(2):
@@ -669,20 +667,7 @@ async def ask_agent(*, repo, files, question, history=None, config=None, on_even
                                               config, limits["output"], requirements, writing_feedback)
             key = "input" if responses_api else "messages"
             estimated = request_size(packet, key)
-            if not attempt:
-                related = related_proofs(inquiry, limits["input"] - estimated)
-            if related:
-                _, expanded = writing_packet(question, inquiry.facts, inquiry.findings, config, limits["output"],
-                                             requirements, writing_feedback, related=related)
-                expanded_size = request_size(expanded, key)
-                if expanded_size <= min(limits["input"], estimated + MAX_EXTRA_TOKENS):
-                    packet, estimated = expanded, expanded_size
-                else:
-                    related = []
-            related_ids = [p["source"] for p in related]
-            allowed = list(dict.fromkeys(cited + related_ids))
-            record("撰写材料", f"提交引文 {len(cited)} 条，补充已读定义 {len(related)} 条",
-                   sourceIds=allowed, submittedIds=cited, relatedIds=related_ids)
+            record("撰写材料", f"提交引文 {len(cited)} 条", sourceIds=cited)
             observe(step_id, "model", "组织最终回答", "running",
                     [*message_parts(packet[key]), part("settings", "请求参数", {k: v for k, v in packet.items() if k != key})],
                     parent=final_parent, model=config["model"])
@@ -693,7 +678,7 @@ async def ask_agent(*, repo, files, question, history=None, config=None, on_even
                 parts = []
             else:
                 record("组织最终回答", "根据原问题和已核验材料撰写")
-                written = await step(step_key, lambda: compose_answer(endpoint, packet, config, transport, retry, allowed, requirements.citations))
+                written = await step(step_key, lambda: compose_answer(endpoint, packet, config, transport, retry, cited, requirements.citations))
                 if checkpoint:
                     await checkpoint()
                 reason = written["reason"]
@@ -723,24 +708,19 @@ async def ask_agent(*, repo, files, question, history=None, config=None, on_even
             observe(step_id, "model", "组织最终回答", "failed" if reason else "done", parts,
                     preview=reason or "已生成 Markdown 正文", elapsedMs=elapsed_ms)
             break
-    used_related = [p for p in related if p["source"] in cited]
     if observer:
         proof_links = [part("input", f"已核对引文 {p['source']}", p, link=read_steps.get(p.get("readSource", p["source"])))
                        for finding in inquiry.findings for p in finding["evidence"] if p["source"] in cited]
-        proof_links.extend(part("input", f"补充定义 {p['source']}", p, link=read_steps.get(p["readSource"]))
-                           for p in used_related)
         observe("answer", "answer", "最终回答", "done",
                 [part("input", "调查结论或历史摘录", inquiry.findings or history_answer), *proof_links,
                  part("output", "回答正文", answer)], parent=final_parent)
     emit({"type": "delta", "delta": answer})
-    record("完成回答", f"{len(sources)} 个可追溯来源", citedIds=cited, relatedIds=[p["source"] for p in used_related])
+    record("完成回答", f"{len(sources)} 个可追溯来源", citedIds=cited)
     telemetry.record_citations(len(cited))
     extras = {}
     if context_policy:
-        investigation_record = inquiry.export_record(repo, trace)
-        if used_related:
-            investigation_record["supplementalEvidence"] = used_related
-        extras.update(contextUsage=context_usage, investigationRecord=investigation_record, contextRounds=context_stats)
+        extras.update(contextUsage=context_usage, investigationRecord=inquiry.export_record(repo, trace),
+                      contextRounds=context_stats)
     if archive_result:
         extras["historyCompaction"] = archive_result
     return dict(evidenceSnapshot={"retrieved": evidence_log, "citedIds": cited}, answer=answer, sources=sources, toolCalls=tool_calls, usage=usage_totals, trace=trace, mode="agent", model=config["model"], effort=config.get("effort", "default"), **extras)

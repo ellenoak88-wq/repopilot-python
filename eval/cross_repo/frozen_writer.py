@@ -12,7 +12,6 @@ from eval.direct_pair import score
 from repopilot import agent
 from repopilot.answer_writer import compose_answer, writing_packet
 from repopilot.execution_view import usage_snapshot
-from repopilot.writing_evidence import related_proofs
 
 
 _STATE: ContextVar[dict] = ContextVar("writer_inputs")
@@ -20,7 +19,11 @@ _STATE: ContextVar[dict] = ContextVar("writer_inputs")
 
 @contextmanager
 def capture():
-    """Observe A's unexpanded prompt, fallback and usage without changing the production requests."""
+    """Observe the pinned historical baseline only. The live writer no longer expands evidence."""
+    related_proofs = getattr(agent, "related_proofs", None)
+    if related_proofs is None:
+        raise RuntimeError("AB replay requires the historical 4520f97 production code")
+
     def packet(question, facts, findings, config, limit, requirements, correction, **kwargs):
         request = writing_packet(question, facts, findings, config, limit, requirements, correction, **kwargs)
         state = _STATE.get()

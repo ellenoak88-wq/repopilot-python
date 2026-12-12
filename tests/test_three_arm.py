@@ -62,6 +62,7 @@ async def test_two_writers_share_investigation_and_exclude_extra(monkeypatch):
                     trace=[dict(label="撰写材料", submittedIds=["S1"], relatedIds=["S2"])])
 
     monkeypatch.setattr(fw, "compose_answer", mock_compose)
+    monkeypatch.setattr(fw.agent, "related_proofs", lambda *_: [], raising=False)
     monkeypatch.setattr(fw.agent, "ask_agent", investigation)
     with fw.capture():
         rows = await fw.run_pair(args)
