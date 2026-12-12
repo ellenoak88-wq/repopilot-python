@@ -33,6 +33,25 @@ window.addEventListener('offline', () => sessionSync.pause());
 window.addEventListener('online', () => { if (!chatView) sessionSync.resume(); });
 window.addEventListener('pageshow', () => { if (!chatView) sessionSync.resume(); });
 const drawer = $('tool-drawer');
+const toolbarToggle = $('toolbar-toggle');
+const toolbarPreference = 'repopilot-toolbar-collapsed';
+
+/** Collapse just the project controls. Keep the current tool and conversation mounted. */
+function setToolbarCollapsed(collapsed) {
+  toolbarToggle.setAttribute('aria-expanded', String(!collapsed));
+  toolbarToggle.title = collapsed ? '展开项目工具栏' : '收起项目工具栏';
+  toolbarToggle.setAttribute('aria-label', toolbarToggle.title);
+  toolbarToggle.closest('header').classList.toggle('toolbar-collapsed', collapsed);
+}
+let toolbarCollapsed = false;
+try { toolbarCollapsed = localStorage.getItem(toolbarPreference) === 'true'; } catch {}
+setToolbarCollapsed(toolbarCollapsed);
+toolbarToggle.onclick = () => {
+  toolbarCollapsed = !toolbarCollapsed;
+  setToolbarCollapsed(toolbarCollapsed);
+  try { localStorage.setItem(toolbarPreference, String(toolbarCollapsed)); } catch {}
+};
+
 const toolButtons = Array.from($('repo-navbar').querySelectorAll('[data-tool]'));
 let activeTool = null, readerOrigin = null, readerTrigger = null, feedbackReset = null;
 
@@ -69,7 +88,7 @@ function dismissTool() {
   if (!previous) return;
   const reader = previous === 'reader';
   showTool(reader ? readerOrigin : null, false);
-  const target = reader ? readerTrigger : $('nav-' + previous);
+  const target = reader ? readerTrigger : toolbarCollapsed ? toolbarToggle : $('nav-' + previous);
   (target?.isConnected && target.getClientRects().length ? target : $('question')).focus({preventScroll:true});
 }
 
@@ -132,7 +151,7 @@ function setBusy(value) {
   sidebarUI.setBusy(value);
   retrieval?.setBusy(value);
   for (const node of document.querySelectorAll('button, #repo-url, #model-choice, #custom-model, #effort-choice')) {
-    if (node.closest('#repo-navbar, #tool-drawer, .code-reader, #sources, .repository-browser, #checklist-panel, #discover, #evaluation-panel, #document-index, .sections-dialog, #repo-list, .sidebar-menu') || node.matches('.citation, .file-item')) continue;
+    if (node.closest('#repo-navbar, #tool-drawer, .code-reader, #sources, .repository-browser, #checklist-panel, #discover, #evaluation-panel, #document-index, .sections-dialog, #repo-list, .sidebar-menu') || node.matches('#toolbar-toggle, .citation, .file-item')) continue;
     node.disabled = value;
   }
   updateRunControls();

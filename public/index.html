@@ -18,7 +18,7 @@
       <div id="repo-navbar" class="hidden">
         <button type="button" id="mobile-projects" aria-controls="project-sidebar" aria-expanded="false">项目列表</button>
         <h1 id="project-name"></h1>
-        <nav aria-label="仓库工具">
+        <nav id="repo-tools" aria-label="仓库工具">
           <button type="button" id="nav-sync" data-tool="sync" aria-controls="tool-sync" aria-expanded="false">同步仓库</button>
           <button type="button" id="nav-files" data-tool="files" aria-controls="tool-files" aria-expanded="false">项目文件</button>
           <button type="button" id="nav-search" data-tool="search" aria-controls="tool-search" aria-expanded="false">代码搜索</button>
@@ -28,6 +28,13 @@
         </nav>
       </div>
       <span id="model-status" class="pill">正在连接…</span>
+      <button id="toolbar-toggle" type="button" aria-controls="repo-tools model-status"
+              aria-expanded="true" title="收起项目工具栏" aria-label="收起项目工具栏">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+             stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="m6 15 6-6 6 6"/>
+        </svg>
+      </button>
     </header>
     <section id="welcome" class="explore-home" aria-labelledby="explore-title">
       <h1 id="explore-title">仓库探索</h1>
