@@ -63,7 +63,70 @@
 .markdown-body pre {white-space:pre;overflow:auto;background:#f4f7f5;border:1px solid #e1e8e3;border-radius:7px;padding:13px;max-width:100%;margin:12px 0}
 .markdown-body pre code {background:none;padding:0;white-space:pre;overflow-wrap:normal}
 .diagram-renderer {position:fixed;left:-10000px;top:0;width:960px;height:600px;border:0;pointer-events:none}
-.markdown-body .answer-diagram {display:block;max-width:100%;height:auto;margin:1rem 0}
+.diagram-preview {
+  --frame: #e1e4e9;
+  display: block; position: relative; width: fit-content; min-width: min(360px,100%); max-width: 100%;
+  margin: 14px 0; padding: 14px 42px; background: #fff; border: 1px solid var(--frame);
+  border-radius: 12px; cursor: zoom-in; color: #515963;
+}
+.diagram-preview:hover { filter: none; border-color: #bdc4cc; }
+.markdown-body pre.diagram-pending, .diagram-crop { max-height: clamp(176px,30dvh,248px); overflow: hidden; }
+.diagram-crop { display: block; align-items: flex-start; }
+.diagram-crop .answer-diagram { display: block; min-width: var(--diagram-min); max-width: 100%; margin-inline: auto; height: auto; }
+.diagram-preview svg, .diagram-controls svg {
+  width: 18px; height: 18px; stroke: currentColor; stroke-width: 1.6; fill: none; stroke-linecap: round; stroke-linejoin: round;
+}
+.diagram-preview svg {
+  position: absolute; right: 8px; top: 8px; padding: 6px; width: 30px; height: 30px; border-radius: 7px;
+  background: #fff; color: #69707b;
+}
+.diagram-preview:hover svg { color: #1d2025; background: #f2f4f6; }
+.diagram-more { display: none; }
+.diagram-preview.is-cropped { padding-bottom: 0; }
+.diagram-crop.crop-x { --fade-x: linear-gradient(to right,black calc(100% - 48px),transparent); }
+.diagram-crop.crop-x:is([data-direction="TD"], [data-direction="TB"], [data-direction="BT"]) {
+  display: flex; justify-content: center;
+  --fade-x: linear-gradient(to right,transparent,black 40px,black calc(100% - 40px),transparent);
+}
+.diagram-crop.crop-x[data-direction="RL"] {
+  display: flex; justify-content: flex-end;
+  --fade-x: linear-gradient(to left,black calc(100% - 48px),transparent);
+}
+.diagram-crop.crop-y { --fade-y: linear-gradient(black calc(100% - 44px),transparent); }
+.diagram-preview.is-cropped .diagram-crop {
+  mask-image: var(--fade-x, linear-gradient(black,black)),var(--fade-y, linear-gradient(black,black));
+  mask-composite: intersect;
+}
+.diagram-preview.is-cropped .diagram-more {
+  display: block; padding: 4px 0 8px; font: 500 13px/1.6 system-ui,sans-serif;
+}
+.diagram-viewer {
+  width: min(1180px,94vw); height: 92dvh; max-width: none; max-height: none; padding: 0;
+  border: 0; border-radius: 16px; color: #24282f; background: white; box-shadow: 0 12px 54px #1216232e;
+}
+.diagram-viewer[open] { display: flex; flex-direction: column; }
+.diagram-viewer::backdrop { background: rgb(18 22 31 / 40%); }
+.diagram-controls { display: flex; align-items: center; padding: 8px 12px; gap: 3px; border-bottom: 1px solid #eceef1; }
+.diagram-controls button {
+  display: grid; place-items: center; border: 0; border-radius: 8px; min-width: 36px; height: 36px;
+  background: transparent; color: inherit; font-size: 21px; line-height: 1;
+}
+.diagram-controls button:hover { background: #f2f4f6; }
+.diagram-controls button:disabled { cursor: default; opacity: .35; }
+.diagram-controls [data-reset] { min-width: 58px; font-size: 14px; font-variant-numeric: tabular-nums; }
+.diagram-controls [data-close] { margin-left: auto; }
+.diagram-viewer :focus-visible { outline: 2px solid #68788e; outline-offset: -2px; }
+.diagram-viewport {
+  display: flex; flex: 1; overflow: auto; padding: 20px; cursor: grab; user-select: none;
+  overscroll-behavior: contain; scrollbar-width: thin;
+}
+.diagram-viewport:active { cursor: grabbing; }
+.diagram-viewport img { flex: none; margin: auto; }
+@media (max-width: 600px) {
+  .diagram-preview { padding-inline: 10px; padding-top: 32px; }
+  .diagram-preview svg { top: 1px; right: 2px; }
+  .diagram-viewer { width: 100vw; height: 100dvh; border-radius: 0; }
+}
 .markdown-body blockquote{margin:12px 0;padding:4px 14px;border-left:3px solid #80b49d;color:#62796d;background:#f7faf8}
 .markdown-body table{display:block;max-width:100%;overflow:auto;border-collapse:collapse;margin:12px 0}
 .markdown-body th,.markdown-body td{border:1px solid #dce5df;padding:7px 10px;text-align:left}.markdown-body th{background:#eef5f1}

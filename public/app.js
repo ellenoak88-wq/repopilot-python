@@ -151,7 +151,7 @@ function setBusy(value) {
   sidebarUI.setBusy(value);
   retrieval?.setBusy(value);
   for (const node of document.querySelectorAll('button, #repo-url, #model-choice, #custom-model, #effort-choice')) {
-    if (node.closest('#repo-navbar, #tool-drawer, .code-reader, #sources, .repository-browser, #checklist-panel, #discover, #evaluation-panel, #document-index, .sections-dialog, #repo-list, .sidebar-menu') || node.matches('#toolbar-toggle, .citation, .file-item')) continue;
+    if (node.closest('#repo-navbar, #tool-drawer, .code-reader, #sources, .repository-browser, #checklist-panel, #discover, #evaluation-panel, #document-index, .sections-dialog, #repo-list, .sidebar-menu, .diagram-viewer') || node.matches('#toolbar-toggle, .diagram-preview, .citation, .file-item')) continue;
     node.disabled = value;
   }
   updateRunControls();

@@ -1,6 +1,20 @@
 /* Runs in an opaque-origin frame. Only the parent may supply diagram text. */
-mermaid.initialize({startOnLoad: false, securityLevel: 'strict', htmlLabels: false,
-  flowchart: {htmlLabels: false}, suppressErrorRendering: true, maxTextSize: 16000, maxEdges: 300});
+mermaid.initialize({
+  startOnLoad: false, securityLevel: 'strict', htmlLabels: false, suppressErrorRendering: true,
+  maxTextSize: 16000, maxEdges: 300,
+  theme: 'base', look: 'classic',
+  themeVariables: {
+    fontFamily: 'system-ui, "Segoe UI", "Microsoft YaHei", sans-serif', fontSize: '14px',
+    primaryColor: '#f7f8fa', primaryTextColor: '#20242c', primaryBorderColor: '#b8bfc9',
+    secondaryColor: '#f0f4fa', tertiaryColor: '#ffffff', lineColor: '#737e8c',
+    edgeLabelBackground: '#ffffff', clusterBkg: '#fafbfd', clusterBorder: '#dce1e8',
+  },
+  themeCSS: '.node rect {rx: 7px; ry: 7px;} .node rect, .node polygon {stroke-width: 1px;}',
+  flowchart: {
+    htmlLabels: false, padding: 7, minNodeWidth: 56, wrappingWidth: 176,
+    nodeSpacing: 24, rankSpacing: 26, diagramPadding: 6, curve: 'basis',
+  },
+});
 let diagramId = 0;
 window.addEventListener('message', async event => {
   const port = event.ports[0];
