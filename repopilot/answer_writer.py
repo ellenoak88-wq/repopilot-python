@@ -13,6 +13,8 @@ INSTRUCTIONS = (
     "根据调查材料直接回答原问题，遵循用户指定的格式和列举范围。正文用新手能懂的语言；"
     "需要小标题时，用能说明本段内容的具体名称。把调查问题融入叙述，避免逐项照抄成问卷标签。"
     "调查结论是撰写线索。依据旁边的文件路径与原文，确认每个说法适用于哪个操作、在什么条件下成立。"
+    "若有相关定义，结合路径、调用参数和实现判断是否适用，不能只凭同名推断调用关系。"
+    "若定义能补全关键步骤或纠正调查结论，请直接解释并就近引用对应编号。区分调用顺序与实际生效的机制。"
     "区分示例展示的配置和实际运行的结果；把多个步骤连成流程时，原文应能支持它们之间的关系。"
     "用户要求画图，或介绍整体架构且材料能说明模块关系时，在相应小节用 mermaid 围栏代码块画图。"
     "优先用简单的 flowchart TD 展示一次操作的输入、处理和结果，节点用简短中文标签，箭头只表示有证据的关系。"
@@ -48,8 +50,14 @@ class AnswerRequirements:
         return cls(hints, citations)
 
 
-def writing_packet(question, facts, findings, config, output_limit, requirements=None, correction=""):
-    """Group checked excerpts with their file and finding. For gaps send only the fact being investigated."""
+def _excerpt(proof):
+    """Label one exact range with the source ID the reader can open."""
+    return (f"[{proof['source']}] {proof['path']} 第 {proof['startLine']}–{proof['endLine']} 行\n"
+            f"{proof['quote']}")
+
+
+def writing_packet(question, facts, findings, config, output_limit, requirements=None, correction="", *, related=()):
+    """Group findings with their quotes and distinguish optional related reads from submitted evidence."""
     sections = []
     for row in findings:
         fact = re.sub(r"\[S\d+\]", "", facts[row["fact"] - 1]).strip()
@@ -58,10 +66,11 @@ def writing_packet(question, facts, findings, config, output_limit, requirements
             continue
         finding = re.sub(r"\[S\d+\]", "", row["finding"]).strip()
         lines = [f"调查事项：{fact}", f"调查结论：{finding}"]
-        for proof in row["evidence"]:
-            lines.append(f"[{proof['source']}] {proof['path']} 第 {proof['startLine']}–{proof['endLine']} 行\n"
-                         f"{proof['quote']}")
+        lines.extend(_excerpt(proof) for proof in row["evidence"])
         sections.append("\n\n".join(lines))
+    if related:
+        sections.append("本轮已读的相关定义（按名称匹配，可能同名或不完整）\n\n"
+                        + "\n\n".join(map(_excerpt, related)))
     material = "\n\n".join(sections)
     hints = ""
     if requirements and requirements.context:

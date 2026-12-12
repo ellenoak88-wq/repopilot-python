@@ -284,7 +284,8 @@ function answerEvidence(item, content, execution) {
       const snapshot = el('details', 'evidence-snapshot'); snapshot.dataset.snapshot = id;
       snapshot.append(control); appendSnapshot(snapshot, source); entry.append(snapshot);
     }
-    const proofs = (item.investigationRecord?.facts || []).flatMap(f => f.evidence || []);
+    const proofs = (item.investigationRecord?.facts || []).flatMap(f => f.evidence || [])
+      .concat(item.investigationRecord?.supplementalEvidence || []);
     const origin = proofs.find(p => p.source === id)?.readSource || id;
     const step = item.trace?.find(s => s.readSource === origin);
     if (step) {
